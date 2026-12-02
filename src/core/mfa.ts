@@ -1,19 +1,155 @@
-import type { Mfa } from "../config.js";
+import { randomInt } from "node:crypto";
+import type { Mfa, SessionResult, TotpEnrollment } from "../config.js";
 import { KeywardError } from "../errors.js";
+import type { AuthMethod, MfaFactor, RecoveryCode, RequestContext, User } from "../types.js";
 import type { KeywardInternals } from "./context.js";
+import { createSecretBox, type SecretBox } from "./secret-box.js";
+import { base32Decode, base32Encode, generateTotpSecret, otpauthUrl, verifyTotp } from "./totp.js";
 
-/** STUB: replaced by the MFA implementation. */
-export function createMfa(_internals: KeywardInternals, _tenantId: string): Mfa {
-  const nope = async (): Promise<never> => {
-    throw new KeywardError("CONFIG_ERROR", "MFA not implemented yet");
-  };
+const ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"; // no i, l, o, 0, 1
+const RECOVERY_COUNT = 10;
+
+const normalizeRecovery = (c: string) => c.toLowerCase().replace(/[\s-]/g, "");
+const newRecoveryCode = () => {
+  const part = () => Array.from({ length: 5 }, () => ALPHABET[randomInt(ALPHABET.length)]).join("");
+  return `${part()}-${part()}`;
+};
+
+export function createMfa(internals: KeywardInternals, tenantId: string): Mfa {
+  const { adapter } = internals;
+  let box: SecretBox | null = null;
+  const getBox = () => (box ??= createSecretBox(internals.config.secret));
+
+  async function getUser(userId: string): Promise<User> {
+    const u = await adapter.getUserById(userId);
+    if (!u || u.tenantId !== tenantId) throw new KeywardError("USER_NOT_FOUND", "User not found");
+    return u;
+  }
+
+  async function issueRecoveryCodes(userId: string): Promise<string[]> {
+    const t = internals.now();
+    const plain = new Set<string>();
+    while (plain.size < RECOVERY_COUNT) plain.add(newRecoveryCode());
+    const rows: RecoveryCode[] = [...plain].map((c) => ({
+      id: internals.crypto.generateId(t.getTime()),
+      userId,
+      codeHash: internals.crypto.sha256Hex(normalizeRecovery(c)),
+      usedAt: null,
+      createdAt: t,
+    }));
+    await adapter.replaceRecoveryCodes(userId, rows);
+    return [...plain];
+  }
+
+  /** Finds the confirmed factor whose code matches and atomically records the step. Null on no match or replay. */
+  async function matchTotp(userId: string, code: string, now: Date): Promise<MfaFactor | null> {
+    const factors = (await adapter.listMfaFactors(userId)).filter((f) => f.confirmedAt && f.type === "totp");
+    for (const f of factors) {
+      const step = verifyTotp(base32Decode(getBox().decrypt(f.secret)), code, now);
+      if (step === null) continue;
+      const advanced = await adapter.advanceMfaFactorStep(f.id, step);
+      return advanced; // null: replay
+    }
+    return null;
+  }
+
   return {
-    enrollTotp: nope,
-    confirmTotp: nope,
-    removeFactor: nope,
-    listFactors: nope,
-    regenerateRecoveryCodes: nope,
-    verifySignIn: nope,
-    verifyCode: nope,
+    async enrollTotp(userId, opts = {}): Promise<TotpEnrollment> {
+      const user = await getUser(userId);
+      const b = getBox();
+      for (const f of await adapter.listMfaFactors(userId)) if (!f.confirmedAt) await adapter.deleteMfaFactor(f.id);
+      const secret = base32Encode(generateTotpSecret());
+      const t = internals.now();
+      const factor = await adapter.createMfaFactor({
+        id: internals.crypto.generateId(t.getTime()),
+        userId,
+        type: "totp",
+        secret: b.encrypt(secret),
+        label: opts.label ?? null,
+        confirmedAt: null,
+        lastUsedStep: null,
+        createdAt: t,
+      });
+      return {
+        factorId: factor.id,
+        secret,
+        otpauthUrl: otpauthUrl({ issuer: internals.config.mfa?.issuer ?? "Keyward", account: user.email, secretBase32: secret }),
+      };
+    },
+
+    async confirmTotp(userId, factorId, code) {
+      await getUser(userId);
+      const f = await adapter.getMfaFactor(factorId);
+      if (!f || f.userId !== userId || f.confirmedAt) throw new KeywardError("INVALID_REQUEST", "Factor cannot be confirmed");
+      const now = internals.now();
+      const step = verifyTotp(base32Decode(getBox().decrypt(f.secret)), code, now);
+      if (step === null || !(await adapter.advanceMfaFactorStep(f.id, step))) {
+        throw new KeywardError("INVALID_MFA_CODE", "Invalid code");
+      }
+      await adapter.updateMfaFactor(f.id, { confirmedAt: now });
+      await adapter.updateUser(userId, { mfaEnabled: true });
+      const recoveryCodes = await issueRecoveryCodes(userId);
+      await internals.emit({ type: "mfa.enabled", tenantId, userId });
+      return { recoveryCodes };
+    },
+
+    async removeFactor(userId, factorId) {
+      await getUser(userId);
+      const f = await adapter.getMfaFactor(factorId);
+      if (!f || f.userId !== userId) throw new KeywardError("INVALID_REQUEST", "Factor not found");
+      await adapter.deleteMfaFactor(f.id);
+      const left = (await adapter.listMfaFactors(userId)).filter((x) => x.confirmedAt);
+      if (left.length === 0) {
+        await adapter.updateUser(userId, { mfaEnabled: false });
+        await adapter.replaceRecoveryCodes(userId, []);
+        if (f.confirmedAt) await internals.emit({ type: "mfa.disabled", tenantId, userId });
+      }
+    },
+
+    async listFactors(userId) {
+      await getUser(userId);
+      return (await adapter.listMfaFactors(userId)).map(({ secret: _s, ...rest }) => rest);
+    },
+
+    async regenerateRecoveryCodes(userId) {
+      const user = await getUser(userId);
+      if (!user.mfaEnabled) throw new KeywardError("MFA_NOT_ENABLED", "MFA is not enabled");
+      return issueRecoveryCodes(userId);
+    },
+
+    async verifySignIn(mfaToken, proof, ctx: RequestContext = {}): Promise<SessionResult> {
+      const tokenHash = internals.crypto.sha256Hex(String(mfaToken ?? ""));
+      await internals.rateLimit("mfa", [`${tenantId}:mfa:${tokenHash}`, ctx.ip ? `${tenantId}:mfa:ip:${ctx.ip}` : null], tenantId);
+      const now = internals.now();
+      const row = await adapter.getVerificationToken(tokenHash, "mfa_pending");
+      if (!row || row.tenantId !== tenantId) throw new KeywardError("INVALID_TOKEN", "Invalid token");
+      if (row.expiresAt.getTime() <= now.getTime()) throw new KeywardError("TOKEN_EXPIRED", "Challenge expired");
+      const user = await adapter.getUserById(row.identifier);
+      if (!user || user.tenantId !== tenantId) throw new KeywardError("INVALID_TOKEN", "Invalid token");
+      if (user.disabledAt) throw new KeywardError("USER_DISABLED", "Account disabled");
+
+      if ("recoveryCode" in proof) {
+        const hash = internals.crypto.sha256Hex(normalizeRecovery(String(proof.recoveryCode ?? "")));
+        if (!(await adapter.useRecoveryCode(user.id, hash, now))) throw new KeywardError("INVALID_MFA_CODE", "Invalid code");
+        const remaining = (await adapter.listRecoveryCodes(user.id)).filter((c) => !c.usedAt).length;
+        await internals.emit({ type: "mfa.recovery_code_used", tenantId, userId: user.id, remaining });
+      } else if (!(await matchTotp(user.id, String(proof.code ?? ""), now))) {
+        throw new KeywardError("INVALID_MFA_CODE", "Invalid code");
+      }
+
+      if (!(await adapter.consumeVerificationToken(tokenHash, "mfa_pending"))) {
+        throw new KeywardError("INVALID_TOKEN", "Invalid token");
+      }
+      const prior = Array.isArray(row.data?.amr) ? (row.data.amr as AuthMethod[]) : [];
+      const amr = [...new Set<AuthMethod>([...prior, "otp"])];
+      const result = await internals.createSessionFor(tenantId, user, amr, ctx);
+      await internals.emit({ type: "user.signed_in", tenantId, userId: user.id, amr: [...amr], ctx });
+      return result;
+    },
+
+    async verifyCode(userId, code) {
+      await getUser(userId);
+      return (await matchTotp(userId, code, internals.now())) !== null;
+    },
   };
 }
