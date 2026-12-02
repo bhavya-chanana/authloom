@@ -1,5 +1,5 @@
 import { createPrivateKey, createPublicKey, generateKeyPairSync, type KeyObject } from "node:crypto";
-import { calculateJwkThumbprint, exportJWK, importPKCS8, jwtVerify, SignJWT, errors, type JWK } from "jose";
+import { calculateJwkThumbprint, exportJWK, importPKCS8, jwtVerify, SignJWT, errors, type JWK, type JWTPayload } from "jose";
 import type { AccessTokenClaims, JwtConfig } from "../config.js";
 import type { AuthMethod } from "../types.js";
 import { KeywardError } from "../errors.js";
@@ -16,6 +16,21 @@ export interface JwtService {
   ): Promise<{ token: string; expiresIn: number }>;
   verify(token: string, opts?: { audience?: string | string[]; issuer?: string }): Promise<AccessTokenClaims>;
   getJwks(): Promise<{ keys: Record<string, unknown>[] }>;
+  /** Signing algorithm in use. */
+  readonly alg: Alg;
+  /**
+   * Signs arbitrary claims with the service key (OIDC ID tokens, RFC 9068 access tokens, signed state).
+   * Adds iss, aud, iat, exp and jti; `subject` sets sub. `typ` defaults to "JWT".
+   */
+  signJwt(
+    claims: Record<string, unknown>,
+    opts: { issuer: string; audience: string | string[]; expiresInSeconds: number; typ?: string; subject?: string },
+  ): Promise<string>;
+  /**
+   * Verifies signature, issuer and (optionally) audience and header `typ`. With ignoreExpiration the
+   * signature is still checked but expiry is not (e.g. id_token_hint). Throws TOKEN_EXPIRED / INVALID_TOKEN.
+   */
+  verifyJwt(token: string, opts: { issuer: string; audience?: string | string[]; typ?: string; ignoreExpiration?: boolean }): Promise<JWTPayload>;
 }
 
 const RESERVED = new Set(["iss", "aud", "sub", "iat", "exp", "jti", "nbf", "tid", "amr"]);
@@ -64,6 +79,35 @@ export async function createJwtService(cfg: JwtConfig, now: () => Date): Promise
   }
 
   return {
+    alg,
+    async signJwt(claims, o) {
+      const iat = Math.floor(now().getTime() / 1000);
+      const jwt = new SignJWT({ ...claims })
+        .setProtectedHeader({ alg, kid, typ: o.typ ?? "JWT" })
+        .setIssuer(o.issuer)
+        .setAudience(o.audience)
+        .setIssuedAt(iat)
+        .setExpirationTime(iat + o.expiresInSeconds)
+        .setJti(generateId());
+      if (o.subject) jwt.setSubject(o.subject);
+      return jwt.sign(signKey);
+    },
+    async verifyJwt(token, o) {
+      try {
+        const { payload } = await jwtVerify(token, verifyKey, {
+          issuer: o.issuer,
+          ...(o.audience !== undefined ? { audience: o.audience } : {}),
+          ...(o.typ ? { typ: o.typ } : {}),
+          algorithms: [alg],
+          clockTolerance: o.ignoreExpiration ? 10 * 365 * 86_400 : tolerance,
+          currentDate: now(),
+        });
+        return payload;
+      } catch (e) {
+        if (e instanceof errors.JWTExpired) throw new KeywardError("TOKEN_EXPIRED", "Token expired");
+        throw new KeywardError("INVALID_TOKEN", "Invalid token");
+      }
+    },
     async sign(sub, extraClaims = {}, opts = {}) {
       const claims: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(extraClaims)) if (!RESERVED.has(k)) claims[k] = v;

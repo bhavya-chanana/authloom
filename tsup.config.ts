@@ -9,6 +9,7 @@ export default defineConfig({
     "express/index": "src/express/index.ts",
     "oauth/index": "src/oauth/index.ts",
     "next/index": "src/next/index.ts",
+    "provider/index": "src/provider/index.ts",
   },
   format: ["esm", "cjs"],
   dts: true,
