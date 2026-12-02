@@ -4,17 +4,17 @@
  *
  * Setup
  *   // lib/auth.ts
- *   export const kw = authloomNext(auth, { secret: process.env.AUTHLOOM_SECRET! });
+ *   export const authHttp = authloomNext(auth, { secret: process.env.AUTHLOOM_SECRET! });
  *   // app/api/auth/[...authloom]/route.ts
- *   import { kw } from "@/lib/auth";
- *   const { handler } = kw;
+ *   import { authHttp } from "@/lib/auth";
+ *   const { handler } = authHttp;
  *   export { handler as GET, handler as POST, handler as PATCH, handler as DELETE, handler as OPTIONS };
  *
  * Server Components / actions
- *   const s = await kw.getSession({ cookies: (await cookies()).toString() });
+ *   const s = await authHttp.getSession({ cookies: (await cookies()).toString() });
  *
  * Middleware
- *   const mw = kw.middleware({ protect: (p) => p.startsWith("/dashboard"), redirectTo: "/login" });
+ *   const mw = authHttp.middleware({ protect: (p) => p.startsWith("/dashboard"), redirectTo: "/login" });
  *   export async function middleware(req: NextRequest) { return (await mw(req)) ?? NextResponse.next(); }
  *   Next middleware runs on the Edge runtime by default, where argon2 and DB drivers usually do not run.
  *   Either set `export const runtime = "nodejs"` in middleware.ts (Next 15.2+), or use `mode: "cookie"`,
