@@ -6,7 +6,7 @@ export interface RateLimiter {
   consume(key: string, opts: { limit: number; windowSeconds: number }): Promise<{ allowed: boolean; retryAfterSeconds: number }>;
 }
 
-export type RateLimitAction = "signIn" | "signUp" | "passwordReset" | "emailVerification" | "magicLink" | "mfa";
+export type RateLimitAction = "signIn" | "signUp" | "passwordReset" | "emailVerification" | "magicLink" | "mfa" | "passkey";
 
 /** Every event carries the tenant it happened in. */
 export type KeywardEvent = { tenantId: string } & (
@@ -227,7 +227,7 @@ export interface Passkeys {
   startRegistration(userId: string): Promise<{ challengeId: string; options: WebAuthnJson }>;
   finishRegistration(userId: string, challengeId: string, response: WebAuthnJson, opts?: { name?: string }): Promise<Omit<Passkey, "publicKey">>;
   /** Authentication options. With email, allowCredentials lists that user's passkeys; without, discoverable (usernameless). */
-  startAuthentication(opts?: { email?: string }): Promise<{ challengeId: string; options: WebAuthnJson }>;
+  startAuthentication(opts?: { email?: string }, ctx?: RequestContext): Promise<{ challengeId: string; options: WebAuthnJson }>;
   /** Verifies the assertion and signs in. Passkeys satisfy MFA (amr ["hwk"]). */
   finishAuthentication(challengeId: string, response: WebAuthnJson, ctx?: RequestContext): Promise<SessionResult>;
   list(userId: string): Promise<Array<Omit<Passkey, "publicKey">>>;

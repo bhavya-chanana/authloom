@@ -245,11 +245,6 @@ describe("MFA gate", () => {
     expect(await code(s.auth.completeSignIn(s.userId, ["hwk"]))).toBe("USER_DISABLED");
   });
 
-  it("mfa and passkeys stubs report not implemented", async () => {
-    const s = setup();
-    expect(await code(s.auth.mfa.enrollTotp("x"))).toBe("CONFIG_ERROR");
-    expect(await code(s.auth.passkeys.list("x"))).toBe("CONFIG_ERROR");
-  });
 });
 
 describe("user admin", () => {
