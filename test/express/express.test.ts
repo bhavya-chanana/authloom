@@ -741,7 +741,7 @@ describe("new routes (express)", () => {
     expect(tk.status).toBe(200);
     expect(tk.body.access_token).toBe("at");
     expect(tk.headers["access-control-allow-origin"]).toBe("*");
-    expect(fp.calls["token:default"]![0]).toEqual({ params: { grant_type: "authorization_code", code: "c" }, authorization: "Basic abc" });
+    expect(fp.calls["token:default"]![0]).toEqual({ params: { grant_type: "authorization_code", code: "c" }, authorization: "Basic abc", ip: expect.any(String) });
     expect((await request(app).post("/auth/oauth2/revoke").set("Origin", "https://rp.test").type("form").send({ token: "t" })).status).toBe(200);
     const pre = await request(app).options("/auth/oauth2/token").set("Origin", "https://rp.test");
     expect(pre.status).toBe(204);

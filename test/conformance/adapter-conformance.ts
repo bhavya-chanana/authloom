@@ -77,6 +77,7 @@ const mkRefresh = (u: User, o: Partial<RefreshToken> = {}): RefreshToken => ({
   clientId: null,
   scope: null,
   amr: ["pwd"],
+  authTime: null,
   familyId: id(),
   tokenHash: id(),
   parentId: null,
@@ -535,12 +536,15 @@ export function runAdapterConformance(
       it("round-trips every field", async () => {
         const u = await user();
         const c = await client();
-        const r = mkRefresh(u, { clientId: c.id, scope: "openid profile", amr: ["pwd", "otp"], parentId: id(), createdAt: at(2) });
+        const r = mkRefresh(u, { clientId: c.id, scope: "openid profile", amr: ["pwd", "otp"], authTime: at(1), parentId: id(), createdAt: at(2) });
         expect(await a.createRefreshToken(r)).toEqual(r);
         expect(await a.getRefreshTokenByHash(r.tokenHash)).toEqual(r);
         const plain = await a.createRefreshToken(mkRefresh(u));
         expect(plain.clientId).toBeNull();
         expect(plain.scope).toBeNull();
+        expect(plain.authTime).toBeNull();
+        expect((await a.getRefreshTokenByHash(plain.tokenHash))!.authTime).toBeNull();
+        expect((await a.getRefreshTokenByHash(r.tokenHash))!.authTime!.getTime()).toBe(at(1).getTime());
         expect(await a.getRefreshTokenByHash("nope")).toBeNull();
       });
       it("conflicts on duplicate hash and id", async () => {

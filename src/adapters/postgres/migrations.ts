@@ -220,6 +220,12 @@ CREATE TABLE IF NOT EXISTS ${S}.consents (
 CREATE INDEX IF NOT EXISTS consents_client_id_idx ON ${S}.consents (client_id);
 `,
   },
+  {
+    id: "0002_refresh_token_auth_time",
+    sql: (S) => `
+ALTER TABLE ${S}.refresh_tokens ADD COLUMN IF NOT EXISTS auth_time timestamptz;
+`,
+  },
 ];
 
 export interface RunMigrationsOptions {
