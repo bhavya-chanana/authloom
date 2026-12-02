@@ -8,6 +8,7 @@ export default defineConfig({
     "adapters/mongodb/index": "src/adapters/mongodb/index.ts",
     "express/index": "src/express/index.ts",
     "oauth/index": "src/oauth/index.ts",
+    "next/index": "src/next/index.ts",
   },
   format: ["esm", "cjs"],
   dts: true,

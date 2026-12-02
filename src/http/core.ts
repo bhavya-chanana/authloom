@@ -1,0 +1,656 @@
+/**
+ * Framework-neutral request handling shared by the Express and Fetch (Next.js) adapters.
+ *
+ * An adapter converts its native request into an `HttpRequest`, calls `core.handle()` and writes the
+ * returned `HttpResult` (status, headers, Set-Cookie list, JSON / HTML body) back. All routing, CSRF,
+ * cookie, MFA, passkey and OIDC-provider logic lives here once.
+ */
+import type { AccessTokenClaims, Keyward, KeywardTenant, SignInResult } from "../config.js";
+import { KeywardError, isKeywardError } from "../errors.js";
+import type { OAuth } from "../oauth/types.js";
+import type { EndpointRequest, EndpointResponse, Provider, ProviderSessionInfo, ProviderTenant } from "../provider/types.js";
+import type { PublicUser, Session } from "../types.js";
+import { bearerToken, parseCookies, resolveCookieConfig, serializeCookie } from "./cookies.js";
+import type { CookieAttrs, SessionCookieOptions } from "./cookies.js";
+import { checkOrigin } from "./csrf.js";
+import { HttpError, errorResponse } from "./errors.js";
+import { signJson, verifyJson } from "./signed.js";
+
+export interface HttpRequest {
+  method: string;
+  /** Absolute URL as received (public origin). Used for the CSRF own-origin check, OAuth callbacks and authorize. */
+  url: string;
+  /** Path relative to where the adapter is mounted, e.g. "/sign-in" or "/t/acme/oauth2/authorize". */
+  path: string;
+  header(name: string): string | null;
+  /** Parsed JSON or form body (empty object when none). */
+  body: Record<string, unknown>;
+  ip: string | null;
+}
+
+export interface HttpResult {
+  status: number;
+  headers: Record<string, string>;
+  /** Set-Cookie header values, one per cookie. */
+  cookies: string[];
+  json?: unknown;
+  html?: string;
+}
+
+export interface Identity {
+  userId: string;
+  /** Present for Bearer access-token auth. */
+  claims?: AccessTokenClaims;
+  /** Present for session-cookie auth. */
+  user?: PublicUser;
+  session?: Session;
+}
+
+export interface CoreOptions {
+  secret: string;
+  oauth?: OAuth | ((tenantId: string | undefined) => OAuth);
+  provider?: Provider;
+  cookie?: SessionCookieOptions;
+  allowedOrigins?: string[];
+  routes?: { tokens?: boolean };
+  oauthRedirect?: { success: string; failure: string };
+}
+
+export interface Core {
+  readonly cookieName: string;
+  authFor(tenantId: string | undefined): KeywardTenant;
+  /** Handle a request. null = no route matched (let the framework continue). */
+  handle(req: HttpRequest, tenantOf: () => string | undefined): Promise<HttpResult | null>;
+  /**
+   * Resolve credentials (Bearer, then session cookie). Cookie changes (clear / re-set on extension) are
+   * pushed to `cookies`. strict: throws 401 when absent. Cookie-authenticated requests are CSRF-checked.
+   */
+  authenticate(req: HttpRequest, tenantId: string | undefined, strict: boolean, cookies: string[]): Promise<Identity | null>;
+  /** Read-only session lookup by token (no cookie side effects). */
+  validate(tenantId: string | undefined, token: string): Promise<{ user: PublicUser; session: Session } | null>;
+  readSessionToken(cookieHeader: string | null | undefined): string | null;
+}
+
+const OAUTH_COOKIE = "keyward.oauth";
+const OAUTH_COOKIE_TTL = 600;
+/** Step-up window: sessions younger than this may manage MFA factors without a strong factor. */
+export const RECENT_SESSION_SECONDS = 600;
+
+interface Ctx {
+  req: HttpRequest;
+  query: URLSearchParams;
+  params: Record<string, string>;
+  /** Tenant for app routes (resolved by the adapter). */
+  tenantId: string | undefined;
+  /** Tenant taken from /t/:tenantId for provider routes. */
+  urlTenant: string | undefined;
+  auth: KeywardTenant;
+  cookies: string[];
+  headers: Record<string, string>;
+}
+
+type Handler = (c: Ctx) => Promise<HttpResult>;
+interface Route {
+  method: string;
+  segs: string[];
+  handler: Handler;
+  /** app: only at the mount root; provider: also at /t/:tenantId; both: root, and /t/:tenantId when a provider is configured. */
+  scope: "app" | "provider" | "both";
+  cors?: boolean;
+  csrfExempt?: boolean;
+  /** Errors are rendered in the OAuth `{error: "server_error"}` shape. */
+  oauthEndpoint?: boolean;
+}
+
+const mk = (status: number, extra: Partial<HttpResult> = {}): HttpResult => ({ status, headers: {}, cookies: [], ...extra });
+const json = (status: number, data: unknown): HttpResult => mk(status, { json: data });
+const empty = (status = 204): HttpResult => mk(status);
+const redirect = (url: string): HttpResult => mk(302, { headers: { Location: url } });
+
+function isObj(v: unknown): v is Record<string, unknown> {
+  return !!v && typeof v === "object" && !Array.isArray(v);
+}
+
+function esc(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+function htmlPage(status: number, title: string, message: string): HttpResult {
+  return mk(status, {
+    headers: {
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+      "X-Content-Type-Options": "nosniff",
+    },
+    html: `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>body{font:16px system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem}</style></head><body><h1>${esc(title)}</h1><p>${esc(message)}</p></body></html>`,
+  });
+}
+
+function strParams(o: Record<string, unknown>): Record<string, string | undefined> {
+  const out: Record<string, string | undefined> = {};
+  for (const [k, v] of Object.entries(o)) {
+    if (typeof v === "string") out[k] = v;
+    else if (Array.isArray(v) && typeof v[0] === "string") out[k] = v[0];
+  }
+  return out;
+}
+
+function queryParams(q: URLSearchParams): Record<string, string | undefined> {
+  const out: Record<string, string | undefined> = {};
+  for (const [k, v] of q) if (!(k in out)) out[k] = v;
+  return out;
+}
+
+const CORS: Record<string, string> = { "Access-Control-Allow-Origin": "*", "Access-Control-Expose-Headers": "WWW-Authenticate, Retry-After" };
+const PREFLIGHT: Record<string, string> = {
+  ...CORS,
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Authorization, Content-Type",
+  "Access-Control-Max-Age": "86400",
+};
+
+function relOrAbs(target: string, mutate?: (u: URL) => void): string {
+  const u = new URL(target, "http://placeholder.invalid");
+  mutate?.(u);
+  const rel = target.startsWith("/") || !/^[a-z][a-z0-9+.-]*:/i.test(target);
+  return rel ? `${u.pathname}${u.search}${u.hash}` : u.toString();
+}
+
+export function createCore(auth: Keyward, options: CoreOptions): Core {
+  if (typeof options?.secret !== "string" || options.secret.length < 32) {
+    throw new KeywardError("CONFIG_ERROR", "keyward: `secret` must be at least 32 characters");
+  }
+  const secret = options.secret;
+  const ck = resolveCookieConfig(options.cookie, process.env.NODE_ENV === "production");
+  const allowedOrigins = new Set((options.allowedOrigins ?? []).map((o) => o.replace(/\/$/, "")));
+  const oauthOpt = options.oauth;
+  const provider = options.provider;
+  const successUrl = options.oauthRedirect?.success ?? "/";
+  const failureUrl = options.oauthRedirect?.failure ?? "/?error=oauth";
+  const tokensEnabled = options.routes?.tokens ?? true;
+
+  const authFor = (tenantId: string | undefined): KeywardTenant => (tenantId ? auth.tenant(tenantId) : auth);
+  const sessAttrs = (maxAge: number): CookieAttrs => ({
+    maxAge,
+    secure: ck.secure,
+    sameSite: ck.sameSite,
+    path: ck.path,
+    ...(ck.domain ? { domain: ck.domain } : {}),
+  });
+  const oauthAttrs = (maxAge: number): CookieAttrs => ({ maxAge, secure: ck.secure, sameSite: "Lax", path: "/" });
+  const setSession = (cookies: string[], token: string, session: Session): void => {
+    // Max-Age from the session's own timestamps so it is independent of the server clock.
+    const maxAge = (session.expiresAt.getTime() - session.lastUsedAt.getTime()) / 1000;
+    cookies.push(serializeCookie(ck.name, token, sessAttrs(maxAge)));
+  };
+  const clearSession = (cookies: string[]): void => void cookies.push(serializeCookie(ck.name, "", sessAttrs(0)));
+  const sessionToken = (req: HttpRequest): string | null => parseCookies(req.header("cookie"))[ck.name] || null;
+
+  const csrf = (req: HttpRequest): void =>
+    checkOrigin({ method: req.method, origin: req.header("origin"), ownOrigin: new URL(req.url).origin, allowed: allowedOrigins });
+
+  async function authenticate(req: HttpRequest, tenantId: string | undefined, strict: boolean, cookies: string[]): Promise<Identity | null> {
+    const a = authFor(tenantId);
+    const bt = bearerToken(req.header("authorization"));
+    if (bt) {
+      try {
+        const claims = await a.verifyAccessToken(bt);
+        return { userId: claims.sub, claims };
+      } catch (e) {
+        if (strict) throw e;
+        return null;
+      }
+    }
+    const token = sessionToken(req);
+    if (token) {
+      const r = await a.validateSession(token);
+      if (!r) clearSession(cookies);
+      else {
+        try {
+          csrf(req);
+        } catch (e) {
+          if (strict) throw e;
+          return null;
+        }
+        if (r.extended) setSession(cookies, token, r.session);
+        return { userId: r.user.id, user: r.user, session: r.session };
+      }
+    }
+    if (strict) throw new HttpError(401, "UNAUTHENTICATED", "Authentication required", { "WWW-Authenticate": "Bearer" });
+    return null;
+  }
+
+  async function needSession(c: Ctx): Promise<Identity & { user: PublicUser; session: Session }> {
+    const token = sessionToken(c.req);
+    const r = token ? await c.auth.validateSession(token) : null;
+    if (!r) {
+      if (token) clearSession(c.cookies);
+      throw new HttpError(401, "UNAUTHENTICATED", "Authentication required");
+    }
+    if (r.extended && token) setSession(c.cookies, token, r.session);
+    return { userId: r.user.id, user: r.user, session: r.session };
+  }
+  const needAuth = async (c: Ctx): Promise<Identity> => (await authenticate(c.req, c.urlTenant ?? c.tenantId, true, c.cookies))!;
+
+  /** Step-up: a strong factor in the session's amr, or a session younger than 10 minutes. */
+  async function stepUp(c: Ctx): Promise<Identity & { user: PublicUser; session: Session }> {
+    const k = await needSession(c);
+    const strong = k.session.amr.includes("otp") || k.session.amr.includes("hwk");
+    const recent = Date.now() - k.session.createdAt.getTime() < RECENT_SESSION_SECONDS * 1000;
+    if (!strong && !recent) throw new HttpError(403, "REAUTH_REQUIRED", "Recent authentication required");
+    return k;
+  }
+
+  const bodyOf = (c: Ctx): Record<string, unknown> => c.req.body;
+  function str(c: Ctx, key: string): string {
+    const v = bodyOf(c)[key];
+    if (typeof v === "string" && v.length > 0) return v;
+    throw new HttpError(400, "BAD_REQUEST", `Missing or invalid field: ${key}`);
+  }
+  const optStr = (c: Ctx, key: string): string | undefined => {
+    const v = bodyOf(c)[key];
+    return typeof v === "string" && v.length > 0 ? v : undefined;
+  };
+  const rctx = (c: Ctx) => ({ ip: c.req.ip, userAgent: c.req.header("user-agent") });
+
+  function respondSignIn(c: Ctx, r: SignInResult, status: number): HttpResult {
+    if (r.mfaRequired) return json(200, { mfaRequired: true, mfaToken: r.mfaToken, methods: r.methods, expiresAt: r.expiresAt });
+    setSession(c.cookies, r.sessionToken, r.session);
+    return json(status, { mfaRequired: false, user: r.user });
+  }
+
+  // ---- route table ----
+  const routes: Route[] = [];
+  const on = (method: string, path: string, handler: Handler, o: Partial<Route> = {}): void => {
+    routes.push({ method, segs: path.split("/").filter(Boolean), handler, scope: "app", ...o });
+  };
+  const get = (p: string, h: Handler, o?: Partial<Route>): void => on("GET", p, h, o);
+  const post = (p: string, h: Handler, o?: Partial<Route>): void => on("POST", p, h, o);
+
+  post("/sign-up", async (c) => {
+    const name = bodyOf(c).name;
+    const r = await c.auth.signUp({ email: str(c, "email"), password: str(c, "password"), ...(typeof name === "string" ? { name } : {}) }, rctx(c));
+    setSession(c.cookies, r.sessionToken, r.session);
+    return json(201, { user: r.user });
+  });
+  post("/sign-in", async (c) => respondSignIn(c, await c.auth.signIn({ email: str(c, "email"), password: str(c, "password") }, rctx(c)), 200));
+  post("/mfa/verify", async (c) => {
+    const rc = optStr(c, "recoveryCode");
+    const proof = rc ? { recoveryCode: rc } : { code: str(c, "code") };
+    const r = await c.auth.mfa.verifySignIn(str(c, "mfaToken"), proof, rctx(c));
+    setSession(c.cookies, r.sessionToken, r.session);
+    return json(200, { mfaRequired: false, user: r.user });
+  });
+  post("/magic-link/request", async (c) => {
+    await c.auth.magicLinks.request(str(c, "email"), rctx(c));
+    return empty();
+  });
+  post("/magic-link/verify", async (c) => respondSignIn(c, await c.auth.magicLinks.verify(str(c, "token"), rctx(c)), 200));
+  post("/sign-out", async (c) => {
+    const token = sessionToken(c.req);
+    if (token) await c.auth.signOut(token);
+    clearSession(c.cookies);
+    return empty();
+  });
+  post("/sign-out-everywhere", async (c) => {
+    const id = await needAuth(c);
+    await c.auth.signOutEverywhere(id.userId);
+    clearSession(c.cookies);
+    return empty();
+  });
+  get("/session", async (c) => {
+    const k = await needSession(c);
+    return json(200, { user: k.user, session: { id: k.session.id, expiresAt: k.session.expiresAt } });
+  });
+
+  if (tokensEnabled) {
+    post("/token", async (c) => {
+      const k = await needSession(c);
+      return json(200, await c.auth.issueTokens(k.userId, undefined, { amr: k.session.amr }));
+    });
+    post("/token/refresh", async (c) => json(200, await c.auth.refresh(str(c, "refreshToken"))));
+    post("/token/revoke", async (c) => {
+      await c.auth.revokeRefreshToken(str(c, "refreshToken"));
+      return empty();
+    });
+    get(
+      "/.well-known/jwks.json",
+      async () => {
+        const r = json(200, await auth.getJwks());
+        r.headers["Cache-Control"] = "public, max-age=300";
+        return r;
+      },
+      { scope: "both", cors: true },
+    );
+  }
+
+  post("/email/verify-request", async (c) => {
+    await c.auth.requestEmailVerification((await needAuth(c)).userId);
+    return empty();
+  });
+  post("/email/verify", async (c) => json(200, { user: await c.auth.verifyEmail(str(c, "token")) }));
+
+  post("/password/reset-request", async (c) => {
+    await c.auth.requestPasswordReset(str(c, "email"), rctx(c));
+    return empty();
+  });
+  post("/password/reset", async (c) => {
+    await c.auth.resetPassword(str(c, "token"), str(c, "password"));
+    clearSession(c.cookies);
+    return empty();
+  });
+  post("/password/change", async (c) => {
+    const id = await needAuth(c);
+    const keep = id.session?.id;
+    await c.auth.changePassword(id.userId, str(c, "currentPassword"), str(c, "newPassword"), keep ? { keepSessionId: keep } : {});
+    return empty();
+  });
+  // For users without a password (OAuth / passkey / magic-link). Needs a session that passes the step-up rule.
+  post("/password/set", async (c) => {
+    const k = await stepUp(c);
+    await c.auth.setPassword(k.userId, str(c, "password"));
+    return empty();
+  });
+
+  // ---- MFA management (session cookie required; enroll/remove/regenerate need step-up) ----
+  post("/mfa/totp/enroll", async (c) => {
+    const k = await stepUp(c);
+    const label = optStr(c, "label");
+    return json(200, await c.auth.mfa.enrollTotp(k.userId, label ? { label } : {}));
+  });
+  post("/mfa/totp/confirm", async (c) => {
+    const k = await needSession(c);
+    return json(200, { recoveryCodes: (await c.auth.mfa.confirmTotp(k.userId, str(c, "factorId"), str(c, "code"))).recoveryCodes });
+  });
+  get("/mfa/factors", async (c) => json(200, { factors: await c.auth.mfa.listFactors((await needSession(c)).userId) }));
+  const removeFactor: Handler = async (c) => {
+    const k = await stepUp(c);
+    await c.auth.mfa.removeFactor(k.userId, c.params.id!);
+    return empty();
+  };
+  on("DELETE", "/mfa/factors/:id", removeFactor);
+  post("/mfa/factors/:id/delete", removeFactor);
+  post("/mfa/recovery-codes", async (c) => {
+    const k = await stepUp(c);
+    return json(200, { recoveryCodes: await c.auth.mfa.regenerateRecoveryCodes(k.userId) });
+  });
+
+  // ---- passkeys ----
+  post("/passkeys/register/options", async (c) => json(200, await c.auth.passkeys.startRegistration((await needAuth(c)).userId)));
+  post("/passkeys/register/verify", async (c) => {
+    const id = await needAuth(c);
+    const response = bodyOf(c).response;
+    if (!isObj(response)) throw new HttpError(400, "BAD_REQUEST", "Missing or invalid field: response");
+    const name = optStr(c, "name");
+    const passkey = await c.auth.passkeys.finishRegistration(id.userId, str(c, "challengeId"), response as never, name ? { name } : {});
+    return json(201, { passkey });
+  });
+  post("/passkeys/authenticate/options", async (c) => {
+    const email = optStr(c, "email");
+    return json(200, await c.auth.passkeys.startAuthentication(email ? { email } : {}, rctx(c)));
+  });
+  post("/passkeys/authenticate/verify", async (c) => {
+    const response = bodyOf(c).response;
+    if (!isObj(response)) throw new HttpError(400, "BAD_REQUEST", "Missing or invalid field: response");
+    const r = await c.auth.passkeys.finishAuthentication(str(c, "challengeId"), response as never, rctx(c));
+    setSession(c.cookies, r.sessionToken, r.session);
+    return json(200, { mfaRequired: false, user: r.user });
+  });
+  get("/passkeys", async (c) => json(200, { passkeys: await c.auth.passkeys.list((await needAuth(c)).userId) }));
+  on("PATCH", "/passkeys/:id", async (c) => {
+    await c.auth.passkeys.rename((await needAuth(c)).userId, c.params.id!, str(c, "name"));
+    return empty();
+  });
+  on("DELETE", "/passkeys/:id", async (c) => {
+    await c.auth.passkeys.remove((await needAuth(c)).userId, c.params.id!);
+    return empty();
+  });
+
+  // ---- OAuth client (sign in with Google / GitHub / ...) ----
+  if (oauthOpt) {
+    const oauthFor = (c: Ctx): OAuth => (typeof oauthOpt === "function" ? oauthOpt(c.tenantId) : oauthOpt);
+    const failRedirect = (c: Ctx, code: string): HttpResult => {
+      c.cookies.push(serializeCookie(OAUTH_COOKIE, "", oauthAttrs(0)));
+      return redirect(relOrAbs(failureUrl, (u) => u.searchParams.set("error", code)));
+    };
+
+    get("/oauth/:provider", async (c) => {
+      const provider = c.params.provider!;
+      const oauth = oauthFor(c);
+      try {
+        oauth.getProvider(provider);
+      } catch {
+        throw new HttpError(404, "NOT_FOUND", "Unknown provider");
+      }
+      const r = await oauth.createAuthorizationRequest(provider);
+      const value = await signJson(secret, {
+        provider,
+        state: r.state,
+        codeVerifier: r.codeVerifier,
+        nonce: r.nonce,
+        exp: Date.now() + OAUTH_COOKIE_TTL * 1000,
+      });
+      c.cookies.push(serializeCookie(OAUTH_COOKIE, value, oauthAttrs(OAUTH_COOKIE_TTL)));
+      return redirect(r.url);
+    });
+
+    get("/oauth/:provider/callback", async (c) => {
+      const provider = c.params.provider!;
+      try {
+        const oauth = oauthFor(c);
+        const raw = parseCookies(c.req.header("cookie"))[OAUTH_COOKIE];
+        if (!raw) throw new KeywardError("OAUTH_ERROR", "Missing OAuth state");
+        const data = (await verifyJson(secret, raw)) as Record<string, unknown> | null;
+        if (!isObj(data)) throw new KeywardError("OAUTH_ERROR", "Bad OAuth state signature");
+        if (
+          data.provider !== provider ||
+          typeof data.state !== "string" ||
+          typeof data.codeVerifier !== "string" ||
+          (data.nonce !== null && typeof data.nonce !== "string") ||
+          typeof data.exp !== "number" ||
+          data.exp < Date.now()
+        ) {
+          throw new KeywardError("OAUTH_ERROR", "Invalid or expired OAuth state");
+        }
+        const r = await oauth.handleCallback(
+          provider,
+          { callbackUrl: c.req.url, expectedState: data.state, codeVerifier: data.codeVerifier, nonce: data.nonce },
+          rctx(c),
+        );
+        c.cookies.push(serializeCookie(OAUTH_COOKIE, "", oauthAttrs(0)));
+        if (r.mfaRequired) {
+          // No cookie yet: hand the mfaToken to the app, which finishes with POST /mfa/verify.
+          return redirect(relOrAbs(successUrl, (u) => u.searchParams.set("mfa", r.mfaToken)));
+        }
+        setSession(c.cookies, r.sessionToken, r.session);
+        return redirect(successUrl);
+      } catch (e) {
+        return failRedirect(c, isKeywardError(e) ? e.code : "OAUTH_ERROR");
+      }
+    });
+  }
+
+  // ---- OIDC provider ----
+  if (provider) {
+    const pt = (c: Ctx): ProviderTenant => (c.urlTenant ? provider.tenant(c.urlTenant) : provider);
+    const P = { scope: "provider" } as const;
+    const epReq = (c: Ctx, params: Record<string, string | undefined>): EndpointRequest => ({ params, authorization: c.req.header("authorization") });
+    const fromEndpoint = (r: EndpointResponse): HttpResult => mk(r.status, { headers: { ...r.headers }, ...(r.body ? { json: r.body } : {}) });
+    const oauthEp = { ...P, oauthEndpoint: true, csrfExempt: true } as const;
+
+    /** The Keyward session of the URL tenant, with cookie hygiene (clear invalid, re-set when extended). */
+    async function readSession(c: Ctx): Promise<{ token: string; info: ProviderSessionInfo } | null> {
+      const token = sessionToken(c.req);
+      if (!token) return null;
+      const r = await c.auth.validateSession(token);
+      if (!r) {
+        clearSession(c.cookies);
+        return null;
+      }
+      if (r.extended) setSession(c.cookies, token, r.session);
+      return { token, info: { userId: r.user.id, authTime: r.session.createdAt, amr: r.session.amr } };
+    }
+
+    get("/.well-known/openid-configuration", async (c) => {
+      const r = json(200, pt(c).discovery());
+      r.headers["Cache-Control"] = "public, max-age=300";
+      return r;
+    }, { ...P, cors: true });
+
+    get("/oauth2/authorize", async (c) => {
+      const s = await readSession(c);
+      const r = await pt(c).authorize(c.req.url, s?.info ?? null);
+      if (r.type === "error") {
+        const status = r.status >= 400 && r.status <= 599 ? r.status : 400;
+        return htmlPage(status, "Authorization error", `${r.error}: ${r.errorDescription}`);
+      }
+      return redirect(r.url);
+    }, P);
+
+    post("/oauth2/token", async (c) => fromEndpoint(await pt(c).token(epReq(c, strParams(bodyOf(c))))), { ...oauthEp, cors: true });
+    const userinfo: Handler = async (c) =>
+      fromEndpoint(await pt(c).userinfo(epReq(c, c.req.method === "GET" ? queryParams(c.query) : strParams(bodyOf(c)))));
+    get("/oauth2/userinfo", userinfo, { ...oauthEp, cors: true });
+    post("/oauth2/userinfo", userinfo, { ...oauthEp, cors: true });
+    post("/oauth2/revoke", async (c) => fromEndpoint(await pt(c).revoke(epReq(c, strParams(bodyOf(c))))), oauthEp);
+    post("/oauth2/introspect", async (c) => fromEndpoint(await pt(c).introspect(epReq(c, strParams(bodyOf(c))))), oauthEp);
+
+    get("/oauth2/logout", async (c) => {
+      const r = await pt(c).endSession(epReq(c, queryParams(c.query)));
+      if (r.signOutUserId) {
+        const token = sessionToken(c.req);
+        const cur = token ? await c.auth.validateSession(token) : null;
+        if (token && cur && cur.user.id === r.signOutUserId) {
+          await c.auth.signOut(token);
+          clearSession(c.cookies);
+        }
+      }
+      return r.url ? redirect(r.url) : htmlPage(200, "Signed out", "You have been signed out.");
+    }, P);
+
+    // Helpers for your consent page.
+    get("/oauth2/consent", async (c) => {
+      const k = await needSession(c);
+      const token = c.query.get("consent_token");
+      if (!token) throw new HttpError(400, "BAD_REQUEST", "Missing consent_token");
+      const req = await pt(c).getConsentRequest(token);
+      if (req.userId !== k.userId) throw new KeywardError("FORBIDDEN", "Consent request belongs to another user");
+      return json(200, req);
+    }, P);
+    post("/oauth2/consent", async (c) => {
+      const k = await needSession(c);
+      const token = str(c, "consentToken");
+      const approved = bodyOf(c).approved;
+      if (typeof approved !== "boolean") throw new HttpError(400, "BAD_REQUEST", "Missing or invalid field: approved");
+      const p = pt(c);
+      const req = await p.getConsentRequest(token);
+      if (req.userId !== k.userId) throw new KeywardError("FORBIDDEN", "Consent request belongs to another user");
+      const r = await p.submitConsent(token, { approved, userId: k.userId });
+      return json(200, { redirectTo: r.url });
+    }, P);
+  }
+
+  // ---- matching ----
+  function matchSegs(pattern: string[], segs: string[]): Record<string, string> | null {
+    if (pattern.length !== segs.length) return null;
+    const params: Record<string, string> = {};
+    for (let i = 0; i < pattern.length; i++) {
+      const p = pattern[i]!;
+      const s = segs[i]!;
+      if (p.startsWith(":")) {
+        try {
+          params[p.slice(1)] = decodeURIComponent(s);
+        } catch {
+          return null;
+        }
+      } else if (p !== s) return null;
+    }
+    return params;
+  }
+
+  interface Match {
+    route: Route;
+    params: Record<string, string>;
+    urlTenant: string | undefined;
+  }
+  function findRoutes(path: string): Match[] {
+    const segs = path.split("/").filter(Boolean);
+    const out: Match[] = [];
+    let tenantSegs: string[] | null = null;
+    let urlTenant: string | undefined;
+    if (provider && segs[0] === "t" && segs.length >= 2) {
+      try {
+        urlTenant = decodeURIComponent(segs[1]!);
+        tenantSegs = segs.slice(2);
+      } catch {
+        return out;
+      }
+    }
+    for (const route of routes) {
+      if (tenantSegs) {
+        if (route.scope === "app") continue;
+        const p = matchSegs(route.segs, tenantSegs);
+        if (p) out.push({ route, params: p, urlTenant });
+      } else {
+        const p = matchSegs(route.segs, segs);
+        if (p) out.push({ route, params: p, urlTenant: undefined });
+      }
+    }
+    return out;
+  }
+
+  async function handle(req: HttpRequest, tenantOf: () => string | undefined): Promise<HttpResult | null> {
+    const matches = findRoutes(req.path);
+    if (matches.length === 0) return null;
+    const method = req.method.toUpperCase();
+    if (method === "OPTIONS") {
+      const m = matches.find((x) => x.route.cors);
+      return m ? mk(204, { headers: { ...PREFLIGHT } }) : null;
+    }
+    const m = matches.find((x) => x.route.method === method);
+    if (!m) return null;
+    const cookies: string[] = [];
+    const finish = (r: HttpResult): HttpResult => {
+      if (m.route.cors) r.headers = { ...CORS, ...r.headers };
+      if (!Object.keys(r.headers).some((h) => h.toLowerCase() === "cache-control")) r.headers["Cache-Control"] = "no-store";
+      r.cookies = [...cookies, ...r.cookies];
+      return r;
+    };
+    try {
+      if (!m.route.csrfExempt && !bearerToken(req.header("authorization"))) csrf(req);
+      const urlTenant = m.urlTenant;
+      const tenantId = urlTenant ? undefined : tenantOf() || undefined;
+      const c: Ctx = {
+        req,
+        query: new URL(req.url).searchParams,
+        params: m.params,
+        tenantId,
+        urlTenant,
+        auth: authFor(urlTenant ?? tenantId),
+        cookies,
+        headers: {},
+      };
+      const r = await m.route.handler(c);
+      return finish(r);
+    } catch (e) {
+      const er = errorResponse(e);
+      if (m.route.oauthEndpoint) {
+        const rl = er.status === 429;
+        const body = rl ? { error: "temporarily_unavailable" } : er.status >= 500 || !isKeywardError(e) ? { error: "server_error" } : { error: "invalid_request", error_description: er.body.error.message };
+        return finish(mk(er.status, { headers: er.headers, json: body }));
+      }
+      return finish(mk(er.status, { headers: er.headers, json: er.body }));
+    }
+  }
+
+  return {
+    cookieName: ck.name,
+    authFor,
+    handle,
+    authenticate,
+    validate: async (tenantId, token) => {
+      const r = await authFor(tenantId).validateSession(token);
+      return r ? { user: r.user, session: r.session } : null;
+    },
+    readSessionToken: (h) => parseCookies(h)[ck.name] || null,
+  };
+}

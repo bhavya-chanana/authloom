@@ -9,6 +9,7 @@ import type { Keyward, KeywardConfig } from "../../src/index.js";
 import { keywardExpress } from "../../src/express/index.js";
 import type { KeywardExpressOptions } from "../../src/express/index.js";
 import type { OAuth, OAuthCallbackInput } from "../../src/oauth/types.js";
+import { fakeProvider } from "../next/fakes.js";
 
 const SECRET = "s".repeat(40);
 const PW = "correct horse battery";
@@ -516,11 +517,10 @@ describe("MFA and magic-link routes", () => {
     expect(bad.body.error.code).toBe("INVALID_MFA_CODE");
     expect(cookieOf(bad)).toEqual([]);
   });
-  it("mfa/verify reports the unimplemented module as a config error for now", async () => {
+  it("mfa/verify rejects an unknown mfaToken", async () => {
     const s = setup();
     const r = await request(s.app).post("/auth/mfa/verify").send({ mfaToken: "tok", code: "123456" });
-    expect(r.status).toBe(500);
-    expect(r.body.error.code).toBe("CONFIG_ERROR");
+    expect(r.status).toBe(401);
   });
 
   function magicSetup(cfg: Partial<KeywardConfig> = {}) {
@@ -640,5 +640,122 @@ describe("sliding session cookie", () => {
     expect(cookieOf(second)[0]).toMatch(/Max-Age=2592000/);
     const third = await request(s.app).get("/auth/session").set("Cookie", cookie);
     expect(cookieOf(third)).toEqual([]);
+  });
+});
+
+// ---- MFA management, passkeys, password/set, provider ----
+describe("new routes (express)", () => {
+  it("MFA management delegates and enforces step-up", async () => {
+    const s = setup();
+    const { cookie, res } = await signedUp(s.app);
+    const id: string = res.body.user.id;
+    vi.spyOn(s.auth.mfa, "enrollTotp").mockResolvedValue({ factorId: "f1", secret: "S", otpauthUrl: "u" });
+    const confirm = vi.spyOn(s.auth.mfa, "confirmTotp").mockResolvedValue({ recoveryCodes: ["r1"] });
+    vi.spyOn(s.auth.mfa, "listFactors").mockResolvedValue([]);
+    const remove = vi.spyOn(s.auth.mfa, "removeFactor").mockResolvedValue();
+    vi.spyOn(s.auth.mfa, "regenerateRecoveryCodes").mockResolvedValue(["n1"]);
+    expect((await request(s.app).post("/auth/mfa/totp/enroll")).status).toBe(401);
+    const e = await request(s.app).post("/auth/mfa/totp/enroll").set("Cookie", cookie).send({ label: "x" });
+    expect(e.body).toEqual({ factorId: "f1", secret: "S", otpauthUrl: "u" });
+    const c = await request(s.app).post("/auth/mfa/totp/confirm").set("Cookie", cookie).send({ factorId: "f1", code: "123456" });
+    expect(c.body).toEqual({ recoveryCodes: ["r1"] });
+    expect(confirm).toHaveBeenCalledWith(id, "f1", "123456");
+    expect((await request(s.app).get("/auth/mfa/factors").set("Cookie", cookie)).body).toEqual({ factors: [] });
+    expect((await request(s.app).delete("/auth/mfa/factors/f1").set("Cookie", cookie)).status).toBe(204);
+    expect((await request(s.app).post("/auth/mfa/factors/f2/delete").set("Cookie", cookie)).status).toBe(204);
+    expect(remove.mock.calls.map((x) => x[1])).toEqual(["f1", "f2"]);
+    expect((await request(s.app).post("/auth/mfa/recovery-codes").set("Cookie", cookie)).body).toEqual({ recoveryCodes: ["n1"] });
+
+    // old session without a strong factor -> REAUTH_REQUIRED
+    const old = await s.auth.createSession(id, {}, { amr: ["pwd"] });
+    old.session.createdAt = new Date(Date.now() - 3_600_000);
+    vi.spyOn(s.auth, "validateSession").mockResolvedValue({ user: old.user, session: old.session, extended: false });
+    const denied = await request(s.app).post("/auth/mfa/totp/enroll").set("Cookie", cookie);
+    expect(denied.status).toBe(403);
+    expect(denied.body.error.code).toBe("REAUTH_REQUIRED");
+    expect((await request(s.app).delete("/auth/mfa/factors/f1").set("Cookie", cookie)).status).toBe(403);
+    old.session.amr = ["pwd", "otp"];
+    expect((await request(s.app).post("/auth/mfa/totp/enroll").set("Cookie", cookie)).status).toBe(200);
+  });
+
+  it("passkey routes", async () => {
+    const s = setup();
+    const { cookie, res } = await signedUp(s.app);
+    const id: string = res.body.user.id;
+    vi.spyOn(s.auth.passkeys, "startRegistration").mockResolvedValue({ challengeId: "ch1", options: { c: 1 } });
+    const fin = vi.spyOn(s.auth.passkeys, "finishRegistration").mockResolvedValue({ id: "pk1" } as never);
+    const start = vi.spyOn(s.auth.passkeys, "startAuthentication").mockResolvedValue({ challengeId: "ch2", options: {} });
+    vi.spyOn(s.auth.passkeys, "finishAuthentication").mockImplementation(() => s.auth.createSession(id, {}, { amr: ["hwk"] }));
+    vi.spyOn(s.auth.passkeys, "list").mockResolvedValue([{ id: "pk1" }] as never);
+    const rename = vi.spyOn(s.auth.passkeys, "rename").mockResolvedValue();
+    const remove = vi.spyOn(s.auth.passkeys, "remove").mockResolvedValue();
+    expect((await request(s.app).post("/auth/passkeys/register/options")).status).toBe(401);
+    expect((await request(s.app).post("/auth/passkeys/register/options").set("Cookie", cookie)).body).toEqual({ challengeId: "ch1", options: { c: 1 } });
+    const v = await request(s.app).post("/auth/passkeys/register/verify").set("Cookie", cookie).send({ challengeId: "ch1", response: { id: "r" }, name: "Mac" });
+    expect(v.status).toBe(201);
+    expect(fin).toHaveBeenCalledWith(id, "ch1", { id: "r" }, { name: "Mac" });
+    expect((await request(s.app).post("/auth/passkeys/register/verify").set("Cookie", cookie).send({ challengeId: "ch1" })).status).toBe(400);
+    await request(s.app).post("/auth/passkeys/authenticate/options").set("User-Agent", "ua").send({ email: "a@b.co" });
+    expect(start).toHaveBeenCalledWith({ email: "a@b.co" }, expect.objectContaining({ userAgent: "ua" }));
+    const a = await request(s.app).post("/auth/passkeys/authenticate/verify").send({ challengeId: "ch2", response: { id: "r" } });
+    expect(a.status).toBe(200);
+    expect(sessionPair(a)).toMatch(/^keyward\.session=.+/);
+    expect((await request(s.app).get("/auth/passkeys").set("Cookie", cookie)).body).toEqual({ passkeys: [{ id: "pk1" }] });
+    expect((await request(s.app).patch("/auth/passkeys/pk1").set("Cookie", cookie).send({ name: "N" })).status).toBe(204);
+    expect(rename).toHaveBeenCalledWith(id, "pk1", "N");
+    expect((await request(s.app).delete("/auth/passkeys/pk1").set("Cookie", cookie)).status).toBe(204);
+    expect(remove).toHaveBeenCalledWith(id, "pk1");
+  });
+
+  it("password/set", async () => {
+    const s = setup();
+    const { cookie, res } = await signedUp(s.app);
+    const spy = vi.spyOn(s.auth, "setPassword").mockResolvedValue();
+    expect((await request(s.app).post("/auth/password/set").send({ password: "x" })).status).toBe(401);
+    expect((await request(s.app).post("/auth/password/set").set("Cookie", cookie).send({ password: "new password!" })).status).toBe(204);
+    expect(spy).toHaveBeenCalledWith(res.body.user.id, "new password!");
+  });
+
+  it("OIDC provider routes: discovery, authorize, urlencoded token, CORS, logout, consent", async () => {
+    const base = setup();
+    const fp = fakeProvider({ authorize: (u) => (u.includes("bad") ? { type: "error", status: 400, error: "e", errorDescription: "<b>x</b>" } : { type: "redirect", url: "https://rp.test/cb?code=1" }) });
+    const kw = keywardExpress(base.auth, { secret: SECRET, provider: fp.provider });
+    const app = express();
+    app.use("/auth", kw.router);
+    const d = await request(app).get("/auth/.well-known/openid-configuration");
+    expect(d.status).toBe(200);
+    expect(d.headers["access-control-allow-origin"]).toBe("*");
+    expect((await request(app).get("/auth/t/acme/.well-known/openid-configuration")).body).toEqual({ issuer: "https://auth.test/acme" });
+    const { cookie, res } = await signedUp(app);
+    const id: string = res.body.user.id;
+    const az = await request(app).get("/auth/oauth2/authorize?client_id=c").set("Host", "api.test").set("Cookie", cookie);
+    expect(az.status).toBe(302);
+    expect(az.headers.location).toBe("https://rp.test/cb?code=1");
+    const call = fp.calls["authorize:default"]![0] as { url: string; session: { userId: string } };
+    expect(call.url).toBe("http://api.test/auth/oauth2/authorize?client_id=c");
+    expect(call.session.userId).toBe(id);
+    const bad = await request(app).get("/auth/oauth2/authorize?bad=1");
+    expect(bad.status).toBe(400);
+    expect(bad.text).toContain("&lt;b&gt;");
+    const tk = await request(app).post("/auth/oauth2/token").set("Origin", "https://rp.test").set("Authorization", "Basic abc").type("form").send({ grant_type: "authorization_code", code: "c" });
+    expect(tk.status).toBe(200);
+    expect(tk.body.access_token).toBe("at");
+    expect(tk.headers["access-control-allow-origin"]).toBe("*");
+    expect(fp.calls["token:default"]![0]).toEqual({ params: { grant_type: "authorization_code", code: "c" }, authorization: "Basic abc" });
+    expect((await request(app).post("/auth/oauth2/revoke").set("Origin", "https://rp.test").type("form").send({ token: "t" })).status).toBe(200);
+    const pre = await request(app).options("/auth/oauth2/token").set("Origin", "https://rp.test");
+    expect(pre.status).toBe(204);
+    expect(pre.headers["access-control-allow-headers"]).toMatch(/Authorization/);
+    expect((await request(app).get("/auth/oauth2/userinfo?a=1").set("Authorization", "Bearer t")).body).toEqual({ sub: "u" });
+    const cs = await request(app).get(`/auth/oauth2/consent?consent_token=tok:${id}`).set("Cookie", cookie);
+    expect(cs.body.clientId).toBe("c1");
+    expect((await request(app).get("/auth/oauth2/consent?consent_token=tok:zzz").set("Cookie", cookie)).status).toBe(403);
+    const ok = await request(app).post("/auth/oauth2/consent").set("Cookie", cookie).send({ consentToken: `tok:${id}`, approved: true });
+    expect(ok.body).toEqual({ redirectTo: "https://auth.test/oauth2/authorize?x=1" });
+    const lo = await request(app).get(`/auth/oauth2/logout?sign_out_user=${id}&post_logout_redirect_uri=${encodeURIComponent("https://rp.test/bye")}`).set("Cookie", cookie);
+    expect(lo.status).toBe(302);
+    expect(lo.headers.location).toBe("https://rp.test/bye");
+    expect(cookieOf(lo)[0]).toMatch(/Max-Age=0/);
+    expect((await request(app).get("/auth/session").set("Cookie", cookie)).status).toBe(401);
   });
 });
