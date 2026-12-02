@@ -1,6 +1,7 @@
 import { AdapterConflictError } from "../../adapter.js";
 import type {
   Account,
+  ApiKey,
   AuthMethod,
   AuthorizationCode,
   ClientAuthMethod,
@@ -38,10 +39,11 @@ export const INDEX_FIELDS: Record<string, string> = {
   uq_verification_tokens_token_hash: "tokenHash",
   uq_roles_tenant_name: "name",
   uq_recovery_codes_user_code: "codeHash",
+  uq_api_keys_public_id: "publicId",
 };
 
 /** Field priority when deriving the conflict field from a key pattern. */
-const KEY_FIELDS = ["email", "providerAccountId", "tokenHash", "name", "codeHash"];
+const KEY_FIELDS = ["email", "providerAccountId", "tokenHash", "name", "codeHash", "publicId"];
 
 export const isDuplicateKey = (err: unknown): boolean => (err as { code?: number } | null)?.code === 11000;
 
@@ -382,4 +384,31 @@ export const mapConsent = (d: Row): Consent => ({
   scopes: strs(d.scopes),
   createdAt: reqDate(d.createdAt),
   updatedAt: reqDate(d.updatedAt),
+});
+
+export const apiKeyDoc = (k: ApiKey): Doc => ({
+  _id: k.id,
+  tenantId: k.tenantId,
+  userId: k.userId ?? null,
+  name: k.name,
+  publicId: k.publicId,
+  secretHash: k.secretHash,
+  scopes: [...k.scopes],
+  expiresAt: dateOrNull(k.expiresAt),
+  lastUsedAt: dateOrNull(k.lastUsedAt),
+  revokedAt: dateOrNull(k.revokedAt),
+  createdAt: reqDate(k.createdAt),
+});
+export const mapApiKey = (d: Row): ApiKey => ({
+  id: d._id as string,
+  tenantId: d.tenantId as string,
+  userId: str(d.userId),
+  name: d.name as string,
+  publicId: d.publicId as string,
+  secretHash: d.secretHash as string,
+  scopes: strs(d.scopes),
+  expiresAt: date(d.expiresAt),
+  lastUsedAt: date(d.lastUsedAt),
+  revokedAt: date(d.revokedAt),
+  createdAt: reqDate(d.createdAt),
 });

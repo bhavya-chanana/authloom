@@ -1,6 +1,7 @@
 import { AdapterConflictError } from "../../adapter.js";
 import type {
   Account,
+  ApiKey,
   AuthMethod,
   AuthorizationCode,
   ClientAuthMethod,
@@ -30,6 +31,7 @@ const CONSTRAINT_FIELDS: Record<string, string> = {
   roles_tenant_name_key: "name",
   recovery_codes_user_code_key: "codeHash",
   authorization_codes_pkey: "codeHash",
+  api_keys_public_id_key: "publicId",
 };
 
 /** Maps a Postgres unique violation to AdapterConflictError; rethrows everything else unchanged. */
@@ -208,4 +210,18 @@ export const mapConsent = (r: Row): Consent => ({
   scopes: strs(r.scopes),
   createdAt: r.created_at as Date,
   updatedAt: r.updated_at as Date,
+});
+
+export const mapApiKey = (r: Row): ApiKey => ({
+  id: r.id as string,
+  tenantId: r.tenant_id as string,
+  userId: str(r.user_id),
+  name: r.name as string,
+  publicId: r.public_id as string,
+  secretHash: r.secret_hash as string,
+  scopes: strs(r.scopes),
+  expiresAt: date(r.expires_at),
+  lastUsedAt: date(r.last_used_at),
+  revokedAt: date(r.revoked_at),
+  createdAt: r.created_at as Date,
 });

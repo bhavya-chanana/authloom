@@ -3,6 +3,7 @@ import type { DatabaseAdapter } from "../../adapter.js";
 import type { Role, UserRole } from "../../types.js";
 import {
   mapAccount,
+  mapApiKey,
   mapAuthCode,
   mapClient,
   mapConsent,
@@ -449,5 +450,25 @@ export function postgresAdapter(opts: PostgresAdapterOptions): DatabaseAdapter {
     async deleteConsent(userId, clientId) {
       await q(`DELETE FROM ${T("consents")} WHERE user_id = $1 AND client_id = $2`, [userId, clientId]);
     },
+
+    // ── API keys
+    createApiKey: (k) =>
+      insert(
+        `INSERT INTO ${T("api_keys")} (id, tenant_id, user_id, name, public_id, secret_hash, scopes, expires_at, last_used_at, revoked_at, created_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
+        [k.id, k.tenantId, k.userId, k.name, k.publicId, k.secretHash, k.scopes, k.expiresAt, k.lastUsedAt, k.revokedAt, k.createdAt],
+        mapApiKey,
+      ),
+    getApiKeyByPublicId: (publicId) => one(`SELECT * FROM ${T("api_keys")} WHERE public_id = $1`, [publicId], mapApiKey),
+    getApiKey: (id) => one(`SELECT * FROM ${T("api_keys")} WHERE id = $1`, [id], mapApiKey),
+    listApiKeys: (tenantId, o) =>
+      o?.userId !== undefined
+        ? many(`SELECT * FROM ${T("api_keys")} WHERE tenant_id = $1 AND user_id = $2 ORDER BY created_at, id`, [tenantId, o.userId], mapApiKey)
+        : many(`SELECT * FROM ${T("api_keys")} WHERE tenant_id = $1 ORDER BY created_at, id`, [tenantId], mapApiKey),
+    async touchApiKey(id, lastUsedAt) {
+      await q(`UPDATE ${T("api_keys")} SET last_used_at = $2 WHERE id = $1 AND (last_used_at IS NULL OR last_used_at < $2)`, [id, lastUsedAt]);
+    },
+    revokeApiKey: (id, revokedAt) =>
+      one(`UPDATE ${T("api_keys")} SET revoked_at = COALESCE(revoked_at, $2) WHERE id = $1 RETURNING *`, [id, revokedAt], mapApiKey),
   };
 }

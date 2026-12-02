@@ -9,7 +9,7 @@ import { checkPasswordPolicy, hashPassword, needsRehash, verifyDummy, verifyPass
 
 const MAX_SIGNIN_PASSWORD_LENGTH = 1024;
 
-export type AuthApi = Omit<AuthloomTenant, "tenantId" | "issuer" | "rbac" | "mfa" | "magicLinks" | "passkeys">;
+export type AuthApi = Omit<AuthloomTenant, "tenantId" | "issuer" | "rbac" | "mfa" | "magicLinks" | "passkeys" | "apiKeys">;
 
 export function createAuth(internals: AuthloomInternals, tenantId: string): AuthApi {
   const { adapter, config, now, emit, crypto } = internals;
