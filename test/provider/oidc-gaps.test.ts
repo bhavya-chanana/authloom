@@ -100,6 +100,8 @@ describe("acr", () => {
 });
 
 describe("client authentication throttling", () => {
+  // The default budget is 300/min; use 60 here to keep the loops short.
+  beforeEach(() => void (h = setup({ rateLimit: { limits: { clientAuth: { limit: 60, windowSeconds: 60 } } } })));
   const bad = (c: C, ip?: string) => h.provider.token(form({ grant_type: "client_credentials" }, basic(c.client.id, "wrong"), ip));
 
   it("returns 429 temporarily_unavailable with Retry-After after the budget is spent", async () => {
@@ -110,8 +112,11 @@ describe("client authentication throttling", () => {
     expect(r.body).toMatchObject({ error: "temporarily_unavailable" });
     expect(r.body?.error_description).toBeTruthy();
     expect(Number(r.headers["Retry-After"])).toBeGreaterThan(0);
-    // Even correct credentials are held off while throttled.
-    expect((await exchange(c, codeParams({ code: "x", verifier: "y" }))).status).toBe(429);
+    // Failed attempts can't lock the real client out: correct credentials still authenticate
+    // (the request then fails on the bogus code, not on client auth).
+    const ok = await exchange(c, codeParams({ code: "x", verifier: "y" }));
+    expect(ok.status).toBe(400);
+    expect(ok.body).toMatchObject({ error: "invalid_grant" });
     expect(h.events.some((e) => e.type === "rate_limited" && e.action === "clientAuth")).toBe(true);
   });
   it("resets after the window", async () => {
@@ -126,6 +131,18 @@ describe("client authentication throttling", () => {
     for (let i = 0; i < 61; i++) await bad(a);
     expect((await bad(a)).status).toBe(429);
     expect((await bad(b)).status).toBe(401);
+  });
+  it("throttles every attempt from one IP, correct credentials included", async () => {
+    const c = await confidential();
+    for (let i = 0; i < 60; i++) await exchange(c, codeParams({ code: "x", verifier: "y" }), "203.0.113.7");
+    const r = await exchange(c, codeParams({ code: "x", verifier: "y" }), "203.0.113.7");
+    expect(r.status).toBe(429);
+    expect((await exchange(c, codeParams({ code: "x", verifier: "y" }), "198.51.100.7")).status).toBe(400);
+  });
+  it("rejects overlong client ids without touching the limiter", async () => {
+    const r = await h.provider.token(form({ grant_type: "client_credentials" }, basic("x".repeat(129), "s")));
+    expect(r.status).toBe(401);
+    expect(h.events.some((e) => e.type === "rate_limited")).toBe(false);
   });
   it("throttles per IP across clients", async () => {
     const a = await confidential();

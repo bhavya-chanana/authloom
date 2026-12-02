@@ -323,14 +323,16 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
   }
 
   // ── client authentication ──
-  /** Consumes the clientAuth budget for tenant+client_id and tenant+ip. Returns a 429 response when exhausted. */
-  async function throttle(clientId: string, ip: string | null | undefined): Promise<EndpointResponse | null> {
+  /**
+   * Client authentication throttling (clientAuth budget):
+   * - per IP, consumed on every attempt before the secret is checked, so one source can't guess secrets;
+   * - per client, consumed only by failed attempts, so someone who knows a client_id but not its secret
+   *   can't lock the real client out (its correct requests never touch this budget).
+   * Returns a 429 response when a budget is exhausted.
+   */
+  async function throttle(keys: Array<string | null>): Promise<EndpointResponse | null> {
     try {
-      await internals.rateLimit(
-        "clientAuth",
-        [`clientAuth:${tenantId}:client:${clientId}`, ip ? `clientAuth:${tenantId}:ip:${ip}` : null],
-        tenantId,
-      );
+      await internals.rateLimit("clientAuth", keys, tenantId);
       return null;
     } catch (e) {
       if (isAuthloomError(e) && e.code === "RATE_LIMITED") {
@@ -366,13 +368,20 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
       method = "none";
     }
     if (!id) return fail("Client authentication required");
-    const throttled = await throttle(id, req.ip);
-    if (throttled) return { ok: false, response: throttled };
+    if (id.length > 128) return fail("Client authentication failed");
+    if (req.ip) {
+      const throttled = await throttle([`clientAuth:${tenantId}:ip:${req.ip}`]);
+      if (throttled) return { ok: false, response: throttled };
+    }
     const client = await loadClient(id);
     // Always do a comparison so unknown clients and wrong secrets cost the same.
     const expected = client?.secretHash ?? crypto.sha256Hex("authloom:no-such-client");
     const secretOk = method === "none" ? true : equalStr(crypto.sha256Hex(presented ?? ""), expected);
-    if (!client || !secretOk || client.tokenEndpointAuthMethod !== method) return fail("Client authentication failed");
+    if (!client || !secretOk || client.tokenEndpointAuthMethod !== method) {
+      const throttled = await throttle([`clientAuth:${tenantId}:client:${id}`]);
+      if (throttled) return { ok: false, response: throttled };
+      return fail("Client authentication failed");
+    }
     return { ok: true, client };
   }
 
