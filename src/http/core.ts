@@ -9,11 +9,13 @@ import type { AccessTokenClaims, Authloom, AuthloomTenant, SignInResult } from "
 import { AuthloomError, isAuthloomError } from "../errors.js";
 import type { OAuth } from "../oauth/types.js";
 import type { EndpointRequest, EndpointResponse, Provider, ProviderSessionInfo, ProviderTenant } from "../provider/types.js";
-import type { PublicUser, Session } from "../types.js";
+import type { PublicApiKey, PublicUser, Session } from "../types.js";
+import { looksLikeApiKey } from "../core/api-keys.js";
+import { permissionMatches } from "../core/rbac.js";
 import { bearerToken, parseCookies, resolveCookieConfig, serializeCookie } from "./cookies.js";
 import type { CookieAttrs, SessionCookieOptions } from "./cookies.js";
 import { checkOrigin } from "./csrf.js";
-import { HttpError, errorResponse } from "./errors.js";
+import { BEARER_CHALLENGE, HttpError, errorResponse } from "./errors.js";
 import { signJson, verifyJson } from "./signed.js";
 
 export interface HttpRequest {
@@ -46,6 +48,23 @@ export interface Identity {
   session?: Session;
 }
 
+/** Result of a successful API-key authentication. */
+export interface ApiKeyIdentity {
+  apiKey: PublicApiKey;
+  /** Owner of the key; null for service keys. */
+  userId: string | null;
+  tenantId: string;
+  scopes: string[];
+}
+
+/** Result of requireApiKey / requireApiAuth style authentication. Exactly one of `apiKey` / `token` is set. */
+export interface ApiAuthResult {
+  /** Set when the caller presented an API key. */
+  apiKey?: ApiKeyIdentity;
+  /** Set when the caller presented an access token (or an owned API key: then it carries the owner's id). */
+  identity?: Identity;
+}
+
 export interface CoreOptions {
   secret: string;
   oauth?: OAuth | ((tenantId: string | undefined) => OAuth);
@@ -66,6 +85,13 @@ export interface Core {
    * pushed to `cookies`. strict: throws 401 when absent. Cookie-authenticated requests are CSRF-checked.
    */
   authenticate(req: HttpRequest, tenantId: string | undefined, strict: boolean, cookies: string[]): Promise<Identity | null>;
+  /**
+   * Authenticate machine callers. Credentials: `X-API-Key: alk_...`, or `Authorization: Bearer alk_...`
+   * (and, when `allowToken`, a Bearer access token). Never reads cookies, so it is not CSRF-relevant.
+   * Always strict: throws INVALID_API_KEY / INVALID_TOKEN (401 with WWW-Authenticate), INSUFFICIENT_SCOPE (403) or RATE_LIMITED.
+   * When scopes are required, an access token must carry a `scope` claim that grants all of them; tokens without one get 403.
+   */
+  authenticateApi(req: HttpRequest, tenantId: string | undefined, opts: { scopes?: string[]; allowToken: boolean }): Promise<ApiAuthResult>;
   /** Read-only session lookup by token (no cookie side effects). */
   validate(tenantId: string | undefined, token: string): Promise<{ user: PublicUser; session: Session } | null>;
   readSessionToken(cookieHeader: string | null | undefined): string | null;
@@ -217,6 +243,47 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
     }
     if (strict) throw new HttpError(401, "UNAUTHENTICATED", "Authentication required", { "WWW-Authenticate": "Bearer" });
     return null;
+  }
+
+  const unauthenticated = (): HttpError =>
+    new HttpError(401, "UNAUTHENTICATED", "Authentication required", { "WWW-Authenticate": BEARER_CHALLENGE });
+
+  async function authenticateApi(
+    req: HttpRequest,
+    tenantId: string | undefined,
+    opts: { scopes?: string[]; allowToken: boolean },
+  ): Promise<ApiAuthResult> {
+    const a = authFor(tenantId);
+    const headerKey = req.header("x-api-key")?.trim() || null;
+    const bt = bearerToken(req.header("authorization"));
+    const scopes = opts.scopes ?? [];
+
+    // An API key is whatever X-API-Key carries, or a Bearer value that looks like one (any Bearer value when tokens are not accepted).
+    const presented = headerKey ?? (bt && (!opts.allowToken || looksLikeApiKey(bt)) ? bt : null);
+    if (presented) {
+      const r = await a.apiKeys.verify(presented, { scopes, ip: req.ip });
+      const apiKey: ApiKeyIdentity = { apiKey: r.apiKey, userId: r.userId, tenantId: r.tenantId, scopes: r.scopes };
+      return r.userId ? { apiKey, identity: { userId: r.userId } } : { apiKey };
+    }
+    if (opts.allowToken && bt) {
+      let claims;
+      try {
+        claims = await a.verifyAccessToken(bt);
+      } catch (e) {
+        if (isAuthloomError(e) && e.status === 401) throw new HttpError(401, e.code, e.message, { "WWW-Authenticate": BEARER_CHALLENGE });
+        throw e;
+      }
+      // Fail closed: a route that requires scopes rejects tokens without a scope claim (e.g. first-party user tokens).
+      const raw = claims["scope"];
+      if (scopes.length > 0) {
+        const granted = typeof raw === "string" ? raw.split(/\s+/).filter(Boolean) : [];
+        if (!scopes.every((s) => granted.some((g) => permissionMatches(g, s)))) {
+          throw new AuthloomError("INSUFFICIENT_SCOPE", "Insufficient scope");
+        }
+      }
+      return { identity: { userId: claims.sub, claims } };
+    }
+    throw unauthenticated();
   }
 
   async function needSession(c: Ctx): Promise<Identity & { user: PublicUser; session: Session }> {
@@ -649,6 +716,7 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
     authFor,
     handle,
     authenticate,
+    authenticateApi,
     validate: async (tenantId, token) => {
       const r = await authFor(tenantId).validateSession(token);
       return r ? { user: r.user, session: r.session } : null;

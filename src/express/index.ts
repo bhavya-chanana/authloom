@@ -44,7 +44,7 @@ import type { Request, RequestHandler, Response, ErrorRequestHandler } from "exp
 import type { Authloom } from "../config.js";
 import { AuthloomError } from "../errors.js";
 import { createCore } from "../http/core.js";
-import type { HttpRequest, HttpResult, Identity } from "../http/core.js";
+import type { ApiKeyIdentity, HttpRequest, HttpResult, Identity } from "../http/core.js";
 import { errorResponse } from "../http/errors.js";
 import type { SessionCookieOptions } from "../http/cookies.js";
 import type { OAuth } from "../oauth/types.js";
@@ -63,7 +63,14 @@ declare global {
         /** Present for session-cookie auth. */
         user?: PublicUser;
         session?: Session;
+        /** Present when the request was authenticated with an owned API key (requireApiKey / requireApiAuth). */
+        apiKey?: ApiKeyIdentity;
       };
+      /**
+       * Set by requireApiKey / requireApiAuth when an API key authenticated the request, including
+       * service keys (userId null), which have no `req.authloom`.
+       */
+      authloomApiKey?: ApiKeyIdentity;
     }
   }
 }
@@ -87,6 +94,18 @@ export interface AuthloomExpress {
   router: Router;
   requireAuth: () => RequestHandler;
   optionalAuth: () => RequestHandler;
+  /**
+   * Machine auth: `Authorization: Bearer alk_...` or `X-API-Key`. Sets `req.authloomApiKey` (always) and, for
+   * user-owned keys, `req.authloom = { userId, apiKey }`. 401 (`WWW-Authenticate: Bearer realm="authloom"`) on any
+   * invalid key, 403 on missing scopes, 429 when the caller's IP has too many failed attempts.
+   */
+  requireApiKey: (opts?: { scopes?: string[] }) => RequestHandler;
+  /**
+   * Accepts an API key (as requireApiKey) or an authloom access token in `Authorization: Bearer`. Cookies are not
+   * read. `scopes` are checked against the key's scopes, or against the token's `scope` claim when it has one
+   * (tokens without a `scope` claim are not scope-restricted).
+   */
+  requireApiAuth: (opts?: { scopes?: string[] }) => RequestHandler;
   requirePermission: (
     permission: string,
     opts?: { scope?: (req: Request) => string | null | undefined },
@@ -152,6 +171,23 @@ export function authloomExpress(auth: Authloom, options: AuthloomExpressOptions)
   const optionalAuth = (): RequestHandler => (req, res, next) => {
     resolve(req, res, false).then(() => next(), next);
   };
+  const apiAuth =
+    (allowToken: boolean) =>
+    (opts?: { scopes?: string[] }): RequestHandler =>
+    (req, _res, next) => {
+      core
+        .authenticateApi(toHttp(req), tenantOf(req), { allowToken, ...(opts?.scopes ? { scopes: opts.scopes } : {}) })
+        .then((r) => {
+          // Never leave stale identity from an earlier middleware.
+          delete req.authloom;
+          delete req.authloomApiKey;
+          if (r.apiKey) req.authloomApiKey = r.apiKey;
+          if (r.identity) req.authloom = r.apiKey ? { ...r.identity, apiKey: r.apiKey } : r.identity;
+          next();
+        }, next);
+    };
+  const requireApiKey = apiAuth(false);
+  const requireApiAuth = apiAuth(true);
   const requirePermission =
     (permission: string, opts?: { scope?: (req: Request) => string | null | undefined }): RequestHandler =>
     (req, res, next) => {
@@ -194,5 +230,5 @@ export function authloomExpress(auth: Authloom, options: AuthloomExpressOptions)
   });
   router.use(errorHandler());
 
-  return { router, requireAuth, optionalAuth, requirePermission, errorHandler };
+  return { router, requireAuth, optionalAuth, requireApiKey, requireApiAuth, requirePermission, errorHandler };
 }

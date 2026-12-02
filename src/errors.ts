@@ -28,6 +28,8 @@ export type AuthloomErrorCode =
   | "UNAUTHORIZED_CLIENT"
   | "CONSENT_REQUIRED"
   | "LOGIN_REQUIRED"
+  | "INVALID_API_KEY"
+  | "INSUFFICIENT_SCOPE"
   | "CONFIG_ERROR";
 
 /** HTTP status that framework adapters should use for each code. */
@@ -61,6 +63,8 @@ export const errorStatus: Record<AuthloomErrorCode, number> = {
   UNAUTHORIZED_CLIENT: 400,
   CONSENT_REQUIRED: 400,
   LOGIN_REQUIRED: 400,
+  INVALID_API_KEY: 401,
+  INSUFFICIENT_SCOPE: 403,
   CONFIG_ERROR: 500,
 };
 

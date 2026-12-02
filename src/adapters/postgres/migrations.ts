@@ -226,6 +226,27 @@ CREATE INDEX IF NOT EXISTS consents_client_id_idx ON ${S}.consents (client_id);
 ALTER TABLE ${S}.refresh_tokens ADD COLUMN IF NOT EXISTS auth_time timestamptz;
 `,
   },
+  {
+    id: "0003_api_keys",
+    sql: (S) => `
+CREATE TABLE IF NOT EXISTS ${S}.api_keys (
+  id text PRIMARY KEY,
+  tenant_id text NOT NULL REFERENCES ${S}.tenants (id) ON DELETE CASCADE,
+  user_id text REFERENCES ${S}.users (id) ON DELETE CASCADE,
+  name text NOT NULL,
+  public_id text NOT NULL,
+  secret_hash text NOT NULL,
+  scopes text[] NOT NULL DEFAULT '{}',
+  expires_at timestamptz,
+  last_used_at timestamptz,
+  revoked_at timestamptz,
+  created_at timestamptz NOT NULL,
+  CONSTRAINT api_keys_public_id_key UNIQUE (public_id)
+);
+CREATE INDEX IF NOT EXISTS api_keys_tenant_id_idx ON ${S}.api_keys (tenant_id);
+CREATE INDEX IF NOT EXISTS api_keys_user_id_idx ON ${S}.api_keys (user_id);
+`,
+  },
 ];
 
 export interface RunMigrationsOptions {

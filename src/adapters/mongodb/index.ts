@@ -3,6 +3,7 @@ import type { DatabaseAdapter } from "../../adapter.js";
 import type { Role, UserRole } from "../../types.js";
 import {
   accountDoc,
+  apiKeyDoc,
   authCodeDoc,
   clientDoc,
   copy,
@@ -10,6 +11,7 @@ import {
   type Row,
   isDuplicateKey,
   mapAccount,
+  mapApiKey,
   mapAuthCode,
   mapClient,
   mapConsent,
@@ -66,6 +68,7 @@ const COLLECTIONS = [
   "oauth_clients",
   "authorization_codes",
   "consents",
+  "api_keys",
 ] as const;
 type CollectionName = (typeof COLLECTIONS)[number];
 
@@ -117,6 +120,7 @@ const INDEXES: Record<CollectionName, IndexDescription[]> = {
     idx("authorization_codes_expires", { expiresAt: 1 }),
   ],
   consents: [idx("uq_consents_user_client", { userId: 1, clientId: 1 }, true), idx("consents_client", { clientId: 1 })],
+  api_keys: [idx("uq_api_keys_public_id", { publicId: 1 }, true), idx("api_keys_tenant", { tenantId: 1 }), idx("api_keys_user", { userId: 1 })],
 };
 
 const CHUNK = 1000;
@@ -148,6 +152,7 @@ export function mongodbAdapter(opts: MongodbAdapterOptions): DatabaseAdapter {
   const clients = C("oauth_clients");
   const authCodes = C("authorization_codes");
   const consents = C("consents");
+  const apiKeys = C("api_keys");
 
   /** Insert a document, translating duplicate-key errors. Returns the mapped stored record. */
   const create = async <R>(col: Collection<Doc>, doc: Doc, map: (d: Row) => R, idField = "id"): Promise<R> => {
@@ -274,10 +279,11 @@ export function mongodbAdapter(opts: MongodbAdapterOptions): DatabaseAdapter {
       await deleteIn(consents, "userId", userIds);
       await deleteIn(consents, "clientId", clientIds);
       await deleteIn(passkeys, "userId", userIds);
+      await deleteIn(apiKeys, "userId", userIds);
       await deleteIn(authCodes, "userId", userIds);
       await deleteIn(authCodes, "clientId", clientIds);
       await deleteIn(refreshTokens, "clientId", clientIds);
-      for (const col of [passkeys, authCodes, refreshTokens, sessions, accounts, verificationTokens, clients, roles, users]) {
+      for (const col of [apiKeys, passkeys, authCodes, refreshTokens, sessions, accounts, verificationTokens, clients, roles, users]) {
         await col.deleteMany({ tenantId: id });
       }
       await tenants.deleteOne({ _id: id });
@@ -290,7 +296,7 @@ export function mongodbAdapter(opts: MongodbAdapterOptions): DatabaseAdapter {
     updateUser: (id, patch) =>
       update(users, id, patch, ["email", "emailVerifiedAt", "passwordHash", "name", "image", "metadata", "mfaEnabled", "disabledAt", "updatedAt"], mapUser),
     async deleteUser(id) {
-      for (const col of [accounts, sessions, refreshTokens, userRoles, mfaFactors, recoveryCodes, passkeys, authCodes, consents]) {
+      for (const col of [accounts, sessions, refreshTokens, userRoles, mfaFactors, recoveryCodes, passkeys, authCodes, consents, apiKeys]) {
         await col.deleteMany({ userId: id });
       }
       await users.deleteOne({ _id: id });
@@ -504,6 +510,24 @@ export function mongodbAdapter(opts: MongodbAdapterOptions): DatabaseAdapter {
     listConsentsByUser: (userId) => list(consents, { userId }, mapConsent, { createdAt: 1, clientId: 1 }),
     async deleteConsent(userId, clientId) {
       await consents.deleteOne({ userId, clientId });
+    },
+
+    // ── API keys
+    createApiKey: (k) => create(apiKeys, apiKeyDoc(k), mapApiKey),
+    getApiKeyByPublicId: (publicId) => getOne(apiKeys, { publicId }, mapApiKey),
+    getApiKey: (id) => getOne(apiKeys, { _id: id }, mapApiKey),
+    listApiKeys: (tenantId, o) => list(apiKeys, o?.userId !== undefined ? { tenantId, userId: o.userId } : { tenantId }, mapApiKey),
+    /** Single conditional update: only moves lastUsedAt forward. */
+    async touchApiKey(id, lastUsedAt) {
+      await apiKeys.updateOne(
+        { _id: id, $or: [{ lastUsedAt: null }, { lastUsedAt: { $lt: new Date(lastUsedAt) } }] },
+        { $set: { lastUsedAt: new Date(lastUsedAt) } },
+      );
+    },
+    /** Sets revokedAt only while it is null (first revocation wins), then returns the stored document. */
+    async revokeApiKey(id, revokedAt) {
+      await apiKeys.updateOne({ _id: id, revokedAt: null }, { $set: { revokedAt: new Date(revokedAt) } });
+      return getOne(apiKeys, { _id: id }, mapApiKey);
     },
   };
 }

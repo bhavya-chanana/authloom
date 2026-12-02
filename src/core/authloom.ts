@@ -1,4 +1,5 @@
 import type { Authloom, AuthloomConfig, AuthloomTenant } from "../config.js";
+import { createApiKeys } from "./api-keys.js";
 import { createAuth } from "./auth.js";
 import { attachInternals, createInternals, type AuthloomInternals } from "./context.js";
 import { createMagicLinks } from "./magic-links.js";
@@ -37,6 +38,7 @@ function buildTenant(internals: AuthloomInternals, tenantId: string): AuthloomTe
     mfa: guarded(createMfa(internals, tenantId), ensure),
     magicLinks: guarded(createMagicLinks(internals, tenantId), ensure),
     passkeys: guarded(createPasskeys(internals, tenantId), ensure),
+    apiKeys: guarded(createApiKeys(internals, tenantId), ensure),
   } satisfies AuthloomTenant;
   return attachInternals(api, internals);
 }

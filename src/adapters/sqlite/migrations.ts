@@ -223,6 +223,26 @@ CREATE INDEX ${p}consents_client_id_idx ON ${t("consents")} (client_id);
     id: "0002_refresh_token_auth_time",
     sql: (t) => `ALTER TABLE ${t("refresh_tokens")} ADD COLUMN auth_time INTEGER;`,
   },
+  {
+    id: "0003_api_keys",
+    sql: (t, p) => `
+CREATE TABLE ${t("api_keys")} (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES ${t("tenants")} (id) ON DELETE CASCADE,
+  user_id TEXT REFERENCES ${t("users")} (id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  public_id TEXT NOT NULL UNIQUE,
+  secret_hash TEXT NOT NULL,
+  scopes TEXT NOT NULL DEFAULT '[]',
+  expires_at INTEGER,
+  last_used_at INTEGER,
+  revoked_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX ${p}api_keys_tenant_id_idx ON ${t("api_keys")} (tenant_id);
+CREATE INDEX ${p}api_keys_user_id_idx ON ${t("api_keys")} (user_id);
+`,
+  },
 ];
 
 /**

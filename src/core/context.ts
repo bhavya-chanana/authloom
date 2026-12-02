@@ -42,6 +42,11 @@ export interface AuthloomInternals {
   emit(event: AuthloomEvent): Promise<void>;
   /** Consumes every non-null key; throws RATE_LIMITED (and emits an event) when one is exhausted. Keys should include the tenant. */
   rateLimit(action: RateLimitAction, keys: Array<string | null>, tenantId: string): Promise<void>;
+  /**
+   * Like rateLimit but does not count an attempt: throws RATE_LIMITED when a key is already exhausted.
+   * A no-op when the limiter has no `peek`.
+   */
+  rateLimitPeek(action: RateLimitAction, keys: Array<string | null>, tenantId: string): Promise<void>;
   /** Lazily built JWT service; rejects with CONFIG_ERROR when `jwt` is not configured or invalid. */
   jwtService(): Promise<JwtService>;
   /** Issuer for a tenant's tokens: the base issuer for the default tenant, `${issuer}/t/${id}` otherwise. Null without jwt config. */
@@ -106,6 +111,19 @@ export function createInternals(config: AuthloomConfig): AuthloomInternals {
       for (const key of keys) {
         if (!key) continue;
         const r = await limiter.consume(key, opts);
+        if (!r.allowed) {
+          await self.emit({ type: "rate_limited", tenantId, action, key });
+          throw new AuthloomError("RATE_LIMITED", "Too many requests", { retryAfterSeconds: r.retryAfterSeconds });
+        }
+      }
+    },
+
+    async rateLimitPeek(action, keys, tenantId) {
+      if (!limiter?.peek) return;
+      const opts = config.rateLimit?.limits?.[action] ?? DEFAULT_LIMITS[action];
+      for (const key of keys) {
+        if (!key) continue;
+        const r = await limiter.peek(key, opts);
         if (!r.allowed) {
           await self.emit({ type: "rate_limited", tenantId, action, key });
           throw new AuthloomError("RATE_LIMITED", "Too many requests", { retryAfterSeconds: r.retryAfterSeconds });
