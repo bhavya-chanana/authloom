@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { memoryAdapter } from "../../src/adapters/memory/index.js";
+import { createSecretBox } from "../../src/core/secret-box.js";
 import { createAuthloom } from "../../src/index.js";
 import type { Authloom, SessionResult } from "../../src/index.js";
 import { createOAuth, github, microsoft, oidc } from "../../src/oauth/index.js";
@@ -8,6 +9,7 @@ import { startFakeProvider, type CodeOptions, type FakeProvider } from "./fake-p
 
 const REDIRECT = "https://app.test/auth/callback";
 const PW = "correct horse battery";
+const SECRET = "oauth-test-secret-0123456789abcdef-xyz";
 const TID = "11111111-2222-3333-4444-555555555555";
 const code = (p: Promise<unknown>) => p.then(() => "ok", (e: { code?: string }) => e.code);
 type Done = SessionResult & { isNewUser: boolean; profile: OAuthProfile };
@@ -25,7 +27,7 @@ afterAll(async () => fake.close());
 
 function setup(over: Partial<OAuthOptions> = {}, extraProviders: OAuthProvider[] = []) {
   const adapter = memoryAdapter();
-  const auth: Authloom = createAuthloom({ adapter, rateLimit: { limiter: false } });
+  const auth: Authloom = createAuthloom({ adapter, secret: SECRET, rateLimit: { limiter: false } });
   const providers = [
     oidc({ id: "fake", name: "Fake", issuer: fake.issuer, clientId: fake.clientId, clientSecret: fake.clientSecret, redirectUri: REDIRECT, scopes: ["offline"] }),
     ...extraProviders,
@@ -283,14 +285,112 @@ describe("storeTokens", () => {
     const s = setup({ storeTokens: true });
     await s.login({ claims: alice });
     const a1 = await s.adapter.getAccount("default", "fake", "g-1");
-    expect(a1?.accessToken).toMatch(/^at-/);
-    expect(a1?.refreshToken).toMatch(/^rt-/);
+    expect(a1?.accessToken).toMatch(/^v1\./);
+    expect(a1?.refreshToken).toMatch(/^v1\./);
     expect(a1?.scope).toBe("openid email profile");
     expect(a1?.expiresAt).toBeInstanceOf(Date);
     await s.login({ claims: alice });
     const a2 = await s.adapter.getAccount("default", "fake", "g-1");
     expect(a2?.id).toBe(a1?.id);
     expect(a2?.accessToken).not.toBe(a1?.accessToken);
+    expect(a2?.accessToken).toMatch(/^v1\./);
+    expect(a2?.refreshToken).toMatch(/^v1\./);
+  });
+});
+
+describe("token encryption at rest", () => {
+  it("never stores plaintext and round-trips through getAccountTokens", async () => {
+    const s = setup({ storeTokens: true });
+    const r = await s.login({ claims: alice });
+    const a = await s.adapter.getAccount("default", "fake", "g-1");
+    expect(a?.accessToken).not.toMatch(/^at-/);
+    expect(a?.refreshToken).not.toMatch(/^rt-/);
+    const t = await s.oauth.getAccountTokens(r.user.id, "fake");
+    expect(t?.accessToken).toMatch(/^at-/);
+    expect(t?.refreshToken).toMatch(/^rt-/);
+    expect(t?.idToken).toBeNull();
+    expect(t?.scope).toBe("openid email profile");
+    expect(t?.expiresAt).toBeInstanceOf(Date);
+  });
+  it("throws on tampered ciphertext instead of returning garbage", async () => {
+    const s = setup({ storeTokens: true });
+    const r = await s.login({ claims: alice });
+    const a = (await s.adapter.getAccount("default", "fake", "g-1"))!;
+    const parts = a.accessToken!.split(".");
+    parts[2] = (parts[2]![0] === "A" ? "B" : "A") + parts[2]!.slice(1);
+    await s.adapter.updateAccount(a.id, { accessToken: parts.join(".") });
+    expect(await code(s.oauth.getAccountTokens(r.user.id, "fake"))).toBe("CONFIG_ERROR");
+    await s.adapter.updateAccount(a.id, { accessToken: "at-plaintext" });
+    expect(await code(s.oauth.getAccountTokens(r.user.id, "fake"))).toBe("CONFIG_ERROR");
+  });
+  it("binds each ciphertext to its account and column", async () => {
+    const s = setup({ storeTokens: true });
+    const r = await s.login({ claims: alice });
+    const a = (await s.adapter.getAccount("default", "fake", "g-1"))!;
+    // Swapping the access and refresh ciphertexts must not decrypt.
+    await s.adapter.updateAccount(a.id, { accessToken: a.refreshToken, refreshToken: a.accessToken });
+    expect(await code(s.oauth.getAccountTokens(r.user.id, "fake"))).toBe("CONFIG_ERROR");
+    // A ciphertext written for another identity must not decrypt here either.
+    const box = createSecretBox(SECRET, "oauth-tokens");
+    const forged = box.encrypt("at-other", JSON.stringify(["default", "fake", "g-2", "access"]));
+    await s.adapter.updateAccount(a.id, { accessToken: forged, refreshToken: null });
+    expect(await code(s.oauth.getAccountTokens(r.user.id, "fake"))).toBe("CONFIG_ERROR");
+    const genuine = box.encrypt("at-mine", JSON.stringify(["default", "fake", "g-1", "access"]));
+    await s.adapter.updateAccount(a.id, { accessToken: genuine });
+    expect((await s.oauth.getAccountTokens(r.user.id, "fake"))?.accessToken).toBe("at-mine");
+  });
+  it("keeps the stored refresh token encrypted when a later sign-in returns a new one or none", async () => {
+    const s = setup({ storeTokens: true });
+    const r = await s.login({ claims: alice });
+    await s.login({ claims: alice });
+    const a = (await s.adapter.getAccount("default", "fake", "g-1"))!;
+    expect(a.refreshToken).toMatch(/^v1\./);
+    expect((await s.oauth.getAccountTokens(r.user.id, "fake"))?.refreshToken).toMatch(/^rt-/);
+  });
+  it("keeps a valid stored refresh token but drops a legacy plaintext one when the provider sends none", async () => {
+    const s = setup({ storeTokens: true });
+    const r = await s.login({ claims: alice });
+    await s.login({ claims: alice, noRefreshToken: true });
+    expect((await s.oauth.getAccountTokens(r.user.id, "fake"))?.refreshToken).toMatch(/^rt-/);
+    const a = (await s.adapter.getAccount("default", "fake", "g-1"))!;
+    await s.adapter.updateAccount(a.id, { refreshToken: "rt-legacy-plaintext" });
+    await s.login({ claims: alice, noRefreshToken: true });
+    const after = (await s.adapter.getAccount("default", "fake", "g-1"))!;
+    expect(after.refreshToken).toBeNull();
+    const t = await s.oauth.getAccountTokens(r.user.id, "fake");
+    expect(t?.accessToken).toMatch(/^at-/);
+    expect(t?.refreshToken).toBeNull();
+  });
+  it("domain-separates TOTP and OAuth keys", async () => {
+    const s = setup({ storeTokens: true });
+    const r = await s.login({ claims: alice });
+    const a = (await s.adapter.getAccount("default", "fake", "g-1"))!;
+    const totp = createSecretBox(SECRET, "totp");
+    expect(() => totp.decrypt(a.accessToken!)).toThrow();
+    await s.adapter.updateAccount(a.id, { accessToken: totp.encrypt("at-from-totp-box") });
+    expect(await code(s.oauth.getAccountTokens(r.user.id, "fake"))).toBe("CONFIG_ERROR");
+    expect(() => createSecretBox(SECRET, "oauth-tokens").decrypt(totp.encrypt("x"))).toThrow();
+  });
+  it("returns null with no account or when nothing is stored, and respects the tenant", async () => {
+    const off = setup();
+    const r = await off.login({ claims: alice });
+    expect(await off.oauth.getAccountTokens(r.user.id, "fake")).toBeNull();
+    const on = setup({ storeTokens: true });
+    expect(await on.oauth.getAccountTokens("nobody", "fake")).toBeNull();
+    const u = await on.login({ claims: alice });
+    const acc = (await on.adapter.getAccount("default", "fake", "g-1"))!;
+    await on.adapter.updateAccount(acc.id, {});
+    const other = createOAuth(on.auth.tenant(TID), { providers: [on.oauth.getProvider("fake")], storeTokens: true });
+    expect(await other.getAccountTokens(u.user.id, "fake")).toBeNull();
+  });
+  it("fails fast with CONFIG_ERROR when storeTokens is on without a usable secret", () => {
+    for (const secret of [undefined, "short"]) {
+      const auth = createAuthloom({ adapter: memoryAdapter(), secret, rateLimit: { limiter: false } });
+      const mk = () => createOAuth(auth, { providers: [], storeTokens: true });
+      expect(mk).toThrow(/32/);
+      try { mk(); } catch (e) { expect((e as { code?: string }).code).toBe("CONFIG_ERROR"); }
+      expect(() => createOAuth(auth, { providers: [] })).not.toThrow();
+    }
   });
 });
 

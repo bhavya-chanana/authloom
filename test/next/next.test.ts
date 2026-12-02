@@ -230,6 +230,7 @@ describe("OAuth client routes", () => {
       },
       linkAccount: () => Promise.reject(new Error("unused")),
       unlinkAccount: () => Promise.resolve(),
+      getAccountTokens: () => Promise.resolve(null),
     };
     return { o, calls };
   }

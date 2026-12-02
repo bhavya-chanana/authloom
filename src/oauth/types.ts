@@ -83,7 +83,10 @@ export interface OAuthOptions {
    * "never": reject with ACCOUNT_LINK_DENIED.
    */
   accountLinking?: "verified-email" | "never";
-  /** Persist provider access/refresh tokens on the account row. Default false. */
+  /**
+   * Persist provider access/refresh tokens on the account row, encrypted at rest with a key derived from
+   * `config.secret` (required, >= 32 chars, when this is on). Default false. The ID token is never stored.
+   */
   storeTokens?: boolean;
   /** Custom fetch (tests, proxies). */
   fetch?: typeof fetch;
@@ -98,6 +101,12 @@ export interface OAuth {
   /** Link a provider identity to an already signed-in user (e.g. "connect GitHub" in settings). */
   linkAccount(userId: string, providerId: string, input: OAuthCallbackInput): Promise<OAuthProfile>;
   unlinkAccount(userId: string, providerId: string): Promise<void>;
+  /**
+   * Decrypted provider tokens stored for this user's account with `providerId` in this tenant, or null when
+   * there is no such account or no tokens were stored. `idToken` is always null (it is not persisted).
+   * Throws CONFIG_ERROR if the stored ciphertext is corrupted or was encrypted with another secret.
+   */
+  getAccountTokens(userId: string, providerId: string): Promise<OAuthTokens | null>;
 }
 
 /**
