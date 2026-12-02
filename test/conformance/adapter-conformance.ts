@@ -824,6 +824,8 @@ export function runAdapterConformance(
         expect(got!.label).toBe("L");
         expect(got!.confirmedAt!.getTime()).toBe(at(8).getTime());
         expect((await a.updateMfaFactor(f.id, { label: null }))!.label).toBeNull();
+        expect((await a.updateMfaFactor(f.id, { secret: "v2.rotated" }))!.secret).toBe("v2.rotated");
+        expect((await a.getMfaFactor(f.id))!.secret).toBe("v2.rotated");
         expect(await a.updateMfaFactor(id(), { label: "x" })).toBeNull();
       });
       it("advanceMfaFactorStep accepts increasing steps and rejects replays", async () => {

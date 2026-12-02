@@ -47,36 +47,84 @@ export function generateKeyPairPem(alg: "ES256" | "EdDSA" | "RS256" = "ES256"): 
   return { privateKeyPem: r.privateKey, publicKeyPem: r.publicKey };
 }
 
+interface SigningEntry {
+  kid: string;
+  alg: Alg;
+  verifyKey: KeyObject;
+  publicJwk: JWK;
+}
+
 export async function createJwtService(cfg: JwtConfig, now: () => Date): Promise<JwtService> {
   const alg: Alg = cfg.alg ?? "ES256";
   const ttl = cfg.accessTokenTtlSeconds ?? 900;
   const tolerance = cfg.clockToleranceSeconds ?? 30;
 
   let signKey: KeyObject | Uint8Array;
-  let verifyKey: KeyObject | Uint8Array;
-  let publicJwk: JWK | null = null;
   let kid: string;
+  /** kid -> verification key. In single-key mode this has one entry and the header kid is not enforced. */
+  const verifyKeys = new Map<string, SigningEntry>();
+  let enforceKid = false;
+  let fixedVerifyKey: KeyObject | Uint8Array | null = null;
 
-  if (alg === "HS256") {
-    if (!cfg.secret || Buffer.byteLength(cfg.secret) < 32) {
-      throw new AuthloomError("CONFIG_ERROR", "HS256 requires jwt.secret of at least 32 bytes");
-    }
-    signKey = verifyKey = new TextEncoder().encode(cfg.secret);
-    kid = cfg.kid ?? "hs256";
-  } else {
-    if (!cfg.privateKeyPem) throw new AuthloomError("CONFIG_ERROR", `${alg} requires jwt.privateKeyPem (PKCS#8 PEM)`);
+  async function loadAsymmetric(pem: string, explicitKid: string | undefined) {
     try {
-      await importPKCS8(cfg.privateKeyPem, alg); // validates alg/key match
-      const priv = createPrivateKey(cfg.privateKeyPem);
-      signKey = priv;
-      verifyKey = createPublicKey(priv);
-      publicJwk = await exportJWK(verifyKey);
+      await importPKCS8(pem, alg); // validates alg/key match
+      const priv = createPrivateKey(pem);
+      const pub = createPublicKey(priv);
+      const jwk = await exportJWK(pub);
+      return { priv, entry: { kid: explicitKid ?? (await calculateJwkThumbprint(jwk)), alg, verifyKey: pub, publicJwk: jwk } satisfies SigningEntry };
     } catch (e) {
       if (e instanceof AuthloomError) throw e;
       throw new AuthloomError("CONFIG_ERROR", `Invalid private key for ${alg}: ${(e as Error).message}`);
     }
-    kid = cfg.kid ?? (await calculateJwkThumbprint(publicJwk));
   }
+
+  if (cfg.keys !== undefined) {
+    if (alg === "HS256") throw new AuthloomError("CONFIG_ERROR", "jwt.keys requires an asymmetric alg (ES256, EdDSA or RS256)");
+    if (cfg.privateKeyPem || cfg.kid || cfg.secret) {
+      throw new AuthloomError("CONFIG_ERROR", "Use either jwt.keys or jwt.privateKeyPem/kid/secret, not both");
+    }
+    if (!Array.isArray(cfg.keys) || cfg.keys.length === 0) throw new AuthloomError("CONFIG_ERROR", "jwt.keys must list at least one key");
+    let active: { priv: KeyObject; kid: string } | null = null;
+    for (const k of cfg.keys) {
+      const status = k.status ?? "active";
+      if (status !== "active" && status !== "verify-only") throw new AuthloomError("CONFIG_ERROR", `Invalid jwt.keys status "${String(status)}"`);
+      if (typeof k.privateKeyPem !== "string" || !k.privateKeyPem) throw new AuthloomError("CONFIG_ERROR", "Every jwt.keys entry needs privateKeyPem (PKCS#8 PEM)");
+      if (k.kid !== undefined && (typeof k.kid !== "string" || !k.kid)) throw new AuthloomError("CONFIG_ERROR", "jwt.keys kid must be a non-empty string");
+      const { priv, entry } = await loadAsymmetric(k.privateKeyPem, k.kid);
+      if (verifyKeys.has(entry.kid)) throw new AuthloomError("CONFIG_ERROR", `Duplicate jwt.keys kid "${entry.kid}"`);
+      verifyKeys.set(entry.kid, entry);
+      if (status === "active") {
+        if (active) throw new AuthloomError("CONFIG_ERROR", "jwt.keys must have exactly one active key, found more than one");
+        active = { priv, kid: entry.kid };
+      }
+    }
+    if (!active) throw new AuthloomError("CONFIG_ERROR", "jwt.keys must have exactly one active key, found none");
+    signKey = active.priv;
+    kid = active.kid;
+    enforceKid = true;
+  } else if (alg === "HS256") {
+    if (!cfg.secret || Buffer.byteLength(cfg.secret) < 32) {
+      throw new AuthloomError("CONFIG_ERROR", "HS256 requires jwt.secret of at least 32 bytes");
+    }
+    signKey = fixedVerifyKey = new TextEncoder().encode(cfg.secret);
+    kid = cfg.kid ?? "hs256";
+  } else {
+    if (!cfg.privateKeyPem) throw new AuthloomError("CONFIG_ERROR", `${alg} requires jwt.privateKeyPem (PKCS#8 PEM)`);
+    const { priv, entry } = await loadAsymmetric(cfg.privateKeyPem, cfg.kid);
+    signKey = priv;
+    fixedVerifyKey = entry.verifyKey;
+    kid = entry.kid;
+    verifyKeys.set(kid, entry);
+  }
+
+  /** jose key resolver: by header `kid` in rotation mode (unknown or missing kid fails closed), else the one key. */
+  const resolveKey = async (header: { kid?: string }): Promise<KeyObject | Uint8Array> => {
+    if (!enforceKid) return fixedVerifyKey!;
+    const entry = typeof header.kid === "string" ? verifyKeys.get(header.kid) : undefined;
+    if (!entry) throw new AuthloomError("INVALID_TOKEN", "Unknown signing key");
+    return entry.verifyKey;
+  };
 
   return {
     alg,
@@ -94,7 +142,7 @@ export async function createJwtService(cfg: JwtConfig, now: () => Date): Promise
     },
     async verifyJwt(token, o) {
       try {
-        const { payload } = await jwtVerify(token, verifyKey, {
+        const { payload } = await jwtVerify(token, resolveKey, {
           issuer: o.issuer,
           ...(o.audience !== undefined ? { audience: o.audience } : {}),
           ...(o.typ ? { typ: o.typ } : {}),
@@ -127,7 +175,7 @@ export async function createJwtService(cfg: JwtConfig, now: () => Date): Promise
     },
     async verify(token, opts) {
       try {
-        const { payload } = await jwtVerify(token, verifyKey, {
+        const { payload } = await jwtVerify(token, resolveKey, {
           issuer: opts?.issuer ?? cfg.issuer,
           audience: opts?.audience ?? cfg.audience,
           algorithms: [alg],
@@ -145,8 +193,7 @@ export async function createJwtService(cfg: JwtConfig, now: () => Date): Promise
       }
     },
     async getJwks() {
-      if (!publicJwk) return { keys: [] };
-      return { keys: [{ ...publicJwk, kid, alg, use: "sig" }] };
+      return { keys: [...verifyKeys.values()].map((e) => ({ ...e.publicJwk, kid: e.kid, alg, use: "sig" })) };
     },
   };
 }

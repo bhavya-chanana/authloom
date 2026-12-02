@@ -11,6 +11,7 @@ Self-hosted authentication and authorization for Node.js. Use it for in-house au
 - OAuth 2.1 / OIDC provider: authorization code + PKCE, refresh, client credentials, userinfo, revocation, introspection, logout, consent
 - Databases: Postgres (15+), MongoDB (6+), SQLite (3.35+, via node:sqlite or better-sqlite3), in-memory for tests
 - Frameworks: Express, Next.js App Router (any Fetch API runtime)
+- API security: resource server for verifying access tokens in any API, signing key rotation, secret rotation with optional KMS envelope encryption
 
 > Status: pre-release (0.x). Not yet published to npm. See [docs/SPEC.md](docs/SPEC.md) for the spec and roadmap.
 
@@ -214,6 +215,73 @@ app.use("/", authloomExpress(auth, { secret, provider }).router);
 ```
 
 Discovery is at `{issuer}/.well-known/openid-configuration`; non-default tenants are served under `{issuer}/t/{tenantId}`. The login and consent pages stay yours: after your page signs the user in, send the browser back to `returnTo`.
+
+## Protecting APIs
+
+`authloom/resource` verifies authloom access tokens in any API, including APIs that don't run authloom. It needs only `jose` and is edge-safe (no `node:` imports).
+
+```ts
+import { createResourceServer } from "authloom/resource";
+
+const rs = createResourceServer({
+  issuer: "https://auth.example.com", // or an array, e.g. for per-tenant issuers
+  audience: "api",
+  jwksUri: "https://auth.example.com/.well-known/jwks.json", // or jwks: { keys } for a static key set
+});
+
+// Express
+import { requireToken } from "authloom/express";
+app.get("/reports", requireToken(rs, { scopes: ["reports:read"] }), (req, res) => {
+  res.json({ user: req.authloomToken!.sub, tenant: req.authloomToken!.tid });
+});
+
+// Next.js (route handler): the verified token is the second argument
+import { withToken } from "authloom/next";
+export const GET = withToken(rs, async (req, token) => Response.json({ sub: token.sub }), { anyScopes: ["reports:read", "admin"] });
+
+// Anywhere else
+const token = await rs.verify(rs.fromRequest(request), { scopes: ["reports:read"] }); // { sub, tid, clientId, scopes, amr, claims }
+```
+
+It checks signature, `iss`, `aud`, `exp`, `nbf` and the header `typ` (`at+jwt` from the OIDC provider; first-party tokens from `issueTokens` too unless you pass `acceptFirstPartyTokens: false`). Algorithms are pinned to asymmetric ones and `alg: none` or HMAC tokens never verify. Failures throw `ResourceServerError` (`invalid_token` 401, `insufficient_scope` 403) and the Express and Next.js wrappers answer with an RFC 6750 `WWW-Authenticate` header and `{ error, error_description }`. A JWKS endpoint that can't be reached is not a bad token: the error propagates (500) and the request is never let through.
+
+## Key and secret rotation
+
+**JWT signing keys.** Give `jwt.keys` several keys. The `active` key signs, every key verifies by `kid`, and the JWKS publishes all of them.
+
+```ts
+jwt: {
+  issuer, audience,
+  keys: [
+    { privateKeyPem: process.env.KEY_2025!, status: "verify-only" }, // old key: still verifies
+    { privateKeyPem: process.env.KEY_2026!, status: "active" },      // signs new tokens
+  ],
+}
+```
+
+Rotate in four steps: (1) add the new key as `verify-only` and deploy, so the JWKS publishes it; (2) wait for JWKS caches to refresh (resource servers cache the key set); (3) make the new key `active` and the old one `verify-only`; (4) after the longest token lifetime has passed, remove the old key. `kid` defaults to the key's JWK thumbprint, so you don't need to name keys. The single `privateKeyPem` config keeps working.
+
+**Stored secrets (TOTP secrets, OAuth provider tokens).** `secret` accepts `[current, ...previous]`. New values are written with the first secret; values written with an older one still decrypt and are re-encrypted with the current one the next time they are written (OAuth tokens on sign-in and refresh). Drop a previous secret only after its values have been rewritten.
+
+```ts
+createAuthloom({ adapter, secret: [process.env.SECRET_NEW!, process.env.SECRET_OLD!], jwt });
+```
+
+**Envelope encryption.** Pass `kms` to encrypt each value with its own 256-bit data key that your KMS wraps. `localKms(secret)` is the reference implementation; AWS KMS, GCP KMS or Vault Transit plug into the same interface.
+
+```ts
+import { localKms } from "authloom";
+createAuthloom({ adapter, kms: localKms(process.env.AUTHLOOM_SECRET!, "key-2026"), jwt });
+
+// your own provider
+const kms = {
+  keyId: "arn:aws:kms:...:key/abc",
+  wrapKey: async (dataKey: Uint8Array) => /* wrapped, as a string */,
+  unwrapKey: async (wrapped: string, keyId: string) => /* the 32-byte data key */,
+};
+```
+
+The key id is stored with each value and passed back to `unwrapKey`, so rotate the KMS key by changing `keyId`; old values keep unwrapping through your provider. authloom encrypts only the secrets it stores, not your application's data.
 
 ## Development
 

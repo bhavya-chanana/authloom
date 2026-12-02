@@ -53,7 +53,7 @@ describe("mfa", () => {
     const e2 = await s.auth.mfa.enrollTotp(u.id);
     expect(await s.adapter.getMfaFactor(e1.factorId)).toBeNull();
     const row = (await s.adapter.getMfaFactor(e2.factorId))!;
-    expect(row.secret.startsWith("v1.")).toBe(true);
+    expect(row.secret.startsWith("v2.")).toBe(true);
     expect(row.secret).not.toContain(e2.secret);
     expect(await code(s.auth.mfa.confirmTotp(u.id, e1.factorId, "123456"))).toBe("INVALID_REQUEST");
     const other = (await s.auth.signUp({ email: "c@d.co", password: PW })).user;

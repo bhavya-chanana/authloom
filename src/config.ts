@@ -57,6 +57,27 @@ export type AuthloomEvent = { tenantId: string } & (
   | { type: "rate_limited"; action: RateLimitAction; key: string }
 );
 
+export interface JwtSigningKey {
+  /** PKCS#8 PEM private key. */
+  privateKeyPem: string;
+  /** Defaults to the JWK thumbprint. Must be unique across `keys`. */
+  kid?: string;
+  /** Default "active". */
+  status?: "active" | "verify-only";
+}
+
+/**
+ * Envelope-encryption hook (AWS KMS, GCP KMS, Vault Transit, ...). authloom generates a fresh 256-bit data key
+ * per stored value and asks the provider to wrap it; only the wrapped key is stored next to the ciphertext.
+ */
+export interface KeyManagementProvider {
+  /** Identifies the KMS key used for new values. Stored with each value and passed back to `unwrapKey`. */
+  keyId: string;
+  wrapKey(dataKey: Uint8Array): Promise<string>;
+  /** `keyId` is the one stored with the value, which may be an older key than the current `keyId`. */
+  unwrapKey(wrapped: string, keyId: string): Promise<Uint8Array>;
+}
+
 export interface JwtConfig {
   /** Issuer (`iss`) for the default tenant. Other tenants use `${issuer}/t/${tenantId}`. */
   issuer: string;
@@ -70,6 +91,12 @@ export interface JwtConfig {
   secret?: string;
   /** Key id placed in the JWT header and JWKS. Defaults to the JWK thumbprint. */
   kid?: string;
+  /**
+   * Signing key set for rotation (asymmetric algs only; replaces `privateKeyPem`/`kid`). Exactly one key is
+   * `active` (the default status) and signs; every listed key verifies by header `kid` and is published in
+   * the JWKS. All keys must match `alg`.
+   */
+  keys?: JwtSigningKey[];
   /** Access token lifetime in seconds. Default 900 (15 min). */
   accessTokenTtlSeconds?: number;
   /** Allowed clock skew when verifying, seconds. Default 30. */
@@ -88,10 +115,13 @@ export interface WebAuthnRpConfig {
 export interface AuthloomConfig {
   adapter: DatabaseAdapter;
   /**
-   * App secret, >= 32 characters. Used to encrypt TOTP secrets at rest (AES-256-GCM, key
-   * derived with HKDF). Required for MFA. Rotating it makes existing TOTP factors unreadable.
+   * App secret, >= 32 characters. Used to encrypt TOTP secrets and stored OAuth tokens at rest (AES-256-GCM,
+   * key derived with HKDF). Required for MFA. To rotate, pass `[current, ...previous]`: new values use the
+   * first secret, old values still decrypt and are re-encrypted the next time they are written.
    */
-  secret?: string;
+  secret?: string | string[];
+  /** Envelope encryption for stored secrets (see `KeyManagementProvider`, `localKms`). Replaces `secret` for new values. */
+  kms?: KeyManagementProvider;
   /** Id of the tenant top-level calls use. Default "default"; created automatically. */
   defaultTenantId?: string;
   /** Required for token mode (issueTokens/refresh/verifyAccessToken) and the OIDC provider. */
