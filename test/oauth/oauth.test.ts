@@ -293,6 +293,8 @@ describe("storeTokens", () => {
     const a2 = await s.adapter.getAccount("default", "fake", "g-1");
     expect(a2?.id).toBe(a1?.id);
     expect(a2?.accessToken).not.toBe(a1?.accessToken);
+    expect(a2?.accessToken).toMatch(/^v1\./);
+    expect(a2?.refreshToken).toMatch(/^v1\./);
   });
 });
 
@@ -320,6 +322,30 @@ describe("token encryption at rest", () => {
     expect(await code(s.oauth.getAccountTokens(r.user.id, "fake"))).toBe("CONFIG_ERROR");
     await s.adapter.updateAccount(a.id, { accessToken: "at-plaintext" });
     expect(await code(s.oauth.getAccountTokens(r.user.id, "fake"))).toBe("CONFIG_ERROR");
+  });
+  it("binds each ciphertext to its account and column", async () => {
+    const s = setup({ storeTokens: true });
+    const r = await s.login({ claims: alice });
+    const a = (await s.adapter.getAccount("default", "fake", "g-1"))!;
+    // Swapping the access and refresh ciphertexts must not decrypt.
+    await s.adapter.updateAccount(a.id, { accessToken: a.refreshToken, refreshToken: a.accessToken });
+    expect(await code(s.oauth.getAccountTokens(r.user.id, "fake"))).toBe("CONFIG_ERROR");
+    // A ciphertext written for another identity must not decrypt here either.
+    const box = createSecretBox(SECRET, "oauth-tokens");
+    const forged = box.encrypt("at-other", JSON.stringify(["default", "fake", "g-2", "access"]));
+    await s.adapter.updateAccount(a.id, { accessToken: forged, refreshToken: null });
+    expect(await code(s.oauth.getAccountTokens(r.user.id, "fake"))).toBe("CONFIG_ERROR");
+    const genuine = box.encrypt("at-mine", JSON.stringify(["default", "fake", "g-1", "access"]));
+    await s.adapter.updateAccount(a.id, { accessToken: genuine });
+    expect((await s.oauth.getAccountTokens(r.user.id, "fake"))?.accessToken).toBe("at-mine");
+  });
+  it("keeps the stored refresh token encrypted when a later sign-in returns a new one or none", async () => {
+    const s = setup({ storeTokens: true });
+    const r = await s.login({ claims: alice });
+    await s.login({ claims: alice });
+    const a = (await s.adapter.getAccount("default", "fake", "g-1"))!;
+    expect(a.refreshToken).toMatch(/^v1\./);
+    expect((await s.oauth.getAccountTokens(r.user.id, "fake"))?.refreshToken).toMatch(/^rt-/);
   });
   it("domain-separates TOTP and OAuth keys", async () => {
     const s = setup({ storeTokens: true });

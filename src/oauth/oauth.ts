@@ -285,9 +285,13 @@ export const createOAuth: CreateOAuth = (auth: AuthloomTenant, options) => {
   }
 
   // Provider tokens are encrypted at rest (versioned `v1.` AES-256-GCM tokens). The ID token is not persisted.
-  const tokenFields = (t: OAuthTokens) => ({
-    accessToken: box!.encrypt(t.accessToken),
-    refreshToken: t.refreshToken === null ? null : box!.encrypt(t.refreshToken),
+  // Each ciphertext is bound (AAD) to its tenant, provider identity and field, so a row's ciphertext can't be
+  // moved to another account or swapped between the access and refresh columns.
+  const tokenAad = (provider: string, providerAccountId: string, field: "access" | "refresh") =>
+    JSON.stringify([tenantId, provider, providerAccountId, field]);
+  const tokenFields = (t: OAuthTokens, provider: string, providerAccountId: string) => ({
+    accessToken: box!.encrypt(t.accessToken, tokenAad(provider, providerAccountId, "access")),
+    refreshToken: t.refreshToken === null ? null : box!.encrypt(t.refreshToken, tokenAad(provider, providerAccountId, "refresh")),
     expiresAt: t.expiresAt,
     scope: t.scope,
   });
@@ -305,7 +309,7 @@ export const createOAuth: CreateOAuth = (auth: AuthloomTenant, options) => {
         refreshToken: null,
         expiresAt: null,
         scope: null,
-        ...(storeTokens ? tokenFields(x.tokens) : {}),
+        ...(storeTokens ? tokenFields(x.tokens, p.id, x.profile.id) : {}),
         createdAt: t,
       });
     } catch (err) {
@@ -317,8 +321,11 @@ export const createOAuth: CreateOAuth = (auth: AuthloomTenant, options) => {
   async function refreshStoredTokens(acc: Account, x: Exchange): Promise<void> {
     if (!storeTokens) return;
     await adapter.updateAccount(acc.id, {
-      ...tokenFields(x.tokens),
-      refreshToken: x.tokens.refreshToken ?? acc.refreshToken,
+      ...tokenFields(x.tokens, acc.provider, acc.providerAccountId),
+      refreshToken:
+        x.tokens.refreshToken === null
+          ? acc.refreshToken
+          : box!.encrypt(x.tokens.refreshToken, tokenAad(acc.provider, acc.providerAccountId, "refresh")),
     });
   }
 
@@ -430,8 +437,9 @@ export const createOAuth: CreateOAuth = (auth: AuthloomTenant, options) => {
     const acc = accounts.find((a) => a.tenantId === tenantId && a.provider === p.id && a.accessToken !== null);
     if (!acc || acc.accessToken === null) return null;
     return {
-      accessToken: box.decrypt(acc.accessToken),
-      refreshToken: acc.refreshToken === null ? null : box.decrypt(acc.refreshToken),
+      accessToken: box.decrypt(acc.accessToken, tokenAad(acc.provider, acc.providerAccountId, "access")),
+      refreshToken:
+        acc.refreshToken === null ? null : box.decrypt(acc.refreshToken, tokenAad(acc.provider, acc.providerAccountId, "refresh")),
       idToken: null,
       expiresAt: acc.expiresAt,
       scope: acc.scope,
