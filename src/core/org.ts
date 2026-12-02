@@ -173,3 +173,18 @@ export async function mergeSettings(internals: AuthloomInternals, tenant: Tenant
   }
   return next;
 }
+
+/**
+ * Someone may have registered this address with a password before its owner proved control of it.
+ * When the owner proves it (an invitation or a magic link), the unverified registrant loses the
+ * MFA factors, recovery codes, passkeys and every existing session, as with OAuth account linking.
+ * The caller clears the password hash and sets emailVerifiedAt in the same update.
+ */
+export async function scrubUnverifiedCredentials(internals: AuthloomInternals, userId: string): Promise<void> {
+  const { adapter } = internals;
+  for (const f of await adapter.listMfaFactors(userId)) await adapter.deleteMfaFactor(f.id);
+  await adapter.replaceRecoveryCodes(userId, []);
+  for (const k of await adapter.listPasskeysByUser(userId)) await adapter.deletePasskey(k.id);
+  await adapter.deleteSessionsByUser(userId);
+  await adapter.revokeRefreshTokensByUser(userId, internals.now());
+}

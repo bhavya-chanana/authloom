@@ -22,6 +22,17 @@ describe("magic links", () => {
     expect(await code(s.auth.magicLinks.verify(s.magic[0]!.token))).toBe("INVALID_TOKEN");
   });
 
+  it("clears credentials set on an unverified account before its owner proved the inbox", async () => {
+    const s = setup();
+    // someone registers the address with their own password and keeps a session
+    const pre = await s.auth.signUp({ email: "a@b.co", password: PW });
+    await s.auth.magicLinks.request("a@b.co");
+    await ok(s.auth.magicLinks.verify(s.magic[0]!.token));
+    expect((await s.adapter.getUserById(pre.user.id))?.passwordHash).toBeNull();
+    expect(await code(s.auth.signIn({ email: "a@b.co", password: PW }))).toBe("INVALID_CREDENTIALS");
+    if (pre.sessionToken) expect(await s.auth.validateSession(pre.sessionToken)).toBeNull();
+  });
+
   it("a newer request invalidates the older link", async () => {
     const s = setup();
     await s.auth.signUp({ email: "a@b.co", password: PW });
@@ -100,7 +111,8 @@ describe("magic links", () => {
   it("applies the MFA gate", async () => {
     const s = setup();
     const u = (await s.auth.signUp({ email: "a@b.co", password: PW })).user;
-    await s.adapter.updateUser(u.id, { mfaEnabled: true });
+    // a verified account keeps its factors (an unverified one is scrubbed, see above)
+    await s.adapter.updateUser(u.id, { mfaEnabled: true, emailVerifiedAt: s.clock.now() });
     await s.auth.magicLinks.request("a@b.co");
     const r = await s.auth.magicLinks.verify(s.magic[0]!.token);
     expect(r.mfaRequired).toBe(true);

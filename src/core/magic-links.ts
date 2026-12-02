@@ -4,7 +4,7 @@ import { AuthloomError } from "../errors.js";
 import type { User } from "../types.js";
 import { addSeconds, toPublicUser, type AuthloomInternals } from "./context.js";
 import { isValidEmail, normalizeEmail } from "./email.js";
-import { applyAutoJoin, assertSignUpAllowed, isSignUpAllowed } from "./org.js";
+import { applyAutoJoin, assertSignUpAllowed, isSignUpAllowed, scrubUnverifiedCredentials } from "./org.js";
 
 export function createMagicLinks(internals: AuthloomInternals, tenantId: string): MagicLinks {
   const { adapter, config, now, crypto } = internals;
@@ -101,8 +101,10 @@ export function createMagicLinks(internals: AuthloomInternals, tenantId: string)
       if (user.disabledAt) throw new AuthloomError("USER_DISABLED", "Account disabled");
 
       if (!user.emailVerifiedAt) {
+        // Proving the inbox here must not leave a pre-registered password (or factors) usable by whoever set them.
+        await scrubUnverifiedCredentials(internals, user.id);
         const t = now();
-        const verified = await adapter.updateUser(user.id, { emailVerifiedAt: t, updatedAt: t });
+        const verified = await adapter.updateUser(user.id, { emailVerifiedAt: t, passwordHash: null, mfaEnabled: false, updatedAt: t });
         await internals.emit({ type: "user.email_verified", tenantId, userId: user.id });
         if (verified) await applyAutoJoin(internals, tenantId, verified);
       }

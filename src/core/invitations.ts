@@ -5,7 +5,7 @@ import { AuthloomError } from "../errors.js";
 import type { Invitation, InvitationStatus, PublicInvitation, User } from "../types.js";
 import { addSeconds, DAY, toPublicUser, type AuthloomInternals } from "./context.js";
 import { parseEmail } from "./email.js";
-import { validateRoleNames } from "./org.js";
+import { scrubUnverifiedCredentials, validateRoleNames } from "./org.js";
 import { checkPasswordPolicy, hashPassword } from "./password.js";
 
 const DEFAULT_TTL_SECONDS = 7 * DAY;
@@ -55,19 +55,6 @@ export function createInvitations(internals: AuthloomInternals, tenantId: string
     const inv = await own(id);
     if (!inv) throw new AuthloomError("INVITATION_NOT_FOUND", "Invitation not found");
     return inv;
-  }
-
-  /**
-   * Someone may have registered this address with a password before its owner proved control of it.
-   * Accepting an invitation proves it, so (like OAuth account linking) the unverified registrant loses the
-   * password, MFA factors, passkeys and every existing session.
-   */
-  async function scrubUnverifiedCredentials(user: User): Promise<void> {
-    for (const f of await adapter.listMfaFactors(user.id)) await adapter.deleteMfaFactor(f.id);
-    await adapter.replaceRecoveryCodes(user.id, []);
-    for (const k of await adapter.listPasskeysByUser(user.id)) await adapter.deletePasskey(k.id);
-    await adapter.deleteSessionsByUser(user.id);
-    await adapter.revokeRefreshTokensByUser(user.id, now());
   }
 
   return {
@@ -206,7 +193,7 @@ export function createInvitations(internals: AuthloomInternals, tenantId: string
         user = existing!;
         if (user.disabledAt) throw new AuthloomError("USER_DISABLED", "Account disabled");
         if (!user.emailVerifiedAt) {
-          await scrubUnverifiedCredentials(user);
+          await scrubUnverifiedCredentials(internals, user.id);
           user = (await adapter.updateUser(user.id, { emailVerifiedAt: t, passwordHash: passwordHash ?? null, mfaEnabled: false, updatedAt: t })) ?? user;
           await emit({ type: "user.email_verified", tenantId, userId: user.id });
         }
