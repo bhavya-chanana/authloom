@@ -1,6 +1,6 @@
 # Authloom: product and technical spec
 
-Status: draft v0.2 (2026-12-02). Updated with Bhavya's answers: provider mode, MongoDB, sessions and JWT, isolated multi-tenancy, Express and Next.js, MFA, magic links, passkeys and RBAC are all v1. Items marked **[default]** are decisions made without input yet; they are easy to revisit and will be updated as answers come in.
+Status: v0.4 implemented (2026-12-02), pre-release and not published to npm. Phases 1 to 4 are built and tested (memory and Postgres locally; MongoDB runs in CI). Open items: P1.5a reuse interval, P2.5 token encryption at rest, `acr` and refresh-time `auth_time` in P4.4. Items marked **[default]** were decided without input and are easy to revisit.
 
 ## 1. What Authloom is
 
