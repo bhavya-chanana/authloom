@@ -75,7 +75,7 @@ Decided 2026-12-02: one deployment serves several apps or orgs, each with its ow
 | P3.7 | When MFA is on, sign-in (password, magic link or OAuth) returns `{ mfaRequired: true, mfaToken }` instead of a session; `mfa.verifySignIn(mfaToken, code)` finishes it. Passkey sign-in satisfies MFA by itself. |
 | P3.8 | Sessions and access tokens record how the user authenticated (`amr`: `pwd`, `otp`, `hwk`, `email`, `oauth`). |
 | P3.9 | Magic links: single-use, hashed, 15 min tokens sent through a `sendMagicLink` hook; signs in an existing user, optionally creates one (`allowSignUp`, default off). Using a link verifies the email. **[default]** |
-| P3.10 | Passkeys (WebAuthn Level 2/3 via `@simplewebauthn/server`): register for a signed-in user, sign in with discoverable credentials (usernameless) or by email, list, rename, delete. Signature counter checked. Challenges are single-use and expire after 5 minutes. |
+| P3.10 | Passkeys (WebAuthn Level 2/3 via `@simplewebauthn/server`): register for a signed-in user, sign in with discoverable credentials (usernameless) or by email, list, rename, delete. User verification (PIN or biometric) is required, so a passkey sign-in is multi-factor by itself. Signature counter checked. Challenges are single-use and expire after 5 minutes. |
 | P3.11 | MongoDB adapter (MongoDB 6+), passing the same conformance suite. Every write the contract needs to be atomic is a single-document operation, so no replica set or transactions are required. |
 | P3.12 | Next.js adapter (App Router route handlers, middleware helper, server-side `getSession()`). |
 
@@ -95,7 +95,9 @@ Decided 2026-12-02: other apps must be able to sign in through Authloom. This tu
 
 ### Phase 5: later
 
-- MySQL and SQLite adapters, Fastify and Hono adapters.
+Built early: the SQLite adapter (`authloom/adapters/sqlite`). It takes a synchronous driver you pass in (`node:sqlite` on Node 22.5+ or better-sqlite3) through a minimal `SqliteDatabase` interface, so it adds no dependency, and passes the same conformance suite.
+
+- MySQL adapter, Fastify and Hono adapters.
 - Organizations and invitations inside a tenant, SAML, admin API, dynamic client registration.
 
 
@@ -131,7 +133,7 @@ Decided 2026-12-02: other apps must be able to sign in through Authloom. This tu
             └───────────────┬──────────────────────────┘
                             │ DatabaseAdapter interface
      ┌──────────┬───────────┼───────────┬──────────┐
-   memory    postgres    mongodb     mysql*    sqlite*       (* later)
+   memory    postgres    mongodb     sqlite    mysql*        (* later)
 ```
 
 - Core never touches HTTP. Inputs are plain values (email, password, token strings, IP/user-agent as context); outputs are plain objects. Framework adapters translate.
@@ -154,7 +156,7 @@ All IDs are strings (UUIDv7, generated in core so every adapter behaves the same
 - `oauth_clients` (phase 4): id (client_id), tenant_id, name, secret_hash, redirect_uris, post_logout_redirect_uris, grant_types, scopes, token_endpoint_auth_method, first_party, created_at.
 - `authorization_codes` (phase 4): code_hash, client_id, user_id, tenant_id, redirect_uri, scope, code_challenge, nonce, auth_time, amr, expires_at.
 - `consents` (phase 4): user_id, client_id, scopes, created_at, updated_at.
-- Postgres: tables live in a dedicated schema (default `authloom`, configurable). MongoDB: one collection per table with a configurable prefix (default `authloom_`).
+- Postgres: tables live in a dedicated schema (default `authloom`, configurable). MongoDB and SQLite: one collection or table per entity with a configurable prefix (default `authloom_`).
 
 ### 3.4 Security baseline
 

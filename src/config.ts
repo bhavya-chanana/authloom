@@ -6,7 +6,7 @@ export interface RateLimiter {
   consume(key: string, opts: { limit: number; windowSeconds: number }): Promise<{ allowed: boolean; retryAfterSeconds: number }>;
 }
 
-export type RateLimitAction = "signIn" | "signUp" | "passwordReset" | "emailVerification" | "magicLink" | "mfa" | "passkey";
+export type RateLimitAction = "signIn" | "signUp" | "passwordReset" | "emailVerification" | "magicLink" | "mfa" | "passkey" | "clientAuth";
 
 /** Every event carries the tenant it happened in. */
 export type AuthloomEvent = { tenantId: string } & (
@@ -113,7 +113,7 @@ export interface AuthloomConfig {
   rateLimit?: {
     /** Default: in-memory limiter. Pass false to disable. */
     limiter?: RateLimiter | false;
-    /** Per-action limits. Defaults: signIn 10/15min, signUp 5/hour, passwordReset 5/hour, emailVerification 5/hour, magicLink 5/hour, mfa 10/15min. */
+    /** Per-action limits. Defaults: signIn 10/15min, signUp 5/hour, passwordReset 5/hour, emailVerification 5/hour, magicLink 5/hour, mfa 10/15min, clientAuth 300/min (per IP on every attempt, per client on failures only). */
     limits?: Partial<Record<RateLimitAction, { limit: number; windowSeconds: number }>>;
   };
   hooks?: {
@@ -228,7 +228,7 @@ export interface Passkeys {
   finishRegistration(userId: string, challengeId: string, response: WebAuthnJson, opts?: { name?: string }): Promise<Omit<Passkey, "publicKey">>;
   /** Authentication options. With email, allowCredentials lists that user's passkeys; without, discoverable (usernameless). */
   startAuthentication(opts?: { email?: string }, ctx?: RequestContext): Promise<{ challengeId: string; options: WebAuthnJson }>;
-  /** Verifies the assertion and signs in. Passkeys satisfy MFA (amr ["hwk"]). */
+  /** Verifies the assertion and signs in. User verification (PIN or biometric) is required, so passkeys satisfy MFA (amr ["hwk"]). */
   finishAuthentication(challengeId: string, response: WebAuthnJson, ctx?: RequestContext): Promise<SessionResult>;
   list(userId: string): Promise<Array<Omit<Passkey, "publicKey">>>;
   rename(userId: string, passkeyId: string, name: string): Promise<void>;
@@ -256,7 +256,7 @@ export interface AuthloomTenant {
   /** Create a session directly, skipping the MFA gate. For trusted server-side flows only. */
   createSession(userId: string, ctx?: RequestContext, opts?: { amr?: AuthMethod[] }): Promise<SessionResult>;
 
-  issueTokens(userId: string, extraClaims?: Record<string, unknown>, opts?: { amr?: AuthMethod[] }): Promise<TokenPair>;
+  issueTokens(userId: string, extraClaims?: Record<string, unknown>, opts?: { amr?: AuthMethod[]; authTime?: Date | null }): Promise<TokenPair>;
   /** Rotates the refresh token. Reuse of a used token revokes the family and throws TOKEN_REUSED. */
   refresh(refreshToken: string): Promise<TokenPair>;
   revokeRefreshToken(refreshToken: string): Promise<void>;

@@ -6,6 +6,7 @@ export default defineConfig({
     "adapters/memory/index": "src/adapters/memory/index.ts",
     "adapters/postgres/index": "src/adapters/postgres/index.ts",
     "adapters/mongodb/index": "src/adapters/mongodb/index.ts",
+    "adapters/sqlite/index": "src/adapters/sqlite/index.ts",
     "express/index": "src/express/index.ts",
     "oauth/index": "src/oauth/index.ts",
     "next/index": "src/next/index.ts",

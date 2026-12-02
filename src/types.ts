@@ -76,6 +76,8 @@ export interface RefreshToken {
   scope: string | null;
   /** How the user authenticated when the family started; carried into rotated tokens. */
   amr: AuthMethod[];
+  /** When the user originally authenticated (session start); carried into rotated tokens. Null when unknown. */
+  authTime: Date | null;
   /** All tokens produced by rotating one original token share a family. */
   familyId: string;
   /** SHA-256 hex of the raw refresh token. */

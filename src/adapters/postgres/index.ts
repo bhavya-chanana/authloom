@@ -212,9 +212,9 @@ export function postgresAdapter(opts: PostgresAdapterOptions): DatabaseAdapter {
     // ── refresh tokens
     createRefreshToken: (t) =>
       insert(
-        `INSERT INTO ${T("refresh_tokens")} (id, user_id, tenant_id, client_id, scope, amr, family_id, token_hash, parent_id, expires_at, used_at, revoked_at, created_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
-        [t.id, t.userId, t.tenantId, t.clientId, t.scope, t.amr, t.familyId, t.tokenHash, t.parentId, t.expiresAt, t.usedAt, t.revokedAt, t.createdAt],
+        `INSERT INTO ${T("refresh_tokens")} (id, user_id, tenant_id, client_id, scope, amr, auth_time, family_id, token_hash, parent_id, expires_at, used_at, revoked_at, created_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
+        [t.id, t.userId, t.tenantId, t.clientId, t.scope, t.amr, t.authTime, t.familyId, t.tokenHash, t.parentId, t.expiresAt, t.usedAt, t.revokedAt, t.createdAt],
         mapRefresh,
       ),
     getRefreshTokenByHash: (h) => one(`SELECT * FROM ${T("refresh_tokens")} WHERE token_hash = $1`, [h], mapRefresh),
