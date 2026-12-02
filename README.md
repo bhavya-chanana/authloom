@@ -7,7 +7,7 @@ Self-hosted authentication and authorization for Node.js. Framework-agnostic cor
 - Email verification and password reset (you send the email, Authloom handles tokens)
 - RBAC with wildcard permissions and optional per-tenant role assignments
 - OAuth 2.0 / OIDC login (Google, GitHub, Microsoft, any OIDC provider) with PKCE
-- Postgres adapter with migrations; in-memory adapter for tests; MySQL, SQLite, MongoDB planned
+- Postgres adapter with migrations; in-memory adapter for tests; MongoDB and SQLite adapters; MySQL planned
 - Express adapter (Fastify and Next.js planned)
 
 > Status: pre-release (0.x). Not yet published to npm. See [docs/SPEC.md](docs/SPEC.md) for the full spec and roadmap.
@@ -57,6 +57,26 @@ const claims = await auth.verifyAccessToken(rotated.accessToken);
 await auth.rbac.createRole("editor", { permissions: ["posts:*"] });
 await auth.rbac.assignRole(user.id, "editor", { tenantId: "acme" });
 await auth.rbac.can(user.id, "posts:publish", { tenantId: "acme" }); // true
+```
+
+## Databases
+
+Postgres is shown above. The other adapters take the same `createAuthloom({ adapter })` and pass the same conformance suite.
+
+```ts
+// MongoDB (6+)
+import { MongoClient } from "mongodb";
+import { mongodbAdapter } from "authloom/adapters/mongodb";
+const client = new MongoClient(process.env.MONGODB_URL!);
+await client.connect();
+const adapter = mongodbAdapter({ client });
+await adapter.migrate();
+
+// SQLite: pass a synchronous driver. No extra dependency; node:sqlite (Node 22.5+) or better-sqlite3 both work.
+import { DatabaseSync } from "node:sqlite"; // or: import Database from "better-sqlite3"
+import { sqliteAdapter } from "authloom/adapters/sqlite";
+const sqlite = sqliteAdapter({ database: new DatabaseSync("auth.db") }); // tables prefixed "authloom_"
+await sqlite.migrate();
 ```
 
 ## Development

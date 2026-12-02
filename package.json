@@ -34,6 +34,10 @@
       "import": "./dist/adapters/mongodb/index.js",
       "require": "./dist/adapters/mongodb/index.cjs"
     },
+    "./adapters/sqlite": {
+      "import": "./dist/adapters/sqlite/index.js",
+      "require": "./dist/adapters/sqlite/index.cjs"
+    },
     "./express": {
       "import": "./dist/express/index.js",
       "require": "./dist/express/index.cjs"
