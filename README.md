@@ -45,6 +45,8 @@ const auth = createAuthloom({
     sendPasswordResetEmail: async ({ user, token }) => {},
     sendMagicLink: async ({ email, token }) => {},
   },
+  // Needed for passkeys; can also be a per-tenant function (tenantId) => config.
+  webauthn: { rpId: "example.com", rpName: "Example", origins: ["https://app.example.com"] },
 });
 
 const { user, sessionToken } = await auth.signUp({ email, password });
@@ -82,6 +84,7 @@ await acme.signUp({ email, password });
 const { factorId, otpauthUrl } = await auth.mfa.enrollTotp(userId); // show as QR
 const { recoveryCodes } = await auth.mfa.confirmTotp(userId, factorId, code);
 
+// Passkeys need the `webauthn` option above, otherwise these throw CONFIG_ERROR.
 const { challengeId, options } = await auth.passkeys.startRegistration(userId);
 await auth.passkeys.finishRegistration(userId, challengeId, browserResponse);
 ```
