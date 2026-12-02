@@ -75,7 +75,7 @@ Decided 2026-12-02: one deployment serves several apps or orgs, each with its ow
 | P3.7 | When MFA is on, sign-in (password, magic link or OAuth) returns `{ mfaRequired: true, mfaToken }` instead of a session; `mfa.verifySignIn(mfaToken, code)` finishes it. Passkey sign-in satisfies MFA by itself. |
 | P3.8 | Sessions and access tokens record how the user authenticated (`amr`: `pwd`, `otp`, `hwk`, `email`, `oauth`). |
 | P3.9 | Magic links: single-use, hashed, 15 min tokens sent through a `sendMagicLink` hook; signs in an existing user, optionally creates one (`allowSignUp`, default off). Using a link verifies the email. **[default]** |
-| P3.10 | Passkeys (WebAuthn Level 2/3 via `@simplewebauthn/server`): register for a signed-in user, sign in with discoverable credentials (usernameless) or by email, list, rename, delete. Signature counter checked. Challenges are single-use and expire after 5 minutes. |
+| P3.10 | Passkeys (WebAuthn Level 2/3 via `@simplewebauthn/server`): register for a signed-in user, sign in with discoverable credentials (usernameless) or by email, list, rename, delete. User verification (PIN or biometric) is required, so a passkey sign-in is multi-factor by itself. Signature counter checked. Challenges are single-use and expire after 5 minutes. |
 | P3.11 | MongoDB adapter (MongoDB 6+), passing the same conformance suite. Every write the contract needs to be atomic is a single-document operation, so no replica set or transactions are required. |
 | P3.12 | Next.js adapter (App Router route handlers, middleware helper, server-side `getSession()`). |
 

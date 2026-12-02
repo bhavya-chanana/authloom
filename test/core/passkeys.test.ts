@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Passkeys } from "../../src/index.js";
 import { sha256Hex } from "../../src/core/crypto.js";
 import { code, PW, setup } from "./helpers.js";
-import { SoftAuthenticator, userHandleFor, type Overrides } from "./webauthn-fixtures.js";
+import { FLAG, SoftAuthenticator, userHandleFor, type Overrides } from "./webauthn-fixtures.js";
 
 const RP = { rpId: "example.com", rpName: "Example", origins: ["https://app.example.com"] };
 
@@ -43,6 +43,18 @@ describe("passkeys", () => {
     expect(stored.counter).toBe(2);
     expect(stored.lastUsedAt).not.toBeNull();
     expect(w.events.filter((e) => e.type === "user.signed_in")).toHaveLength(2);
+  });
+
+  it("requires user verification, since a passkey sign-in counts as MFA", async () => {
+    const w = await world();
+    const { options } = await w.auth.passkeys.startAuthentication();
+    expect(options.userVerification).toBe("required");
+    expect(await code(w.register(w.device, w.user.id, w.auth, undefined, { flags: FLAG.UP | FLAG.AT }))).toBe("PASSKEY_ERROR");
+    await w.register();
+    await w.adapter.updateUser(w.user.id, { mfaEnabled: true });
+    // Touch-only (user present, not verified) assertions are rejected.
+    expect(await code(w.login(w.device, w.user.id, { flags: FLAG.UP }))).toBe("PASSKEY_ERROR");
+    expect((await w.login()).session.amr).toEqual(["hwk"]);
   });
 
   it("registration options exclude existing credentials and are JSON", async () => {

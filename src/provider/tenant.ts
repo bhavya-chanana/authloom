@@ -36,6 +36,8 @@ const AL_AFTER_MAX_AGE = 600;
 const RESERVED_CLAIMS = new Set(["iss", "sub", "aud", "exp", "iat", "nbf", "jti", "nonce", "at_hash", "auth_time", "azp", "amr", "tid", "scope", "client_id", "acr", "sid"]);
 const ACR_MFA = "urn:authloom:acr:mfa";
 const ACR_SFA = "urn:authloom:acr:sfa";
+// Passkey sign-ins require user verification (src/core/passkeys.ts), so "hwk" means possession plus
+// PIN/biometric, which is multi-factor.
 const acrFor = (amr: AuthMethod[]) => (amr.includes("otp") || amr.includes("hwk") ? ACR_MFA : ACR_SFA);
 
 const sec = (d: Date) => Math.floor(d.getTime() / 1000);

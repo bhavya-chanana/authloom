@@ -98,7 +98,7 @@ export function createPasskeys(internals: AuthloomInternals, tenantId: string): 
           id: p.id,
           transports: p.transports as AuthenticatorTransportFuture[],
         })),
-        authenticatorSelection: { residentKey: "required", userVerification: "preferred" },
+        authenticatorSelection: { residentKey: "required", userVerification: "required" },
       });
       const challengeId = await storeChallenge(user.id, "registration", options.challenge);
       return { challengeId, options: asJson(options) };
@@ -118,7 +118,7 @@ export function createPasskeys(internals: AuthloomInternals, tenantId: string): 
           expectedChallenge: challenge,
           expectedOrigin: cfg.origins,
           expectedRPID: cfg.rpId,
-          requireUserVerification: false,
+          requireUserVerification: true,
         });
         if (!v.verified) throw fail();
         info = v.registrationInfo;
@@ -170,7 +170,7 @@ export function createPasskeys(internals: AuthloomInternals, tenantId: string): 
       }
       const options = await generateAuthenticationOptions({
         rpID: cfg.rpId,
-        userVerification: "preferred",
+        userVerification: "required",
         ...(allowCredentials ? { allowCredentials } : {}),
       });
       const challengeId = await storeChallenge(userId, "authentication", options.challenge);
@@ -202,7 +202,7 @@ export function createPasskeys(internals: AuthloomInternals, tenantId: string): 
             counter: pk.counter,
             transports: pk.transports as AuthenticatorTransportFuture[],
           },
-          requireUserVerification: false,
+          requireUserVerification: true,
         });
         if (!v.verified) throw fail();
         newCounter = v.authenticationInfo.newCounter;

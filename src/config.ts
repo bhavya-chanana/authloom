@@ -228,7 +228,7 @@ export interface Passkeys {
   finishRegistration(userId: string, challengeId: string, response: WebAuthnJson, opts?: { name?: string }): Promise<Omit<Passkey, "publicKey">>;
   /** Authentication options. With email, allowCredentials lists that user's passkeys; without, discoverable (usernameless). */
   startAuthentication(opts?: { email?: string }, ctx?: RequestContext): Promise<{ challengeId: string; options: WebAuthnJson }>;
-  /** Verifies the assertion and signs in. Passkeys satisfy MFA (amr ["hwk"]). */
+  /** Verifies the assertion and signs in. User verification (PIN or biometric) is required, so passkeys satisfy MFA (amr ["hwk"]). */
   finishAuthentication(challengeId: string, response: WebAuthnJson, ctx?: RequestContext): Promise<SessionResult>;
   list(userId: string): Promise<Array<Omit<Passkey, "publicKey">>>;
   rename(userId: string, passkeyId: string, name: string): Promise<void>;
