@@ -1,17 +1,17 @@
 /** Password auth, sessions, token mode, verification/reset flows and user admin for one tenant. */
 import { AdapterConflictError } from "../adapter.js";
-import type { AccessTokenClaims, KeywardTenant, TokenPair } from "../config.js";
-import { KeywardError } from "../errors.js";
+import type { AccessTokenClaims, AuthloomTenant, TokenPair } from "../config.js";
+import { AuthloomError } from "../errors.js";
 import type { AuthMethod, Json, Session, User, VerificationToken, VerificationTokenType } from "../types.js";
-import { addSeconds, DAY, toPublicUser, type KeywardInternals } from "./context.js";
+import { addSeconds, DAY, toPublicUser, type AuthloomInternals } from "./context.js";
 import { normalizeEmail, parseEmail } from "./email.js";
 import { checkPasswordPolicy, hashPassword, needsRehash, verifyDummy, verifyPassword } from "./password.js";
 
 const MAX_SIGNIN_PASSWORD_LENGTH = 1024;
 
-export type AuthApi = Omit<KeywardTenant, "tenantId" | "issuer" | "rbac" | "mfa" | "magicLinks" | "passkeys">;
+export type AuthApi = Omit<AuthloomTenant, "tenantId" | "issuer" | "rbac" | "mfa" | "magicLinks" | "passkeys">;
 
-export function createAuth(internals: KeywardInternals, tenantId: string): AuthApi {
+export function createAuth(internals: AuthloomInternals, tenantId: string): AuthApi {
   const { adapter, config, now, emit, crypto } = internals;
   const hooks = config.hooks ?? {};
   const sessionTtl = config.session?.ttlSeconds ?? 30 * DAY;
@@ -22,7 +22,7 @@ export function createAuth(internals: KeywardInternals, tenantId: string): AuthA
 
   const ipKey = (action: string, ip?: string | null) => (ip ? `${action}:${tenantId}:ip:${ip}` : null);
   const emailKey = (action: string, email: string) => `${action}:${tenantId}:email:${email}`;
-  const notFound = () => new KeywardError("USER_NOT_FOUND", "User not found");
+  const notFound = () => new AuthloomError("USER_NOT_FOUND", "User not found");
 
   /** The user, or null when missing or in another tenant. */
   async function findUser(userId: string): Promise<User | null> {
@@ -55,14 +55,14 @@ export function createAuth(internals: KeywardInternals, tenantId: string): AuthA
   }
 
   async function consumeVerification(token: string, type: VerificationTokenType): Promise<VerificationToken> {
-    if (typeof token !== "string" || !token) throw new KeywardError("INVALID_TOKEN", "Invalid token");
+    if (typeof token !== "string" || !token) throw new AuthloomError("INVALID_TOKEN", "Invalid token");
     const hash = crypto.sha256Hex(token);
     // Look first so a token of another tenant is not burned by a request that cannot use it.
     const peek = await adapter.getVerificationToken(hash, type);
-    if (!peek || peek.tenantId !== tenantId) throw new KeywardError("INVALID_TOKEN", "Invalid token");
+    if (!peek || peek.tenantId !== tenantId) throw new AuthloomError("INVALID_TOKEN", "Invalid token");
     const row = await adapter.consumeVerificationToken(hash, type);
-    if (!row || row.tenantId !== tenantId) throw new KeywardError("INVALID_TOKEN", "Invalid token");
-    if (row.expiresAt.getTime() <= now().getTime()) throw new KeywardError("TOKEN_EXPIRED", "Token expired");
+    if (!row || row.tenantId !== tenantId) throw new AuthloomError("INVALID_TOKEN", "Invalid token");
+    if (row.expiresAt.getTime() <= now().getTime()) throw new AuthloomError("TOKEN_EXPIRED", "Token expired");
     return row;
   }
 
@@ -122,7 +122,7 @@ export function createAuth(internals: KeywardInternals, tenantId: string): AuthA
       await internals.rateLimit("signUp", [ipKey("signUp", ctx.ip)], tenantId);
       const email = parseEmail(input.email);
       await checkPasswordPolicy(input.password, config.password);
-      if (await adapter.getUserByEmail(tenantId, email)) throw new KeywardError("EMAIL_TAKEN", "Email already registered");
+      if (await adapter.getUserByEmail(tenantId, email)) throw new AuthloomError("EMAIL_TAKEN", "Email already registered");
       const passwordHash = await hashPassword(input.password);
       const t = now();
       let user: User;
@@ -142,7 +142,7 @@ export function createAuth(internals: KeywardInternals, tenantId: string): AuthA
           updatedAt: t,
         });
       } catch (e) {
-        if (e instanceof AdapterConflictError) throw new KeywardError("EMAIL_TAKEN", "Email already registered");
+        if (e instanceof AdapterConflictError) throw new AuthloomError("EMAIL_TAKEN", "Email already registered");
         throw e;
       }
       // A brand-new user cannot have MFA, so no gate: sign straight in.
@@ -152,7 +152,7 @@ export function createAuth(internals: KeywardInternals, tenantId: string): AuthA
         try {
           await sendVerification(user);
         } catch (err) {
-          console.warn("[keyward] sendVerificationEmail failed:", err);
+          console.warn("[authloom] sendVerificationEmail failed:", err);
         }
       }
       return result;
@@ -163,7 +163,7 @@ export function createAuth(internals: KeywardInternals, tenantId: string): AuthA
       await internals.rateLimit("signIn", [ipKey("signIn", ctx.ip), emailKey("signIn", email)], tenantId);
       const fail = async (reason: string): Promise<never> => {
         await emit({ type: "user.sign_in_failed", tenantId, email, reason, ctx });
-        throw new KeywardError("INVALID_CREDENTIALS", "Invalid email or password");
+        throw new AuthloomError("INVALID_CREDENTIALS", "Invalid email or password");
       };
       const password = input.password;
       if (typeof password !== "string" || password.length > MAX_SIGNIN_PASSWORD_LENGTH) {
@@ -181,11 +181,11 @@ export function createAuth(internals: KeywardInternals, tenantId: string): AuthA
       if (!(await verifyPassword(user.passwordHash, password))) return fail("bad_password");
       if (user.disabledAt) {
         await emit({ type: "user.sign_in_failed", tenantId, email, reason: "disabled", ctx });
-        throw new KeywardError("USER_DISABLED", "Account disabled");
+        throw new AuthloomError("USER_DISABLED", "Account disabled");
       }
       if (config.emailVerification?.requireVerifiedEmail && !user.emailVerifiedAt) {
         await emit({ type: "user.sign_in_failed", tenantId, email, reason: "email_not_verified", ctx });
-        throw new KeywardError("EMAIL_NOT_VERIFIED", "Email not verified");
+        throw new AuthloomError("EMAIL_NOT_VERIFIED", "Email not verified");
       }
       if (needsRehash(user.passwordHash)) {
         await adapter.updateUser(user.id, { passwordHash: await hashPassword(password), updatedAt: now() });
@@ -235,43 +235,43 @@ export function createAuth(internals: KeywardInternals, tenantId: string): AuthA
 
     async createSession(userId, ctx = {}, opts) {
       const user = await requireUser(userId);
-      if (user.disabledAt) throw new KeywardError("USER_DISABLED", "Account disabled");
+      if (user.disabledAt) throw new AuthloomError("USER_DISABLED", "Account disabled");
       return internals.createSessionFor(tenantId, user, opts?.amr ?? [], ctx);
     },
 
     async issueTokens(userId, extraClaims, opts) {
       await internals.jwtService();
       const user = await requireUser(userId);
-      if (user.disabledAt) throw new KeywardError("USER_DISABLED", "Account disabled");
+      if (user.disabledAt) throw new AuthloomError("USER_DISABLED", "Account disabled");
       return pair(userId, crypto.generateId(), null, opts?.amr ?? [], extraClaims);
     },
 
     async refresh(refreshToken) {
       await internals.jwtService();
-      if (typeof refreshToken !== "string" || !refreshToken) throw new KeywardError("INVALID_TOKEN", "Invalid refresh token");
+      if (typeof refreshToken !== "string" || !refreshToken) throw new AuthloomError("INVALID_TOKEN", "Invalid refresh token");
       const row = await adapter.getRefreshTokenByHash(crypto.sha256Hex(refreshToken));
       // Other tenants' tokens and OAuth-client tokens (phase 4) are not ours to rotate or revoke.
-      if (!row || row.tenantId !== tenantId || row.clientId !== null) throw new KeywardError("INVALID_TOKEN", "Invalid refresh token");
-      if (row.revokedAt) throw new KeywardError("INVALID_TOKEN", "Refresh token revoked");
-      if (row.expiresAt.getTime() <= now().getTime()) throw new KeywardError("TOKEN_EXPIRED", "Refresh token expired");
+      if (!row || row.tenantId !== tenantId || row.clientId !== null) throw new AuthloomError("INVALID_TOKEN", "Invalid refresh token");
+      if (row.revokedAt) throw new AuthloomError("INVALID_TOKEN", "Refresh token revoked");
+      if (row.expiresAt.getTime() <= now().getTime()) throw new AuthloomError("TOKEN_EXPIRED", "Refresh token expired");
       const reuse = async (): Promise<never> => {
         await adapter.revokeRefreshTokenFamily(row.familyId, now());
         await emit({ type: "token.reuse_detected", tenantId, userId: row.userId, familyId: row.familyId });
-        throw new KeywardError("TOKEN_REUSED", "Refresh token reuse detected");
+        throw new AuthloomError("TOKEN_REUSED", "Refresh token reuse detected");
       };
       if (row.usedAt) return reuse();
       const marked = await adapter.markRefreshTokenUsed(row.id, now());
       if (!marked) return reuse();
       const user = await findUser(row.userId);
-      if (!user) throw new KeywardError("INVALID_TOKEN", "Invalid refresh token");
-      if (user.disabledAt) throw new KeywardError("USER_DISABLED", "Account disabled");
+      if (!user) throw new AuthloomError("INVALID_TOKEN", "Invalid refresh token");
+      if (user.disabledAt) throw new AuthloomError("USER_DISABLED", "Account disabled");
       const result = await pair(row.userId, row.familyId, row.id, row.amr);
       // Close the rotation race: if a concurrent reuse revoked the family while we were
       // issuing the child, the child must not survive.
       const after = await adapter.getRefreshTokenByHash(row.tokenHash);
       if (after?.revokedAt) {
         await adapter.revokeRefreshTokenFamily(row.familyId, now());
-        throw new KeywardError("TOKEN_REUSED", "Refresh token reuse detected");
+        throw new AuthloomError("TOKEN_REUSED", "Refresh token reuse detected");
       }
       return result;
     },
@@ -285,12 +285,12 @@ export function createAuth(internals: KeywardInternals, tenantId: string): AuthA
     async verifyAccessToken(accessToken, opts): Promise<AccessTokenClaims> {
       const svc = await internals.jwtService();
       const claims = await svc.verify(accessToken, { ...opts, issuer: internals.issuerFor(tenantId)! });
-      if (claims.tid !== tenantId) throw new KeywardError("INVALID_TOKEN", "Invalid access token");
+      if (claims.tid !== tenantId) throw new AuthloomError("INVALID_TOKEN", "Invalid access token");
       return claims;
     },
 
     async requestEmailVerification(userId) {
-      if (!hooks.sendVerificationEmail) throw new KeywardError("CONFIG_ERROR", "hooks.sendVerificationEmail is not configured");
+      if (!hooks.sendVerificationEmail) throw new AuthloomError("CONFIG_ERROR", "hooks.sendVerificationEmail is not configured");
       await internals.rateLimit("emailVerification", [`emailVerification:${tenantId}:user:${userId}`], tenantId);
       const user = await requireUser(userId);
       if (user.emailVerifiedAt) return;
@@ -300,7 +300,7 @@ export function createAuth(internals: KeywardInternals, tenantId: string): AuthA
     async verifyEmail(token) {
       const row = await consumeVerification(token, "email_verification");
       const user = await findUser(row.identifier);
-      if (!user) throw new KeywardError("INVALID_TOKEN", "Invalid token");
+      if (!user) throw new AuthloomError("INVALID_TOKEN", "Invalid token");
       const t = now();
       const updated = user.emailVerifiedAt ? user : ((await adapter.updateUser(user.id, { emailVerifiedAt: t, updatedAt: t })) ?? user);
       await emit({ type: "user.email_verified", tenantId, userId: user.id });
@@ -308,7 +308,7 @@ export function createAuth(internals: KeywardInternals, tenantId: string): AuthA
     },
 
     async requestPasswordReset(email, ctx = {}) {
-      if (!hooks.sendPasswordResetEmail) throw new KeywardError("CONFIG_ERROR", "hooks.sendPasswordResetEmail is not configured");
+      if (!hooks.sendPasswordResetEmail) throw new AuthloomError("CONFIG_ERROR", "hooks.sendPasswordResetEmail is not configured");
       const normalized = normalizeEmail(typeof email === "string" ? email : "");
       await internals.rateLimit("passwordReset", [ipKey("passwordReset", ctx.ip), emailKey("passwordReset", normalized)], tenantId);
       const user = await adapter.getUserByEmail(tenantId, normalized);
@@ -323,8 +323,8 @@ export function createAuth(internals: KeywardInternals, tenantId: string): AuthA
       await checkPasswordPolicy(newPassword, config.password);
       const row = await consumeVerification(token, "password_reset");
       const user = await findUser(row.identifier);
-      if (!user) throw new KeywardError("INVALID_TOKEN", "Invalid token");
-      if (user.disabledAt) throw new KeywardError("USER_DISABLED", "Account disabled");
+      if (!user) throw new AuthloomError("INVALID_TOKEN", "Invalid token");
+      if (user.disabledAt) throw new AuthloomError("USER_DISABLED", "Account disabled");
       const t = now();
       const updated = await adapter.updateUser(user.id, {
         passwordHash: await hashPassword(newPassword),
@@ -345,7 +345,7 @@ export function createAuth(internals: KeywardInternals, tenantId: string): AuthA
         currentPassword.length > MAX_SIGNIN_PASSWORD_LENGTH ||
         !(await verifyPassword(user.passwordHash, currentPassword))
       ) {
-        throw new KeywardError("INVALID_CREDENTIALS", "Current password is incorrect");
+        throw new AuthloomError("INVALID_CREDENTIALS", "Current password is incorrect");
       }
       await checkPasswordPolicy(newPassword, config.password);
       await adapter.updateUser(userId, { passwordHash: await hashPassword(newPassword), updatedAt: now() });
@@ -355,7 +355,7 @@ export function createAuth(internals: KeywardInternals, tenantId: string): AuthA
 
     async setPassword(userId, newPassword) {
       const user = await requireUser(userId);
-      if (user.passwordHash) throw new KeywardError("INVALID_REQUEST", "A password is already set; use changePassword");
+      if (user.passwordHash) throw new AuthloomError("INVALID_REQUEST", "A password is already set; use changePassword");
       await checkPasswordPolicy(newPassword, config.password);
       await adapter.updateUser(userId, { passwordHash: await hashPassword(newPassword), updatedAt: now() });
       await emit({ type: "user.password_changed", tenantId, userId, via: "change" });

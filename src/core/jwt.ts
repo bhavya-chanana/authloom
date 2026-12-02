@@ -2,7 +2,7 @@ import { createPrivateKey, createPublicKey, generateKeyPairSync, type KeyObject 
 import { calculateJwkThumbprint, exportJWK, importPKCS8, jwtVerify, SignJWT, errors, type JWK, type JWTPayload } from "jose";
 import type { AccessTokenClaims, JwtConfig } from "../config.js";
 import type { AuthMethod } from "../types.js";
-import { KeywardError } from "../errors.js";
+import { AuthloomError } from "../errors.js";
 import { generateId } from "./crypto.js";
 
 type Alg = NonNullable<JwtConfig["alg"]>;
@@ -59,12 +59,12 @@ export async function createJwtService(cfg: JwtConfig, now: () => Date): Promise
 
   if (alg === "HS256") {
     if (!cfg.secret || Buffer.byteLength(cfg.secret) < 32) {
-      throw new KeywardError("CONFIG_ERROR", "HS256 requires jwt.secret of at least 32 bytes");
+      throw new AuthloomError("CONFIG_ERROR", "HS256 requires jwt.secret of at least 32 bytes");
     }
     signKey = verifyKey = new TextEncoder().encode(cfg.secret);
     kid = cfg.kid ?? "hs256";
   } else {
-    if (!cfg.privateKeyPem) throw new KeywardError("CONFIG_ERROR", `${alg} requires jwt.privateKeyPem (PKCS#8 PEM)`);
+    if (!cfg.privateKeyPem) throw new AuthloomError("CONFIG_ERROR", `${alg} requires jwt.privateKeyPem (PKCS#8 PEM)`);
     try {
       await importPKCS8(cfg.privateKeyPem, alg); // validates alg/key match
       const priv = createPrivateKey(cfg.privateKeyPem);
@@ -72,8 +72,8 @@ export async function createJwtService(cfg: JwtConfig, now: () => Date): Promise
       verifyKey = createPublicKey(priv);
       publicJwk = await exportJWK(verifyKey);
     } catch (e) {
-      if (e instanceof KeywardError) throw e;
-      throw new KeywardError("CONFIG_ERROR", `Invalid private key for ${alg}: ${(e as Error).message}`);
+      if (e instanceof AuthloomError) throw e;
+      throw new AuthloomError("CONFIG_ERROR", `Invalid private key for ${alg}: ${(e as Error).message}`);
     }
     kid = cfg.kid ?? (await calculateJwkThumbprint(publicJwk));
   }
@@ -104,8 +104,8 @@ export async function createJwtService(cfg: JwtConfig, now: () => Date): Promise
         });
         return payload;
       } catch (e) {
-        if (e instanceof errors.JWTExpired) throw new KeywardError("TOKEN_EXPIRED", "Token expired");
-        throw new KeywardError("INVALID_TOKEN", "Invalid token");
+        if (e instanceof errors.JWTExpired) throw new AuthloomError("TOKEN_EXPIRED", "Token expired");
+        throw new AuthloomError("INVALID_TOKEN", "Invalid token");
       }
     },
     async sign(sub, extraClaims = {}, opts = {}) {
@@ -135,13 +135,13 @@ export async function createJwtService(cfg: JwtConfig, now: () => Date): Promise
           currentDate: now(),
         });
         if (!payload.sub || !payload.jti || payload.exp === undefined || payload.iat === undefined) {
-          throw new KeywardError("INVALID_TOKEN", "Missing required claims");
+          throw new AuthloomError("INVALID_TOKEN", "Missing required claims");
         }
         return payload as unknown as AccessTokenClaims;
       } catch (e) {
-        if (e instanceof KeywardError) throw e;
-        if (e instanceof errors.JWTExpired) throw new KeywardError("TOKEN_EXPIRED", "Access token expired");
-        throw new KeywardError("INVALID_TOKEN", "Invalid access token");
+        if (e instanceof AuthloomError) throw e;
+        if (e instanceof errors.JWTExpired) throw new AuthloomError("TOKEN_EXPIRED", "Access token expired");
+        throw new AuthloomError("INVALID_TOKEN", "Invalid access token");
       }
     },
     async getJwks() {

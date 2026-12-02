@@ -1,4 +1,4 @@
-import { KeywardError } from "../errors.js";
+import { AuthloomError } from "../errors.js";
 import type { OAuthProfile, OAuthProvider, OAuthProviderConfig, OAuthTokens } from "./types.js";
 
 export const MICROSOFT_LOGIN_HOST = "https://login.microsoftonline.com";
@@ -36,7 +36,7 @@ export function google(config: OAuthProviderConfig): OAuthProvider {
 export function microsoft(config: OAuthProviderConfig & { tenant?: string }): OAuthProvider {
   const { tenant = "common", ...rest } = config;
   if (!MULTI_TENANTS.includes(tenant) && !GUID.test(tenant)) {
-    throw new KeywardError("CONFIG_ERROR", 'microsoft(): tenant must be "common", "organizations", "consumers" or a tenant GUID');
+    throw new AuthloomError("CONFIG_ERROR", 'microsoft(): tenant must be "common", "organizations", "consumers" or a tenant GUID');
   }
   return {
     id: "microsoft",
@@ -71,7 +71,7 @@ interface GitHubEmail {
   verified: boolean;
 }
 
-const GITHUB_HEADERS = { Accept: "application/vnd.github+json", "User-Agent": "keyward" };
+const GITHUB_HEADERS = { Accept: "application/vnd.github+json", "User-Agent": "authloom" };
 
 export function github(config: OAuthProviderConfig): OAuthProvider {
   return {
@@ -86,11 +86,11 @@ export function github(config: OAuthProviderConfig): OAuthProvider {
       const headers = { ...GITHUB_HEADERS, Authorization: `Bearer ${tokens.accessToken}` };
       const get = async (url: string): Promise<unknown> => {
         const res = await ctx.fetch(url, { headers });
-        if (!res.ok) throw new KeywardError("OAUTH_ERROR", `GitHub API request failed (${res.status})`);
+        if (!res.ok) throw new AuthloomError("OAUTH_ERROR", `GitHub API request failed (${res.status})`);
         return res.json();
       };
       const user = (await get("https://api.github.com/user")) as GitHubUser;
-      if (user?.id === undefined || user.id === null) throw new KeywardError("OAUTH_ERROR", "GitHub profile has no id");
+      if (user?.id === undefined || user.id === null) throw new AuthloomError("OAUTH_ERROR", "GitHub profile has no id");
       let email: string | null = null;
       let emailVerified = false;
       try {

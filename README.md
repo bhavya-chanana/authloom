@@ -1,10 +1,10 @@
-# keyward
+# authloom
 
 Self-hosted authentication and authorization for Node.js. Framework-agnostic core, thin framework adapters, pluggable databases.
 
 - Email + password auth with argon2id
 - Database sessions (opaque, hashed, sliding expiry) and/or JWT access tokens with rotating refresh tokens and reuse detection
-- Email verification and password reset (you send the email, Keyward handles tokens)
+- Email verification and password reset (you send the email, Authloom handles tokens)
 - RBAC with wildcard permissions and optional per-tenant role assignments
 - OAuth 2.0 / OIDC login (Google, GitHub, Microsoft, any OIDC provider) with PKCE
 - Postgres adapter with migrations; in-memory adapter for tests; MySQL, SQLite, MongoDB planned
@@ -15,7 +15,7 @@ Self-hosted authentication and authorization for Node.js. Framework-agnostic cor
 ## Install
 
 ```bash
-npm install keyward pg
+npm install authloom pg
 ```
 
 Requires Node.js 20+ and PostgreSQL 15+.
@@ -24,19 +24,19 @@ Requires Node.js 20+ and PostgreSQL 15+.
 
 ```ts
 import { Pool } from "pg";
-import { createKeyward } from "keyward";
-import { postgresAdapter } from "keyward/adapters/postgres";
+import { createAuthloom } from "authloom";
+import { postgresAdapter } from "authloom/adapters/postgres";
 
 const pool = new Pool({ connectionString: process.env.DATABASE_URL });
-const adapter = postgresAdapter({ pool }); // tables live in the "keyward" schema
+const adapter = postgresAdapter({ pool }); // tables live in the "authloom" schema
 await adapter.migrate();
 
-const auth = createKeyward({
+const auth = createAuthloom({
   adapter,
   jwt: {
     issuer: "https://auth.example.com",
     audience: "api",
-    privateKeyPem: process.env.KEYWARD_PRIVATE_KEY!, // ES256 PKCS#8 PEM
+    privateKeyPem: process.env.AUTHLOOM_PRIVATE_KEY!, // ES256 PKCS#8 PEM
   },
   hooks: {
     sendVerificationEmail: async ({ user, token }) => {/* email a link with token */},

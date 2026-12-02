@@ -7,7 +7,7 @@ import { runAdapterConformance } from "./adapter-conformance.js";
 const url = process.env.MONGODB_URL;
 const suite = url ? describe : describe.skip;
 
-const randomDb = (): string => `kw_test_${randomBytes(6).toString("hex")}`;
+const randomDb = (): string => `al_test_${randomBytes(6).toString("hex")}`;
 
 suite(url ? "mongodb adapter" : "mongodb adapter (skipped: MONGODB_URL not set)", () => {
   runAdapterConformance("mongodb", async () => {
@@ -38,11 +38,11 @@ suite(url ? "mongodb adapter" : "mongodb adapter (skipped: MONGODB_URL not set)"
         await adapter.migrate!();
         await adapter.migrate!();
         await Promise.all([1, 2, 3].map(() => mongodbAdapter({ client, dbName }).migrate!()));
-        const indexes = await client.db(dbName).collection("keyward_users").indexes();
+        const indexes = await client.db(dbName).collection("authloom_users").indexes();
         expect(indexes.map((i) => i.name)).toContain("uq_users_tenant_email");
         const collections = (await client.db(dbName).listCollections().toArray()).map((c) => c.name);
-        expect(collections).toContain("keyward_tenants");
-        expect(collections).toContain("keyward_consents");
+        expect(collections).toContain("authloom_tenants");
+        expect(collections).toContain("authloom_consents");
       } finally {
         await client.db(dbName).dropDatabase();
         await client.close();
@@ -59,7 +59,7 @@ suite(url ? "mongodb adapter" : "mongodb adapter (skipped: MONGODB_URL not set)"
         await adapter.close!();
         const names = (await client.db(dbName).listCollections().toArray()).map((c) => c.name);
         expect(names).toContain("x_users");
-        expect(names).not.toContain("keyward_users");
+        expect(names).not.toContain("authloom_users");
         // client still usable: close() did not close it.
         await client.db(dbName).command({ ping: 1 });
       } finally {

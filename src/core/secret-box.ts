@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
-import { KeywardError } from "../errors.js";
+import { AuthloomError } from "../errors.js";
 
 export interface SecretBox {
   encrypt(plain: string): string;
@@ -9,10 +9,10 @@ export interface SecretBox {
 /** AES-256-GCM box keyed by HKDF-SHA256(secret). Token format: `v1.<iv>.<ciphertext>.<tag>` (base64url). */
 export function createSecretBox(secret: string | undefined): SecretBox {
   if (typeof secret !== "string" || secret.length < 32) {
-    throw new KeywardError("CONFIG_ERROR", "`secret` (at least 32 characters) is required for MFA");
+    throw new AuthloomError("CONFIG_ERROR", "`secret` (at least 32 characters) is required for MFA");
   }
-  const key = Buffer.from(hkdfSync("sha256", secret, Buffer.alloc(0), "keyward:totp:v1", 32));
-  const fail = () => new KeywardError("CONFIG_ERROR", "cannot decrypt");
+  const key = Buffer.from(hkdfSync("sha256", secret, Buffer.alloc(0), "authloom:totp:v1", 32));
+  const fail = () => new AuthloomError("CONFIG_ERROR", "cannot decrypt");
   return {
     encrypt(plain) {
       const iv = randomBytes(12);

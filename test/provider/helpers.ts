@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { memoryAdapter } from "../../src/adapters/memory/index.js";
-import { createKeyward, generateKeyPairPem } from "../../src/index.js";
-import type { Keyward, KeywardConfig, KeywardEvent } from "../../src/index.js";
+import { createAuthloom, generateKeyPairPem } from "../../src/index.js";
+import type { Authloom, AuthloomConfig, AuthloomEvent } from "../../src/index.js";
 import { createProvider } from "../../src/provider/index.js";
 import type { CreateClientInput, EndpointResponse, ProviderOptions, ProviderSessionInfo } from "../../src/provider/index.js";
 
@@ -11,13 +11,13 @@ export const REDIRECT = "https://app.test/cb";
 export const SECRET = "s".repeat(40);
 const pem = generateKeyPairPem("ES256").privateKeyPem;
 
-export function setup(over: Partial<KeywardConfig> = {}, opts: Partial<ProviderOptions> = {}) {
+export function setup(over: Partial<AuthloomConfig> = {}, opts: Partial<ProviderOptions> = {}) {
   // Starts at the real time so oauth4webapi (which reads the system clock) agrees with token timestamps.
   let t = Date.now();
   const clock = { now: () => new Date(t), advance: (ms: number) => (t += ms) };
-  const events: KeywardEvent[] = [];
+  const events: AuthloomEvent[] = [];
   const adapter = memoryAdapter();
-  const auth: Keyward = createKeyward({
+  const auth: Authloom = createAuthloom({
     adapter,
     secret: SECRET,
     jwt: { issuer: ISS, audience: "api", privateKeyPem: pem },

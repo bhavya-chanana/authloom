@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { memoryAdapter } from "../../src/adapters/memory/index.js";
-import { createKeyward } from "../../src/index.js";
+import { createAuthloom } from "../../src/index.js";
 import { permissionMatches } from "../../src/core/rbac.js";
-import type { Keyward, Rbac } from "../../src/index.js";
+import type { Authloom, Rbac } from "../../src/index.js";
 
 describe("permissionMatches", () => {
   it.each([
@@ -18,14 +18,14 @@ describe("permissionMatches", () => {
 });
 
 describe("rbac", () => {
-  let auth: Keyward;
+  let auth: Authloom;
   let rbac: Rbac;
   let u: string;
   let u1: string;
   let u2: string;
   const PW = "correct horse battery";
   beforeEach(async () => {
-    auth = createKeyward({ adapter: memoryAdapter(), rateLimit: { limiter: false } });
+    auth = createAuthloom({ adapter: memoryAdapter(), rateLimit: { limiter: false } });
     rbac = auth.rbac;
     u = (await auth.signUp({ email: "u@b.co", password: PW })).user.id;
     u1 = (await auth.signUp({ email: "u1@b.co", password: PW })).user.id;

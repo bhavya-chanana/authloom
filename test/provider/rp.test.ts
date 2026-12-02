@@ -32,7 +32,7 @@ function router(h: Harness, tenant?: string) {
   return { fetch: fetchFn, calls, iss };
 }
 
-describe("a real relying party (oauth4webapi) signing in through Keyward", () => {
+describe("a real relying party (oauth4webapi) signing in through Authloom", () => {
   it("runs discovery, PKCE code flow, ID token validation, userinfo, refresh, introspection, revocation", async () => {
     const h = setup();
     const net = router(h);

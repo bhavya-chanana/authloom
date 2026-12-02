@@ -7,7 +7,7 @@ import { runAdapterConformance } from "./adapter-conformance.js";
 const url = process.env.DATABASE_URL;
 const suite = url ? describe : describe.skip;
 
-const randomSchema = (): string => `kw_test_${randomBytes(6).toString("hex")}`;
+const randomSchema = (): string => `al_test_${randomBytes(6).toString("hex")}`;
 
 suite("postgres adapter", () => {
   runAdapterConformance("postgres", async () => {
@@ -34,7 +34,7 @@ suite("postgres adapter", () => {
       try {
         await Promise.all([1, 2, 3].map(() => runMigrations(pool, { schema })));
         await runMigrations(pool, { schema });
-        const res = await pool.query(`SELECT id FROM "${schema}".keyward_migrations ORDER BY id`);
+        const res = await pool.query(`SELECT id FROM "${schema}".authloom_migrations ORDER BY id`);
         expect(res.rows.map((r: { id: string }) => r.id)).toEqual(migrations.map((m) => m.id));
         const tables = await pool.query(`SELECT table_name FROM information_schema.tables WHERE table_schema = $1`, [schema]);
         const names = tables.rows.map((r: { table_name: string }) => r.table_name);

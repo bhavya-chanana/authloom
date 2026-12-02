@@ -228,10 +228,10 @@ export interface RunMigrationsOptions {
 
 /** Creates the schema and applies pending migrations. Safe to call concurrently. */
 export async function runMigrations(pool: Pool, opts: RunMigrationsOptions = {}): Promise<void> {
-  const schemaName = opts.schema ?? "keyward";
+  const schemaName = opts.schema ?? "authloom";
   const S = quoteSchema(schemaName);
   const lockSql = "SELECT pg_advisory_xact_lock(hashtext($1))";
-  const lockKey = `keyward:migrations:${schemaName}`;
+  const lockKey = `authloom:migrations:${schemaName}`;
 
   const tx = async (fn: (c: import("pg").PoolClient) => Promise<void>): Promise<void> => {
     const client = await pool.connect();
@@ -251,16 +251,16 @@ export async function runMigrations(pool: Pool, opts: RunMigrationsOptions = {})
   await tx(async (c) => {
     await c.query(`CREATE SCHEMA IF NOT EXISTS ${S}`);
     await c.query(
-      `CREATE TABLE IF NOT EXISTS ${S}.keyward_migrations (id text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`,
+      `CREATE TABLE IF NOT EXISTS ${S}.authloom_migrations (id text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`,
     );
   });
 
   for (const m of migrations) {
     await tx(async (c) => {
-      const done = await c.query(`SELECT 1 FROM ${S}.keyward_migrations WHERE id = $1`, [m.id]);
+      const done = await c.query(`SELECT 1 FROM ${S}.authloom_migrations WHERE id = $1`, [m.id]);
       if (done.rowCount) return;
       await c.query(m.sql(S));
-      await c.query(`INSERT INTO ${S}.keyward_migrations (id, applied_at) VALUES ($1, now())`, [m.id]);
+      await c.query(`INSERT INTO ${S}.authloom_migrations (id, applied_at) VALUES ($1, now())`, [m.id]);
     });
   }
 }

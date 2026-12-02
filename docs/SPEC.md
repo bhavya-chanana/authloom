@@ -1,10 +1,10 @@
-# Keyward: product and technical spec
+# Authloom: product and technical spec
 
 Status: draft v0.2 (2026-12-02). Updated with Bhavya's answers: provider mode, MongoDB, sessions and JWT, isolated multi-tenancy, Express and Next.js, MFA, magic links, passkeys and RBAC are all v1. Items marked **[default]** are decisions made without input yet; they are easy to revisit and will be updated as answers come in.
 
-## 1. What Keyward is
+## 1. What Authloom is
 
-Keyward is a self-hosted authentication and authorization library for Node.js, shipped as one npm package. It gives an app (or a group of apps) a standard auth system it fully owns:
+Authloom is a self-hosted authentication and authorization library for Node.js, shipped as one npm package. It gives an app (or a group of apps) a standard auth system it fully owns:
 
 - **In-house auth**: email and password sign-up and sign-in, sessions, password reset, email verification.
 - **Social / enterprise login**: OAuth 2.0 / OpenID Connect client login with Google, GitHub, Microsoft and any OIDC provider.
@@ -24,7 +24,7 @@ It runs inside your server process and stores data in your database. No hosted s
 - Prebuilt frontend components (headless only; example forms in docs). Passkeys need `@simplewebauthn/browser` or equivalent on the client.
 - SAML (possible later via a plugin).
 - Running in edge runtimes for the full core (verification helpers will be edge-safe; hashing and DB access are Node-only). **[default]**
-- Sending email or SMS. Keyward generates tokens and calls your hooks; you deliver.
+- Sending email or SMS. Authloom generates tokens and calls your hooks; you deliver.
 
 ## 2. Product requirements
 
@@ -79,9 +79,9 @@ Decided 2026-12-02: one deployment serves several apps or orgs, each with its ow
 | P3.11 | MongoDB adapter (MongoDB 6+), passing the same conformance suite. Every write the contract needs to be atomic is a single-document operation, so no replica set or transactions are required. |
 | P3.12 | Next.js adapter (App Router route handlers, middleware helper, server-side `getSession()`). |
 
-### Phase 4: Keyward as an OAuth 2.1 / OIDC provider (v0.4)
+### Phase 4: Authloom as an OAuth 2.1 / OIDC provider (v0.4)
 
-Decided 2026-12-02: other apps must be able to sign in through Keyward. This turns a Keyward deployment into the central identity provider for your apps.
+Decided 2026-12-02: other apps must be able to sign in through Authloom. This turns a Authloom deployment into the central identity provider for your apps.
 
 | ID | Requirement |
 |----|-------------|
@@ -106,10 +106,10 @@ Decided 2026-12-02: other apps must be able to sign in through Keyward. This tur
 - TypeScript (strict), ESM + CJS builds via tsup, Node.js >= 20. **[default]**
 - Tests: vitest. Lint: ESLint (typescript-eslint). CI: GitHub Actions with a Postgres 16 service.
 - One package, subpath exports so users only load what they use: **[default]**
-  - `keyward`: core
-  - `keyward/adapters/memory`, `keyward/adapters/postgres`
-  - `keyward/express`
-  - `keyward/oauth` (phase 2)
+  - `authloom`: core
+  - `authloom/adapters/memory`, `authloom/adapters/postgres`
+  - `authloom/express`
+  - `authloom/oauth` (phase 2)
 - Runtime dependencies kept small and audited:
   - `@node-rs/argon2`: argon2id hashing with prebuilt binaries (no node-gyp).
   - `jose`: JWT signing/verification and JWKS.
@@ -124,7 +124,7 @@ Decided 2026-12-02: other apps must be able to sign in through Keyward. This tur
             └───────────────┬──────────────────────────┘
                             │
             ┌───────────────▼──────────────────────────┐
-            │ Keyward core (framework-agnostic)        │
+            │ Authloom core (framework-agnostic)        │
             │  auth service · sessions · tokens · RBAC │
             │  tenants · MFA · magic links · passkeys  │
             │  oauth client · OIDC provider · hooks    │
@@ -154,7 +154,7 @@ All IDs are strings (UUIDv7, generated in core so every adapter behaves the same
 - `oauth_clients` (phase 4): id (client_id), tenant_id, name, secret_hash, redirect_uris, post_logout_redirect_uris, grant_types, scopes, token_endpoint_auth_method, first_party, created_at.
 - `authorization_codes` (phase 4): code_hash, client_id, user_id, tenant_id, redirect_uri, scope, code_challenge, nonce, auth_time, amr, expires_at.
 - `consents` (phase 4): user_id, client_id, scopes, created_at, updated_at.
-- Postgres: tables live in a dedicated schema (default `keyward`, configurable). MongoDB: one collection per table with a configurable prefix (default `keyward_`).
+- Postgres: tables live in a dedicated schema (default `authloom`, configurable). MongoDB: one collection per table with a configurable prefix (default `authloom_`).
 
 ### 3.4 Security baseline
 
@@ -174,10 +174,10 @@ References: OWASP ASVS 4.0.3 (V2 Authentication, V3 Session Management, V4 Acces
 ### 3.5 Public API sketch (phase 1)
 
 ```ts
-import { createKeyward } from "keyward";
-import { postgresAdapter } from "keyward/adapters/postgres";
+import { createAuthloom } from "authloom";
+import { postgresAdapter } from "authloom/adapters/postgres";
 
-const auth = createKeyward({
+const auth = createAuthloom({
   adapter: postgresAdapter({ pool }),
   jwt: { issuer: "https://auth.example.com", audience: "api", privateKeyPem, alg: "ES256" },
   hooks: {
@@ -206,12 +206,12 @@ await auth.rbac.can(user.id, "posts:publish", { tenantId });
 
 | Date | Question | Answer |
 |------|----------|--------|
-| 2026-12-02 | Should Keyward also be an OAuth/OIDC provider? | Yes, other apps sign in through it (phase 4). |
+| 2026-12-02 | Should Authloom also be an OAuth/OIDC provider? | Yes, other apps sign in through it (phase 4). |
 | 2026-12-02 | Databases after Postgres? | MongoDB. |
 | 2026-12-02 | Sessions or JWT? | Both. |
 | 2026-12-02 | Multi-tenant? | Yes: isolated users and roles per tenant. |
 | 2026-12-02 | Frameworks? | Express and Next.js. |
 | 2026-12-02 | v1 must-haves? | MFA, magic links, RBAC and passkeys. |
-| 2026-12-02 | Package name | `keyward` (default, not yet confirmed). |
+| 2026-12-02 | Package name | `authloom` (default, not yet confirmed). |
 
 v1.0 ships when phases 1 to 4 are done.

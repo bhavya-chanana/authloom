@@ -7,15 +7,15 @@
  */
 import { AdapterConflictError, type DatabaseAdapter } from "../adapter.js";
 import type {
-  KeywardConfig,
-  KeywardEvent,
+  AuthloomConfig,
+  AuthloomEvent,
   MfaChallenge,
   RateLimitAction,
   RateLimiter,
   SessionResult,
   SignInResult,
 } from "../config.js";
-import { KeywardError } from "../errors.js";
+import { AuthloomError } from "../errors.js";
 import type { AuthMethod, PublicUser, RequestContext, User } from "../types.js";
 import { generateId, randomToken, sha256Hex } from "./crypto.js";
 import { createJwtService, type JwtService } from "./jwt.js";
@@ -33,13 +33,13 @@ export function toPublicUser(user: User): PublicUser {
   return rest;
 }
 
-export interface KeywardInternals {
-  readonly config: KeywardConfig;
+export interface AuthloomInternals {
+  readonly config: AuthloomConfig;
   readonly adapter: DatabaseAdapter;
   readonly defaultTenantId: string;
   now(): Date;
   /** Calls hooks.onEvent; errors thrown by the hook are swallowed. */
-  emit(event: KeywardEvent): Promise<void>;
+  emit(event: AuthloomEvent): Promise<void>;
   /** Consumes every non-null key; throws RATE_LIMITED (and emits an event) when one is exhausted. Keys should include the tenant. */
   rateLimit(action: RateLimitAction, keys: Array<string | null>, tenantId: string): Promise<void>;
   /** Lazily built JWT service; rejects with CONFIG_ERROR when `jwt` is not configured or invalid. */
@@ -57,22 +57,22 @@ export interface KeywardInternals {
   forgetTenant(tenantId: string): void;
   /** Creates a session for an already authenticated user. No MFA gate, no event. */
   createSessionFor(tenantId: string, user: User, amr: AuthMethod[], ctx?: RequestContext): Promise<SessionResult>;
-  /** Disabled-user check plus the MFA gate; see KeywardTenant.completeSignIn. */
+  /** Disabled-user check plus the MFA gate; see AuthloomTenant.completeSignIn. */
   completeSignIn(tenantId: string, userId: string, amr: AuthMethod[], ctx?: RequestContext): Promise<SignInResult>;
 }
 
-export function createInternals(config: KeywardConfig): KeywardInternals {
+export function createInternals(config: AuthloomConfig): AuthloomInternals {
   const adapter = config.adapter;
   const now = config.now ?? (() => new Date());
   const hooks = config.hooks ?? {};
   const defaultTenantId = config.defaultTenantId ?? "default";
   if (!isValidTenantId(defaultTenantId)) {
-    throw new KeywardError("CONFIG_ERROR", `Invalid defaultTenantId "${String(defaultTenantId)}"`);
+    throw new AuthloomError("CONFIG_ERROR", `Invalid defaultTenantId "${String(defaultTenantId)}"`);
   }
   const sessionTtl = config.session?.ttlSeconds ?? 30 * DAY;
   const pendingTtl = config.mfa?.pendingTtlSeconds ?? 300;
 
-  // JWT: lazy so createKeyward stays synchronous and misconfiguration surfaces on use.
+  // JWT: lazy so createAuthloom stays synchronous and misconfiguration surfaces on use.
   let jwtPromise: Promise<JwtService> | null = null;
   if (config.jwt) {
     jwtPromise = createJwtService(config.jwt, now);
@@ -85,7 +85,7 @@ export function createInternals(config: KeywardConfig): KeywardInternals {
   const verified = new Set<string>();
   const pending = new Map<string, Promise<void>>();
 
-  const self: KeywardInternals = {
+  const self: AuthloomInternals = {
     config,
     adapter,
     defaultTenantId,
@@ -96,7 +96,7 @@ export function createInternals(config: KeywardConfig): KeywardInternals {
       try {
         await hooks.onEvent(event);
       } catch (err) {
-        console.warn("[keyward] onEvent hook threw:", err);
+        console.warn("[authloom] onEvent hook threw:", err);
       }
     },
 
@@ -108,13 +108,13 @@ export function createInternals(config: KeywardConfig): KeywardInternals {
         const r = await limiter.consume(key, opts);
         if (!r.allowed) {
           await self.emit({ type: "rate_limited", tenantId, action, key });
-          throw new KeywardError("RATE_LIMITED", "Too many requests", { retryAfterSeconds: r.retryAfterSeconds });
+          throw new AuthloomError("RATE_LIMITED", "Too many requests", { retryAfterSeconds: r.retryAfterSeconds });
         }
       }
     },
 
     async jwtService() {
-      if (!jwtPromise) throw new KeywardError("CONFIG_ERROR", "Token mode requires the `jwt` config option");
+      if (!jwtPromise) throw new AuthloomError("CONFIG_ERROR", "Token mode requires the `jwt` config option");
       return jwtPromise;
     },
 
@@ -144,7 +144,7 @@ export function createInternals(config: KeywardConfig): KeywardInternals {
         }
         await p;
       } else if (!isValidTenantId(tenantId) || !(await adapter.getTenant(tenantId))) {
-        throw new KeywardError("TENANT_NOT_FOUND", "Tenant not found");
+        throw new AuthloomError("TENANT_NOT_FOUND", "Tenant not found");
       }
       verified.add(tenantId);
     },
@@ -173,8 +173,8 @@ export function createInternals(config: KeywardConfig): KeywardInternals {
 
     async completeSignIn(tenantId, userId, amr, ctx = {}) {
       const user = await adapter.getUserById(userId);
-      if (!user || user.tenantId !== tenantId) throw new KeywardError("USER_NOT_FOUND", "User not found");
-      if (user.disabledAt) throw new KeywardError("USER_DISABLED", "Account disabled");
+      if (!user || user.tenantId !== tenantId) throw new AuthloomError("USER_NOT_FOUND", "User not found");
+      if (user.disabledAt) throw new AuthloomError("USER_DISABLED", "Account disabled");
       if (user.mfaEnabled && !amr.includes("hwk")) {
         const mfaToken = randomToken();
         const t = now();
@@ -202,18 +202,18 @@ export function createInternals(config: KeywardConfig): KeywardInternals {
   return self;
 }
 
-// ── internal accessor (used by sibling entry points such as keyward/oauth) ──
-const INTERNALS = Symbol.for("keyward.internals");
+// ── internal accessor (used by sibling entry points such as authloom/oauth) ──
+const INTERNALS = Symbol.for("authloom.internals");
 
 /** Attaches the internals as a non-enumerable symbol property. */
-export function attachInternals<T extends object>(api: T, internals: KeywardInternals): T {
+export function attachInternals<T extends object>(api: T, internals: AuthloomInternals): T {
   Object.defineProperty(api, INTERNALS, { value: internals, enumerable: false, configurable: false, writable: false });
   return api;
 }
 
-/** Internal access for modules that need the adapter (OAuth). Throws CONFIG_ERROR for objects not made by createKeyward. */
-export function getInternals(api: object): KeywardInternals {
+/** Internal access for modules that need the adapter (OAuth). Throws CONFIG_ERROR for objects not made by createAuthloom. */
+export function getInternals(api: object): AuthloomInternals {
   const i = (api as Record<symbol, unknown> | null)?.[INTERNALS];
-  if (!i) throw new KeywardError("CONFIG_ERROR", "Expected an instance created by createKeyward()");
-  return i as KeywardInternals;
+  if (!i) throw new AuthloomError("CONFIG_ERROR", "Expected an instance created by createAuthloom()");
+  return i as AuthloomInternals;
 }

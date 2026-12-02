@@ -9,7 +9,7 @@ export interface RateLimiter {
 export type RateLimitAction = "signIn" | "signUp" | "passwordReset" | "emailVerification" | "magicLink" | "mfa" | "passkey";
 
 /** Every event carries the tenant it happened in. */
-export type KeywardEvent = { tenantId: string } & (
+export type AuthloomEvent = { tenantId: string } & (
   | { type: "user.signed_up"; userId: string; method: "password" | "oauth" | "magic_link"; ctx: RequestContext }
   | { type: "user.signed_in"; userId: string; amr: AuthMethod[]; ctx: RequestContext }
   | { type: "user.sign_in_failed"; email: string; reason: string; ctx: RequestContext }
@@ -56,7 +56,7 @@ export interface WebAuthnRpConfig {
   origins: string[];
 }
 
-export interface KeywardConfig {
+export interface AuthloomConfig {
   adapter: DatabaseAdapter;
   /**
    * App secret, >= 32 characters. Used to encrypt TOTP secrets at rest (AES-256-GCM, key
@@ -104,7 +104,7 @@ export interface KeywardConfig {
     allowSignUp?: boolean;
   };
   mfa?: {
-    /** Issuer label shown in authenticator apps. Default "Keyward". */
+    /** Issuer label shown in authenticator apps. Default "Authloom". */
     issuer?: string;
     /** How long an mfaToken from sign-in stays valid. Default 5 min. */
     pendingTtlSeconds?: number;
@@ -121,7 +121,7 @@ export interface KeywardConfig {
     sendPasswordResetEmail?: (args: { tenantId: string; user: PublicUser; token: string }) => Promise<void> | void;
     /** `user` is null when the link would sign up a new email (allowSignUp). */
     sendMagicLink?: (args: { tenantId: string; email: string; user: PublicUser | null; token: string }) => Promise<void> | void;
-    onEvent?: (event: KeywardEvent) => Promise<void> | void;
+    onEvent?: (event: AuthloomEvent) => Promise<void> | void;
   };
   /** Injectable clock for tests. */
   now?: () => Date;
@@ -186,7 +186,7 @@ export interface Rbac {
    * assignments count too. Users from another tenant are never allowed.
    */
   can(userId: string, permission: string, opts?: { scope?: string | null }): Promise<boolean>;
-  /** Like can() but throws KeywardError("FORBIDDEN") when not allowed. */
+  /** Like can() but throws AuthloomError("FORBIDDEN") when not allowed. */
   assert(userId: string, permission: string, opts?: { scope?: string | null }): Promise<void>;
 }
 
@@ -236,7 +236,7 @@ export interface Passkeys {
 }
 
 /** Everything that operates inside one tenant. */
-export interface KeywardTenant {
+export interface AuthloomTenant {
   readonly tenantId: string;
   /** Issuer used for this tenant's tokens. */
   readonly issuer: string | null;
@@ -298,11 +298,11 @@ export interface TenantAdmin {
   delete(id: string): Promise<void>;
 }
 
-/** The root instance. Top-level KeywardTenant methods act on the default tenant. */
-export interface Keyward extends KeywardTenant {
+/** The root instance. Top-level AuthloomTenant methods act on the default tenant. */
+export interface Authloom extends AuthloomTenant {
   readonly adapter: DatabaseAdapter;
   /** Scoped API for a tenant. Throws TENANT_NOT_FOUND lazily (on first call) if it doesn't exist. */
-  tenant(tenantId: string): KeywardTenant;
+  tenant(tenantId: string): AuthloomTenant;
   tenants: TenantAdmin;
   /** Public JWKS for asymmetric algs (empty keys array for HS256). Shared by all tenants. */
   getJwks(): Promise<{ keys: Record<string, unknown>[] }>;

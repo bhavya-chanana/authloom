@@ -1,11 +1,11 @@
 /**
- * Express adapter for keyward.
+ * Express adapter for authloom.
  *
  * Express is an optional peer dependency: it is imported for `Router`/`json` and types only.
  *
  * Deployment notes
  * - Behind a reverse proxy set `app.set("trust proxy", ...)` so `req.ip`, `req.protocol` and the
- *   Secure-cookie / CSRF origin checks see the public values. keyward never reads X-Forwarded-*
+ *   Secure-cookie / CSRF origin checks see the public values. authloom never reads X-Forwarded-*
  *   itself.
  * - CSRF: state-changing requests that are not Bearer-authenticated are rejected (403 FORBIDDEN)
  *   when they carry an `Origin` header that is neither in `allowedOrigins` nor the request's own
@@ -41,8 +41,8 @@
  */
 import { json, Router, urlencoded } from "express";
 import type { Request, RequestHandler, Response, ErrorRequestHandler } from "express";
-import type { Keyward } from "../config.js";
-import { KeywardError } from "../errors.js";
+import type { Authloom } from "../config.js";
+import { AuthloomError } from "../errors.js";
 import { createCore } from "../http/core.js";
 import type { HttpRequest, HttpResult, Identity } from "../http/core.js";
 import { errorResponse } from "../http/errors.js";
@@ -56,7 +56,7 @@ declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
   namespace Express {
     interface Request {
-      keyward?: {
+      authloom?: {
         userId: string;
         /** Present for Bearer access-token auth. */
         claims?: AccessTokenClaims;
@@ -68,12 +68,12 @@ declare global {
   }
 }
 
-export interface KeywardExpressOptions {
+export interface AuthloomExpressOptions {
   /** HMAC secret for the OAuth state cookie. At least 32 characters. */
   secret: string;
   /** An OAuth client, or a factory returning one per tenant id (undefined = default tenant). */
   oauth?: OAuth | ((tenantId: string | undefined) => OAuth);
-  /** Make Keyward an OIDC provider (see src/provider). Routes are mounted relative to the router. */
+  /** Make Authloom an OIDC provider (see src/provider). Routes are mounted relative to the router. */
   provider?: Provider;
   /** Resolve the tenant for a request. Undefined means the default tenant. */
   tenant?: (req: Request) => string | undefined;
@@ -83,7 +83,7 @@ export interface KeywardExpressOptions {
   oauthRedirect?: { success: string; failure: string };
 }
 
-export interface KeywardExpress {
+export interface AuthloomExpress {
   router: Router;
   requireAuth: () => RequestHandler;
   optionalAuth: () => RequestHandler;
@@ -129,9 +129,9 @@ function write(res: Response, r: HttpResult): void {
   else res.status(r.status).end();
 }
 
-export function keywardExpress(auth: Keyward, options: KeywardExpressOptions): KeywardExpress {
+export function authloomExpress(auth: Authloom, options: AuthloomExpressOptions): AuthloomExpress {
   if (typeof options?.secret !== "string" || options.secret.length < 32) {
-    throw new KeywardError("CONFIG_ERROR", "keywardExpress: `secret` must be at least 32 characters");
+    throw new AuthloomError("CONFIG_ERROR", "authloomExpress: `secret` must be at least 32 characters");
   }
   const core = createCore(auth, options);
   const tenantOf = (req: Request): string | undefined => options.tenant?.(req) || undefined;
@@ -140,7 +140,7 @@ export function keywardExpress(auth: Keyward, options: KeywardExpressOptions): K
     const cookies: string[] = [];
     try {
       const id: Identity | null = await core.authenticate(toHttp(req), tenantOf(req), strict, cookies);
-      if (id) req.keyward = id;
+      if (id) req.authloom = id;
     } finally {
       appendSetCookie(res, cookies);
     }
@@ -157,10 +157,10 @@ export function keywardExpress(auth: Keyward, options: KeywardExpressOptions): K
     (req, res, next) => {
       (async () => {
         await resolve(req, res, true);
-        const userId = req.keyward?.userId;
+        const userId = req.authloom?.userId;
         const scope = opts?.scope?.(req);
         const ok = userId ? await core.authFor(tenantOf(req)).rbac.can(userId, permission, scope === undefined ? {} : { scope }) : false;
-        if (!ok) throw new KeywardError("FORBIDDEN", "Permission denied");
+        if (!ok) throw new AuthloomError("FORBIDDEN", "Permission denied");
       })().then(() => next(), next);
     };
 

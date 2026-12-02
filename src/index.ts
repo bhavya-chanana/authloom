@@ -1,12 +1,12 @@
-export { createKeyward } from "./core/keyward.js";
+export { createAuthloom } from "./core/authloom.js";
 export { memoryRateLimiter } from "./core/rate-limit.js";
 export { generateKeyPairPem } from "./core/jwt.js";
 export { hashPassword, verifyPassword } from "./core/password.js";
 export { normalizeEmail } from "./core/email.js";
 export { isValidTenantId } from "./core/context.js";
-export { KeywardError, isKeywardError, errorStatus } from "./errors.js";
+export { AuthloomError, isAuthloomError, errorStatus } from "./errors.js";
 export { AdapterConflictError } from "./adapter.js";
 export type { DatabaseAdapter } from "./adapter.js";
 export type * from "./types.js";
 export type * from "./config.js";
-export type { KeywardErrorCode } from "./errors.js";
+export type { AuthloomErrorCode } from "./errors.js";

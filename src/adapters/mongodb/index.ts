@@ -41,7 +41,7 @@ export interface MongodbAdapterOptions {
   client: MongoClient;
   /** Database name. Defaults to the one in the client's connection string. */
   dbName?: string;
-  /** Collection name prefix. Default "keyward_". */
+  /** Collection name prefix. Default "authloom_". */
   collectionPrefix?: string;
   /**
    * When true, `close()` also closes the client. Default false: the application created the
@@ -129,7 +129,7 @@ const BY_CREATED = { createdAt: 1, _id: 1 } as const;
  */
 export function mongodbAdapter(opts: MongodbAdapterOptions): DatabaseAdapter {
   const { client } = opts;
-  const prefix = opts.collectionPrefix ?? "keyward_";
+  const prefix = opts.collectionPrefix ?? "authloom_";
   const db = client.db(opts.dbName);
   const C = (name: CollectionName): Collection<Doc> => db.collection(`${prefix}${name}`);
 

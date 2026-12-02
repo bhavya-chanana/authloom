@@ -25,7 +25,7 @@ export type { Migration, RunMigrationsOptions } from "./migrations.js";
 
 export interface PostgresAdapterOptions {
   pool: Pool;
-  /** Dedicated Postgres schema. Default "keyward". Requires PostgreSQL 15+. */
+  /** Dedicated Postgres schema. Default "authloom". Requires PostgreSQL 15+. */
   schema?: string;
 }
 
@@ -33,7 +33,7 @@ const json = (v: unknown): string => JSON.stringify(v ?? {});
 
 export function postgresAdapter(opts: PostgresAdapterOptions): DatabaseAdapter {
   const { pool } = opts;
-  const schema = opts.schema ?? "keyward";
+  const schema = opts.schema ?? "authloom";
   const S = quoteSchema(schema);
   const T = (name: string): string => `${S}.${name}`;
 

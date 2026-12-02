@@ -167,7 +167,7 @@ export interface Passkey {
 export type ClientAuthMethod = "client_secret_basic" | "client_secret_post" | "none";
 export type GrantType = "authorization_code" | "refresh_token" | "client_credentials";
 
-/** An application that signs users in through Keyward (phase 4). */
+/** An application that signs users in through Authloom (phase 4). */
 export interface OAuthClient {
   /** The public client_id. */
   id: string;

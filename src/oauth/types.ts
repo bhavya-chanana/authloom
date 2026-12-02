@@ -1,4 +1,4 @@
-import type { KeywardTenant, SignInResult } from "../config.js";
+import type { AuthloomTenant, SignInResult } from "../config.js";
 import type { RequestContext } from "../types.js";
 
 /** Normalized profile every provider maps its user info into. */
@@ -101,7 +101,7 @@ export interface OAuth {
 }
 
 /**
- * `auth` is the root Keyward (default tenant) or `auth.tenant(id)`: the OAuth client is bound to that
+ * `auth` is the root Authloom (default tenant) or `auth.tenant(id)`: the OAuth client is bound to that
  * tenant, so identities, users and sessions it creates all live there.
  */
-export type CreateOAuth = (auth: KeywardTenant, options: OAuthOptions) => OAuth;
+export type CreateOAuth = (auth: AuthloomTenant, options: OAuthOptions) => OAuth;

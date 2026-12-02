@@ -1,8 +1,8 @@
 import { randomInt } from "node:crypto";
 import type { Mfa, SessionResult, TotpEnrollment } from "../config.js";
-import { KeywardError } from "../errors.js";
+import { AuthloomError } from "../errors.js";
 import type { AuthMethod, MfaFactor, RecoveryCode, RequestContext, User } from "../types.js";
-import type { KeywardInternals } from "./context.js";
+import type { AuthloomInternals } from "./context.js";
 import { createSecretBox, type SecretBox } from "./secret-box.js";
 import { base32Decode, base32Encode, generateTotpSecret, otpauthUrl, verifyTotp } from "./totp.js";
 
@@ -15,14 +15,14 @@ const newRecoveryCode = () => {
   return `${part()}-${part()}`;
 };
 
-export function createMfa(internals: KeywardInternals, tenantId: string): Mfa {
+export function createMfa(internals: AuthloomInternals, tenantId: string): Mfa {
   const { adapter } = internals;
   let box: SecretBox | null = null;
   const getBox = () => (box ??= createSecretBox(internals.config.secret));
 
   async function getUser(userId: string): Promise<User> {
     const u = await adapter.getUserById(userId);
-    if (!u || u.tenantId !== tenantId) throw new KeywardError("USER_NOT_FOUND", "User not found");
+    if (!u || u.tenantId !== tenantId) throw new AuthloomError("USER_NOT_FOUND", "User not found");
     return u;
   }
 
@@ -73,18 +73,18 @@ export function createMfa(internals: KeywardInternals, tenantId: string): Mfa {
       return {
         factorId: factor.id,
         secret,
-        otpauthUrl: otpauthUrl({ issuer: internals.config.mfa?.issuer ?? "Keyward", account: user.email, secretBase32: secret }),
+        otpauthUrl: otpauthUrl({ issuer: internals.config.mfa?.issuer ?? "Authloom", account: user.email, secretBase32: secret }),
       };
     },
 
     async confirmTotp(userId, factorId, code) {
       await getUser(userId);
       const f = await adapter.getMfaFactor(factorId);
-      if (!f || f.userId !== userId || f.confirmedAt) throw new KeywardError("INVALID_REQUEST", "Factor cannot be confirmed");
+      if (!f || f.userId !== userId || f.confirmedAt) throw new AuthloomError("INVALID_REQUEST", "Factor cannot be confirmed");
       const now = internals.now();
       const step = verifyTotp(base32Decode(getBox().decrypt(f.secret)), code, now);
       if (step === null || !(await adapter.advanceMfaFactorStep(f.id, step))) {
-        throw new KeywardError("INVALID_MFA_CODE", "Invalid code");
+        throw new AuthloomError("INVALID_MFA_CODE", "Invalid code");
       }
       await adapter.updateMfaFactor(f.id, { confirmedAt: now });
       await adapter.updateUser(userId, { mfaEnabled: true });
@@ -96,7 +96,7 @@ export function createMfa(internals: KeywardInternals, tenantId: string): Mfa {
     async removeFactor(userId, factorId) {
       await getUser(userId);
       const f = await adapter.getMfaFactor(factorId);
-      if (!f || f.userId !== userId) throw new KeywardError("INVALID_REQUEST", "Factor not found");
+      if (!f || f.userId !== userId) throw new AuthloomError("INVALID_REQUEST", "Factor not found");
       await adapter.deleteMfaFactor(f.id);
       const left = (await adapter.listMfaFactors(userId)).filter((x) => x.confirmedAt);
       if (left.length === 0) {
@@ -113,7 +113,7 @@ export function createMfa(internals: KeywardInternals, tenantId: string): Mfa {
 
     async regenerateRecoveryCodes(userId) {
       const user = await getUser(userId);
-      if (!user.mfaEnabled) throw new KeywardError("MFA_NOT_ENABLED", "MFA is not enabled");
+      if (!user.mfaEnabled) throw new AuthloomError("MFA_NOT_ENABLED", "MFA is not enabled");
       return issueRecoveryCodes(userId);
     },
 
@@ -122,23 +122,23 @@ export function createMfa(internals: KeywardInternals, tenantId: string): Mfa {
       await internals.rateLimit("mfa", [`${tenantId}:mfa:${tokenHash}`, ctx.ip ? `${tenantId}:mfa:ip:${ctx.ip}` : null], tenantId);
       const now = internals.now();
       const row = await adapter.getVerificationToken(tokenHash, "mfa_pending");
-      if (!row || row.tenantId !== tenantId) throw new KeywardError("INVALID_TOKEN", "Invalid token");
-      if (row.expiresAt.getTime() <= now.getTime()) throw new KeywardError("TOKEN_EXPIRED", "Challenge expired");
+      if (!row || row.tenantId !== tenantId) throw new AuthloomError("INVALID_TOKEN", "Invalid token");
+      if (row.expiresAt.getTime() <= now.getTime()) throw new AuthloomError("TOKEN_EXPIRED", "Challenge expired");
       const user = await adapter.getUserById(row.identifier);
-      if (!user || user.tenantId !== tenantId) throw new KeywardError("INVALID_TOKEN", "Invalid token");
-      if (user.disabledAt) throw new KeywardError("USER_DISABLED", "Account disabled");
+      if (!user || user.tenantId !== tenantId) throw new AuthloomError("INVALID_TOKEN", "Invalid token");
+      if (user.disabledAt) throw new AuthloomError("USER_DISABLED", "Account disabled");
 
       if ("recoveryCode" in proof) {
         const hash = internals.crypto.sha256Hex(normalizeRecovery(String(proof.recoveryCode ?? "")));
-        if (!(await adapter.useRecoveryCode(user.id, hash, now))) throw new KeywardError("INVALID_MFA_CODE", "Invalid code");
+        if (!(await adapter.useRecoveryCode(user.id, hash, now))) throw new AuthloomError("INVALID_MFA_CODE", "Invalid code");
         const remaining = (await adapter.listRecoveryCodes(user.id)).filter((c) => !c.usedAt).length;
         await internals.emit({ type: "mfa.recovery_code_used", tenantId, userId: user.id, remaining });
       } else if (!(await matchTotp(user.id, String(proof.code ?? ""), now))) {
-        throw new KeywardError("INVALID_MFA_CODE", "Invalid code");
+        throw new AuthloomError("INVALID_MFA_CODE", "Invalid code");
       }
 
       if (!(await adapter.consumeVerificationToken(tokenHash, "mfa_pending"))) {
-        throw new KeywardError("INVALID_TOKEN", "Invalid token");
+        throw new AuthloomError("INVALID_TOKEN", "Invalid token");
       }
       const prior = Array.isArray(row.data?.amr) ? (row.data.amr as AuthMethod[]) : [];
       const amr = [...new Set<AuthMethod>([...prior, "otp"])];

@@ -1,4 +1,4 @@
-export type KeywardErrorCode =
+export type AuthloomErrorCode =
   | "INVALID_CREDENTIALS"
   | "EMAIL_TAKEN"
   | "INVALID_EMAIL"
@@ -31,7 +31,7 @@ export type KeywardErrorCode =
   | "CONFIG_ERROR";
 
 /** HTTP status that framework adapters should use for each code. */
-export const errorStatus: Record<KeywardErrorCode, number> = {
+export const errorStatus: Record<AuthloomErrorCode, number> = {
   INVALID_CREDENTIALS: 401,
   EMAIL_TAKEN: 409,
   INVALID_EMAIL: 400,
@@ -64,19 +64,19 @@ export const errorStatus: Record<KeywardErrorCode, number> = {
   CONFIG_ERROR: 500,
 };
 
-export class KeywardError extends Error {
+export class AuthloomError extends Error {
   readonly status: number;
   constructor(
-    readonly code: KeywardErrorCode,
+    readonly code: AuthloomErrorCode,
     message?: string,
     readonly details?: { retryAfterSeconds?: number; [key: string]: unknown },
   ) {
     super(message ?? code);
-    this.name = "KeywardError";
+    this.name = "AuthloomError";
     this.status = errorStatus[code];
   }
 }
 
-export function isKeywardError(err: unknown): err is KeywardError {
-  return err instanceof KeywardError;
+export function isAuthloomError(err: unknown): err is AuthloomError {
+  return err instanceof AuthloomError;
 }

@@ -1,5 +1,5 @@
-import { KeywardError } from "../errors.js";
-import type { KeywardInternals } from "../core/context.js";
+import { AuthloomError } from "../errors.js";
+import type { AuthloomInternals } from "../core/context.js";
 import type { ClientAuthMethod, GrantType, OAuthClient } from "../types.js";
 import type { ClientAdmin, CreateClientInput, PublicOAuthClient } from "./types.js";
 import { assertValidRedirectUri, OIDC_SCOPES } from "./util.js";
@@ -16,7 +16,7 @@ export function supportedScopes(extra: string[] | undefined): string[] {
   return [...OIDC_SCOPES, ...(extra ?? [])];
 }
 
-export function createClientAdmin(internals: KeywardInternals, tenantId: string, extraScopes: string[] | undefined): ClientAdmin {
+export function createClientAdmin(internals: AuthloomInternals, tenantId: string, extraScopes: string[] | undefined): ClientAdmin {
   const { adapter, crypto } = internals;
   const supported = new Set(supportedScopes(extraScopes));
 
@@ -24,25 +24,25 @@ export function createClientAdmin(internals: KeywardInternals, tenantId: string,
 
   function validate(input: Required<Omit<CreateClientInput, "metadata" | "firstParty">>) {
     const name = input.name;
-    if (typeof name !== "string" || !name.trim() || name.length > 200) throw new KeywardError("INVALID_REQUEST", "Client name is required (max 200 chars)");
+    if (typeof name !== "string" || !name.trim() || name.length > 200) throw new AuthloomError("INVALID_REQUEST", "Client name is required (max 200 chars)");
     if (!Array.isArray(input.grantTypes) || input.grantTypes.length === 0 || input.grantTypes.some((g) => !GRANTS.includes(g))) {
-      throw new KeywardError("INVALID_REQUEST", `grantTypes must be a non-empty subset of ${GRANTS.join(", ")}`);
+      throw new AuthloomError("INVALID_REQUEST", `grantTypes must be a non-empty subset of ${GRANTS.join(", ")}`);
     }
-    if (!AUTH_METHODS.includes(input.tokenEndpointAuthMethod)) throw new KeywardError("INVALID_REQUEST", "Invalid tokenEndpointAuthMethod");
+    if (!AUTH_METHODS.includes(input.tokenEndpointAuthMethod)) throw new AuthloomError("INVALID_REQUEST", "Invalid tokenEndpointAuthMethod");
     if (input.tokenEndpointAuthMethod === "none" && input.grantTypes.includes("client_credentials")) {
-      throw new KeywardError("INVALID_REQUEST", "Public clients cannot use the client_credentials grant");
+      throw new AuthloomError("INVALID_REQUEST", "Public clients cannot use the client_credentials grant");
     }
-    if (!Array.isArray(input.redirectUris) || !Array.isArray(input.postLogoutRedirectUris)) throw new KeywardError("INVALID_REQUEST", "redirectUris must be an array");
+    if (!Array.isArray(input.redirectUris) || !Array.isArray(input.postLogoutRedirectUris)) throw new AuthloomError("INVALID_REQUEST", "redirectUris must be an array");
     if (input.grantTypes.includes("authorization_code") && input.redirectUris.length === 0) {
-      throw new KeywardError("INVALID_REQUEST", "At least one redirect URI is required for the authorization_code grant");
+      throw new AuthloomError("INVALID_REQUEST", "At least one redirect URI is required for the authorization_code grant");
     }
     input.redirectUris.forEach((u) => assertValidRedirectUri(u));
     input.postLogoutRedirectUris.forEach((u) => assertValidRedirectUri(u, "post-logout redirect URI"));
     if (!Array.isArray(input.scopes) || input.scopes.some((s) => typeof s !== "string" || !s || /\s/.test(s))) {
-      throw new KeywardError("INVALID_SCOPE", "Invalid scopes");
+      throw new AuthloomError("INVALID_SCOPE", "Invalid scopes");
     }
     const bad = input.scopes.filter((s) => !supported.has(s));
-    if (bad.length) throw new KeywardError("INVALID_SCOPE", `Unsupported scopes: ${bad.join(" ")}`);
+    if (bad.length) throw new AuthloomError("INVALID_SCOPE", `Unsupported scopes: ${bad.join(" ")}`);
   }
 
   async function load(clientId: string): Promise<OAuthClient | null> {
@@ -52,7 +52,7 @@ export function createClientAdmin(internals: KeywardInternals, tenantId: string,
   }
   async function require_(clientId: string): Promise<OAuthClient> {
     const c = await load(clientId);
-    if (!c) throw new KeywardError("INVALID_CLIENT", "Client not found");
+    if (!c) throw new AuthloomError("INVALID_CLIENT", "Client not found");
     return c;
   }
   const newSecret = () => crypto.randomToken(32);
@@ -95,7 +95,7 @@ export function createClientAdmin(internals: KeywardInternals, tenantId: string,
     async update(clientId, patch) {
       const c = await require_(clientId);
       if (patch.tokenEndpointAuthMethod !== undefined && (patch.tokenEndpointAuthMethod === "none") !== (c.tokenEndpointAuthMethod === "none")) {
-        throw new KeywardError("INVALID_REQUEST", "Cannot change between public and confidential; create a new client");
+        throw new AuthloomError("INVALID_REQUEST", "Cannot change between public and confidential; create a new client");
       }
       const next = {
         name: patch.name ?? c.name,
@@ -112,12 +112,12 @@ export function createClientAdmin(internals: KeywardInternals, tenantId: string,
         firstParty: patch.firstParty ?? c.firstParty,
         updatedAt: internals.now(),
       });
-      if (!updated) throw new KeywardError("INVALID_CLIENT", "Client not found");
+      if (!updated) throw new AuthloomError("INVALID_CLIENT", "Client not found");
       return toPublicClient(updated);
     },
     async rotateSecret(clientId) {
       const c = await require_(clientId);
-      if (c.tokenEndpointAuthMethod === "none") throw new KeywardError("INVALID_REQUEST", "Public clients have no secret");
+      if (c.tokenEndpointAuthMethod === "none") throw new AuthloomError("INVALID_REQUEST", "Public clients have no secret");
       const secret = newSecret();
       await adapter.updateClient(clientId, { secretHash: crypto.sha256Hex(secret), updatedAt: internals.now() });
       return { clientSecret: secret };

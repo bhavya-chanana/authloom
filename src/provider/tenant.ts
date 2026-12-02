@@ -1,9 +1,9 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { JWTPayload } from "jose";
-import type { Keyward } from "../config.js";
-import { getInternals, addSeconds, type KeywardInternals } from "../core/context.js";
+import type { Authloom } from "../config.js";
+import { getInternals, addSeconds, type AuthloomInternals } from "../core/context.js";
 import type { JwtService } from "../core/jwt.js";
-import { isKeywardError, KeywardError } from "../errors.js";
+import { isAuthloomError, AuthloomError } from "../errors.js";
 import type { AuthMethod, Json, OAuthClient, User } from "../types.js";
 import { createClientAdmin, supportedScopes } from "./clients.js";
 import type {
@@ -29,10 +29,10 @@ import {
 } from "./util.js";
 
 const DAY = 86_400;
-const CONSENT_AUD = "keyward:consent";
-const CONSENT_TYP = "kw-consent+jwt";
+const CONSENT_AUD = "authloom:consent";
+const CONSENT_TYP = "al-consent+jwt";
 const AT_TYP = "at+jwt";
-const KW_AFTER_MAX_AGE = 600;
+const AL_AFTER_MAX_AGE = 600;
 const RESERVED_CLAIMS = new Set(["iss", "sub", "aud", "exp", "iat", "nbf", "jti", "nonce", "at_hash", "auth_time", "azp", "amr", "tid", "scope", "client_id", "acr", "sid"]);
 
 const sec = (d: Date) => Math.floor(d.getTime() / 1000);
@@ -44,8 +44,8 @@ const equalStr = (a: string, b: string) => {
 
 type ClientAuth = { ok: true; client: OAuthClient } | { ok: false; response: EndpointResponse };
 
-export function createProviderTenant(auth: Keyward, options: ProviderOptions, tenantId: string): ProviderTenant {
-  const internals: KeywardInternals = getInternals(auth);
+export function createProviderTenant(auth: Authloom, options: ProviderOptions, tenantId: string): ProviderTenant {
+  const internals: AuthloomInternals = getInternals(auth);
   const { adapter, crypto } = internals;
   const config = internals.config;
   const issuer = internals.issuerFor(tenantId)!;
@@ -187,16 +187,16 @@ export function createProviderTenant(auth: Keyward, options: ProviderOptions, te
     let needLogin = !user;
     if (user && session) {
       if (maxAge !== null && (now().getTime() - session.authTime.getTime()) / 1000 > maxAge) needLogin = true;
-      if (prompts.includes("login") || q.has("kw_after")) {
+      if (prompts.includes("login") || q.has("al_after")) {
         // Re-authentication must be proven by a session created after the marker; the marker is signed.
-        const raw = q.get("kw_after") ?? "";
+        const raw = q.get("al_after") ?? "";
         const dot = raw.indexOf(".");
         const ts = Number(raw.slice(0, dot));
         const valid =
           dot > 0 &&
           Number.isInteger(ts) &&
           equalStr(raw.slice(dot + 1), signKwAfter(secret, tenantId, client.id, ts)) &&
-          nowTs - ts <= KW_AFTER_MAX_AGE &&
+          nowTs - ts <= AL_AFTER_MAX_AGE &&
           ts <= nowTs + 5;
         if (!valid || sec(session.authTime) < ts || prompts.includes("login")) needLogin = true;
       }
@@ -204,11 +204,11 @@ export function createProviderTenant(auth: Keyward, options: ProviderOptions, te
     if (needLogin) {
       if (none) return fail("login_required", "User is not signed in");
       const ret = new URL(url);
-      if (prompts.includes("login") || q.has("kw_after")) {
+      if (prompts.includes("login") || q.has("al_after")) {
         const rest = prompts.filter((p) => p !== "login");
         if (rest.length) ret.searchParams.set("prompt", rest.join(" "));
         else ret.searchParams.delete("prompt");
-        ret.searchParams.set("kw_after", `${nowTs}.${signKwAfter(secret, tenantId, client.id, nowTs)}`);
+        ret.searchParams.set("al_after", `${nowTs}.${signKwAfter(secret, tenantId, client.id, nowTs)}`);
       }
       return {
         type: "login",
@@ -271,13 +271,13 @@ export function createProviderTenant(auth: Keyward, options: ProviderOptions, te
     try {
       p = await svc.verifyJwt(token, { issuer, audience: CONSENT_AUD, typ: CONSENT_TYP });
     } catch (e) {
-      throw isKeywardError(e) ? e : new KeywardError("INVALID_TOKEN", "Invalid consent token");
+      throw isAuthloomError(e) ? e : new AuthloomError("INVALID_TOKEN", "Invalid consent token");
     }
     if (p.tid !== tenantId || typeof p.sub !== "string" || typeof p.cid !== "string" || !Array.isArray(p.scopes) || typeof p.returnTo !== "string") {
-      throw new KeywardError("INVALID_TOKEN", "Invalid consent token");
+      throw new AuthloomError("INVALID_TOKEN", "Invalid consent token");
     }
     const client = await loadClient(p.cid);
-    if (!client) throw new KeywardError("INVALID_CLIENT", "Client no longer exists");
+    if (!client) throw new AuthloomError("INVALID_CLIENT", "Client no longer exists");
     return {
       client,
       userId: p.sub,
@@ -298,13 +298,13 @@ export function createProviderTenant(auth: Keyward, options: ProviderOptions, te
   async function submitConsent(consentToken: string, decision: { approved: boolean; userId: string }): Promise<{ url: string }> {
     await internals.ensureTenant(tenantId);
     const c = await readConsentToken(consentToken);
-    if (decision.userId !== c.userId) throw new KeywardError("FORBIDDEN", "Consent request belongs to a different user");
+    if (decision.userId !== c.userId) throw new AuthloomError("FORBIDDEN", "Consent request belongs to a different user");
     if (!decision.approved) {
-      if (!c.redirectUri || !c.client.redirectUris.includes(c.redirectUri)) throw new KeywardError("INVALID_REQUEST", "Cannot redirect denial");
+      if (!c.redirectUri || !c.client.redirectUris.includes(c.redirectUri)) throw new AuthloomError("INVALID_REQUEST", "Cannot redirect denial");
       return { url: withParams(c.redirectUri, { error: "access_denied", error_description: "The user denied the request", state: c.state, iss: issuer }) };
     }
     const user = await loadUser(c.userId);
-    if (!user) throw new KeywardError("USER_NOT_FOUND", "User not found");
+    if (!user) throw new AuthloomError("USER_NOT_FOUND", "User not found");
     const existing = await adapter.getConsent(c.userId, c.client.id);
     const t = now();
     await adapter.upsertConsent({
@@ -345,7 +345,7 @@ export function createProviderTenant(auth: Keyward, options: ProviderOptions, te
     if (!id) return fail("Client authentication required");
     const client = await loadClient(id);
     // Always do a comparison so unknown clients and wrong secrets cost the same.
-    const expected = client?.secretHash ?? crypto.sha256Hex("keyward:no-such-client");
+    const expected = client?.secretHash ?? crypto.sha256Hex("authloom:no-such-client");
     const secretOk = method === "none" ? true : equalStr(crypto.sha256Hex(presented ?? ""), expected);
     if (!client || !secretOk || client.tokenEndpointAuthMethod !== method) return fail("Client authentication failed");
     return { ok: true, client };

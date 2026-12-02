@@ -10,9 +10,9 @@ import type {
   RegistrationResponseJSON,
 } from "@simplewebauthn/server";
 import type { Passkeys, WebAuthnJson, WebAuthnRpConfig } from "../config.js";
-import { KeywardError } from "../errors.js";
+import { AuthloomError } from "../errors.js";
 import type { Passkey, VerificationToken } from "../types.js";
-import { addSeconds, type KeywardInternals } from "./context.js";
+import { addSeconds, type AuthloomInternals } from "./context.js";
 import { normalizeEmail } from "./email.js";
 
 const CHALLENGE_TTL = 300;
@@ -20,20 +20,20 @@ const ANONYMOUS = "anonymous";
 
 type Purpose = "registration" | "authentication";
 
-const fail = (): KeywardError => new KeywardError("PASSKEY_ERROR", "Passkey verification failed");
-const invalidToken = (): KeywardError => new KeywardError("INVALID_TOKEN", "Invalid token");
+const fail = (): AuthloomError => new AuthloomError("PASSKEY_ERROR", "Passkey verification failed");
+const invalidToken = (): AuthloomError => new AuthloomError("INVALID_TOKEN", "Invalid token");
 
 const toPublic = ({ publicKey: _publicKey, ...rest }: Passkey): Omit<Passkey, "publicKey"> => rest;
 const toBytes = (b64url: string): Uint8Array<ArrayBuffer> => new Uint8Array(Buffer.from(b64url, "base64url"));
 const asJson = (v: unknown): WebAuthnJson => JSON.parse(JSON.stringify(v)) as WebAuthnJson;
 
-export function createPasskeys(internals: KeywardInternals, tenantId: string): Passkeys {
+export function createPasskeys(internals: AuthloomInternals, tenantId: string): Passkeys {
   const { adapter, config, now, crypto } = internals;
 
   async function rp(): Promise<WebAuthnRpConfig> {
     const c = typeof config.webauthn === "function" ? await config.webauthn(tenantId) : config.webauthn;
     if (!c || !c.rpId || !c.rpName || !Array.isArray(c.origins) || c.origins.length === 0) {
-      throw new KeywardError("CONFIG_ERROR", "Passkeys require the `webauthn` config option (rpId, rpName, origins)");
+      throw new AuthloomError("CONFIG_ERROR", "Passkeys require the `webauthn` config option (rpId, rpName, origins)");
     }
     return c;
   }
@@ -62,7 +62,7 @@ export function createPasskeys(internals: KeywardInternals, tenantId: string): P
     if (!peek || peek.tenantId !== tenantId || peek.data?.purpose !== purpose) throw invalidToken();
     const row = await adapter.consumeVerificationToken(hash, "webauthn_challenge");
     if (!row || row.tenantId !== tenantId) throw invalidToken();
-    if (row.expiresAt.getTime() <= now().getTime()) throw new KeywardError("TOKEN_EXPIRED", "Token expired");
+    if (row.expiresAt.getTime() <= now().getTime()) throw new AuthloomError("TOKEN_EXPIRED", "Token expired");
     const challenge = row.data?.challenge;
     if (typeof challenge !== "string") throw invalidToken();
     return { row, challenge };
@@ -76,7 +76,7 @@ export function createPasskeys(internals: KeywardInternals, tenantId: string): P
   async function ownedPasskey(userId: string, passkeyId: string): Promise<Passkey> {
     const pk = await adapter.getPasskey(passkeyId);
     if (!pk || pk.userId !== userId || pk.tenantId !== tenantId) {
-      throw new KeywardError("PASSKEY_ERROR", "Passkey not found");
+      throw new AuthloomError("PASSKEY_ERROR", "Passkey not found");
     }
     return pk;
   }
@@ -85,7 +85,7 @@ export function createPasskeys(internals: KeywardInternals, tenantId: string): P
     async startRegistration(userId) {
       const cfg = await rp();
       const user = await userInTenant(userId);
-      if (!user) throw new KeywardError("USER_NOT_FOUND", "User not found");
+      if (!user) throw new AuthloomError("USER_NOT_FOUND", "User not found");
       const existing = await adapter.listPasskeysByUser(user.id);
       const options = await generateRegistrationOptions({
         rpName: cfg.rpName,
@@ -109,7 +109,7 @@ export function createPasskeys(internals: KeywardInternals, tenantId: string): P
       const { row, challenge } = await takeChallenge(challengeId, "registration");
       if (row.identifier !== userId) throw invalidToken();
       const user = await userInTenant(userId);
-      if (!user) throw new KeywardError("USER_NOT_FOUND", "User not found");
+      if (!user) throw new AuthloomError("USER_NOT_FOUND", "User not found");
 
       let info;
       try {
@@ -209,7 +209,7 @@ export function createPasskeys(internals: KeywardInternals, tenantId: string): P
       } catch {
         throw fail();
       }
-      if (user.disabledAt) throw new KeywardError("USER_DISABLED", "Account disabled");
+      if (user.disabledAt) throw new AuthloomError("USER_DISABLED", "Account disabled");
       await adapter.updatePasskey(pk.id, { counter: newCounter, lastUsedAt: now() });
       const result = await internals.completeSignIn(tenantId, user.id, ["hwk"], ctx);
       if (result.mfaRequired) throw fail(); // unreachable: "hwk" never triggers the MFA gate

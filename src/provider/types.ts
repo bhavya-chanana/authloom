@@ -1,5 +1,5 @@
 /**
- * Phase 4: Keyward as an OAuth 2.1 / OpenID Connect provider, so your other apps sign in through it.
+ * Phase 4: Authloom as an OAuth 2.1 / OpenID Connect provider, so your other apps sign in through it.
  *
  * Endpoint layout (what framework adapters mount and what discovery advertises), per tenant issuer
  * `iss = issuerFor(tenantId)` (default tenant: config.jwt.issuer; others: `${issuer}/t/${tenantId}`):
@@ -67,7 +67,7 @@ export interface ClientAdmin {
   delete(clientId: string): Promise<void>;
 }
 
-/** The signed-in user as the framework adapter sees them (from the Keyward session cookie). */
+/** The signed-in user as the framework adapter sees them (from the Authloom session cookie). */
 export interface ProviderSessionInfo {
   userId: string;
   /** When the user authenticated (session.createdAt). */
@@ -118,7 +118,7 @@ export interface ProviderTenant {
   discovery(): Record<string, unknown>;
   /**
    * Handle GET {iss}/oauth2/authorize. `requestUrl` is the full URL as received; `session` is the current
-   * Keyward session for this tenant or null.
+   * Authloom session for this tenant or null.
    */
   authorize(requestUrl: string | URL, session: ProviderSessionInfo | null): Promise<AuthorizeResult>;
   /** Decode and verify a consentToken from your consent page. */
@@ -131,7 +131,7 @@ export interface ProviderTenant {
   introspect(req: EndpointRequest): Promise<EndpointResponse>;
   /**
    * RP-initiated logout. Validates id_token_hint and post_logout_redirect_uri. The framework adapter
-   * then clears the Keyward session cookie (`signOutUserId` tells it whose) and redirects to `url`.
+   * then clears the Authloom session cookie (`signOutUserId` tells it whose) and redirects to `url`.
    */
   endSession(req: EndpointRequest): Promise<{ url: string | null; signOutUserId: string | null }>;
   /** Users can revoke an app's access from your account settings. */

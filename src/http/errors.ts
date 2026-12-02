@@ -1,4 +1,4 @@
-import { errorStatus, isKeywardError } from "../errors.js";
+import { errorStatus, isAuthloomError } from "../errors.js";
 
 /** An HTTP-level failure raised by the adapters themselves (bad input, CSRF, step-up...). */
 export class HttpError extends Error {
@@ -18,9 +18,9 @@ export interface ErrorResponse {
   body: { error: { code: string; message: string } };
 }
 
-/** KeywardError -> its status (+ Retry-After for RATE_LIMITED); HttpError as-is; anything else is a leak-free 500. */
+/** AuthloomError -> its status (+ Retry-After for RATE_LIMITED); HttpError as-is; anything else is a leak-free 500. */
 export function errorResponse(err: unknown): ErrorResponse {
-  if (isKeywardError(err)) {
+  if (isAuthloomError(err)) {
     const headers: Record<string, string> = {};
     const ra = err.details?.retryAfterSeconds;
     if (err.code === "RATE_LIMITED" && typeof ra === "number") headers["Retry-After"] = String(Math.ceil(ra));

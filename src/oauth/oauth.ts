@@ -1,10 +1,10 @@
 import * as o from "oauth4webapi";
 import { AdapterConflictError } from "../adapter.js";
-import type { KeywardTenant } from "../config.js";
+import type { AuthloomTenant } from "../config.js";
 import { getInternals } from "../core/context.js";
 import { generateId } from "../core/crypto.js";
 import { normalizeEmail, isValidEmail } from "../core/email.js";
-import { KeywardError } from "../errors.js";
+import { AuthloomError } from "../errors.js";
 import type { Account, RequestContext, User } from "../types.js";
 import { jwtVerify, createRemoteJWKSet, customFetch as joseCustomFetch, decodeJwt } from "jose";
 import { isMultiTenantMicrosoftIssuer, MICROSOFT_LOGIN_HOST } from "./providers.js";
@@ -32,7 +32,7 @@ interface Exchange {
 const truthy = (v: unknown): boolean => v === true || v === "true" || v === 1 || v === "1";
 const str = (v: unknown): string | null => (typeof v === "string" && v.length > 0 ? v : null);
 
-export const createOAuth: CreateOAuth = (auth: KeywardTenant, options) => {
+export const createOAuth: CreateOAuth = (auth: AuthloomTenant, options) => {
   const internals = getInternals(auth);
   const adapter = internals.adapter;
   const tenantId = auth.tenantId;
@@ -44,10 +44,10 @@ export const createOAuth: CreateOAuth = (auth: KeywardTenant, options) => {
 
   const providers = new Map<string, OAuthProvider>();
   for (const p of options.providers) {
-    if (providers.has(p.id)) throw new KeywardError("CONFIG_ERROR", `Duplicate OAuth provider id "${p.id}"`);
-    if (p.type === "oidc" && !p.issuer) throw new KeywardError("CONFIG_ERROR", `OIDC provider "${p.id}" needs an issuer`);
+    if (providers.has(p.id)) throw new AuthloomError("CONFIG_ERROR", `Duplicate OAuth provider id "${p.id}"`);
+    if (p.type === "oidc" && !p.issuer) throw new AuthloomError("CONFIG_ERROR", `OIDC provider "${p.id}" needs an issuer`);
     if (p.type === "oauth2" && (!p.authorizationEndpoint || !p.tokenEndpoint || !p.getProfile)) {
-      throw new KeywardError("CONFIG_ERROR", `OAuth2 provider "${p.id}" needs authorizationEndpoint, tokenEndpoint and getProfile`);
+      throw new AuthloomError("CONFIG_ERROR", `OAuth2 provider "${p.id}" needs authorizationEndpoint, tokenEndpoint and getProfile`);
     }
     providers.set(p.id, p);
   }
@@ -62,13 +62,13 @@ export const createOAuth: CreateOAuth = (auth: KeywardTenant, options) => {
 
   function getProvider(id: string): OAuthProvider {
     const p = typeof id === "string" ? providers.get(id) : undefined;
-    if (!p) throw new KeywardError("OAUTH_ERROR", "Unknown OAuth provider");
+    if (!p) throw new AuthloomError("OAUTH_ERROR", "Unknown OAuth provider");
     return p;
   }
 
   /** Never leak secrets or provider-supplied free text; keep messages short and actionable. */
-  function toError(err: unknown, provider: OAuthProvider): KeywardError {
-    if (err instanceof KeywardError) return err;
+  function toError(err: unknown, provider: OAuthProvider): AuthloomError {
+    if (err instanceof AuthloomError) return err;
     let msg = "OAuth request failed";
     if (err instanceof o.AuthorizationResponseError) {
       msg = `Authorization failed: ${str(err.error) ?? "unknown_error"}`;
@@ -83,7 +83,7 @@ export const createOAuth: CreateOAuth = (auth: KeywardTenant, options) => {
     }
     const secret = provider.config.clientSecret;
     if (secret) msg = msg.split(secret).join("[redacted]");
-    return new KeywardError("OAUTH_ERROR", msg);
+    return new AuthloomError("OAUTH_ERROR", msg);
   }
 
   // ── discovery (cached per provider) ──
@@ -110,9 +110,9 @@ export const createOAuth: CreateOAuth = (auth: KeywardTenant, options) => {
     if (isMultiTenantMicrosoftIssuer(p.issuer)) {
       // Discovery for the multi-tenant endpoints advertises a literal "{tenantid}" template issuer.
       // Require exactly that template; the real issuer is derived per token (see tenantServer).
-      if (res.status !== 200) throw new KeywardError("OAUTH_ERROR", "OIDC discovery failed");
+      if (res.status !== 200) throw new AuthloomError("OAUTH_ERROR", "OIDC discovery failed");
       const doc = (await res.json()) as o.AuthorizationServer;
-      if (doc.issuer !== MS_TEMPLATE_ISSUER) throw new KeywardError("OAUTH_ERROR", "Unexpected issuer in discovery document");
+      if (doc.issuer !== MS_TEMPLATE_ISSUER) throw new AuthloomError("OAUTH_ERROR", "Unexpected issuer in discovery document");
       return doc;
     }
     return o.processDiscoveryResponse(issuer, res);
@@ -120,7 +120,7 @@ export const createOAuth: CreateOAuth = (auth: KeywardTenant, options) => {
 
   /** Multi-tenant Entra only: pin the expected issuer to the tenant in the token, which must be a GUID. */
   function tenantServer(as: o.AuthorizationServer, tid: unknown): o.AuthorizationServer {
-    if (typeof tid !== "string" || !GUID.test(tid)) throw new KeywardError("OAUTH_ERROR", "ID token has no valid tenant id");
+    if (typeof tid !== "string" || !GUID.test(tid)) throw new AuthloomError("OAUTH_ERROR", "ID token has no valid tenant id");
     return { ...as, issuer: `${MICROSOFT_LOGIN_HOST}/${tid.toLowerCase()}/v2.0` };
   }
 
@@ -128,7 +128,7 @@ export const createOAuth: CreateOAuth = (auth: KeywardTenant, options) => {
   function jwksFor(p: OAuthProvider, as: o.AuthorizationServer) {
     let jwks = jwksCache.get(p.id);
     if (!jwks) {
-      if (!as.jwks_uri) throw new KeywardError("OAUTH_ERROR", "Provider has no jwks_uri");
+      if (!as.jwks_uri) throw new AuthloomError("OAUTH_ERROR", "Provider has no jwks_uri");
       jwks = createRemoteJWKSet(new URL(as.jwks_uri), fetchImpl ? { [joseCustomFetch]: fetchImpl as never } : {});
       jwksCache.set(p.id, jwks);
     }
@@ -147,7 +147,7 @@ export const createOAuth: CreateOAuth = (auth: KeywardTenant, options) => {
     const p = getProvider(providerId);
     try {
       const as = await getServer(p);
-      if (!as.authorization_endpoint) throw new KeywardError("OAUTH_ERROR", "Provider has no authorization endpoint");
+      if (!as.authorization_endpoint) throw new AuthloomError("OAUTH_ERROR", "Provider has no authorization endpoint");
       const codeVerifier = o.generateRandomCodeVerifier();
       const state = o.generateRandomState();
       const nonce = p.type === "oidc" ? o.generateRandomNonce() : null;
@@ -197,13 +197,13 @@ export const createOAuth: CreateOAuth = (auth: KeywardTenant, options) => {
   async function exchange(p: OAuthProvider, input: OAuthCallbackInput): Promise<Exchange> {
     try {
       if (!input || typeof input.expectedState !== "string" || !input.expectedState) {
-        throw new KeywardError("OAUTH_ERROR", "Missing expected state");
+        throw new AuthloomError("OAUTH_ERROR", "Missing expected state");
       }
       if (typeof input.codeVerifier !== "string" || !input.codeVerifier) {
-        throw new KeywardError("OAUTH_ERROR", "Missing code verifier");
+        throw new AuthloomError("OAUTH_ERROR", "Missing code verifier");
       }
       const isOidc = p.type === "oidc";
-      if (isOidc && !input.nonce) throw new KeywardError("OAUTH_ERROR", "Missing nonce");
+      if (isOidc && !input.nonce) throw new AuthloomError("OAUTH_ERROR", "Missing nonce");
 
       let as = await getServer(p);
       const client = clientFor(p);
@@ -211,14 +211,14 @@ export const createOAuth: CreateOAuth = (auth: KeywardTenant, options) => {
       try {
         callback = new URL(input.callbackUrl);
       } catch {
-        throw new KeywardError("OAUTH_ERROR", "Invalid callback URL");
+        throw new AuthloomError("OAUTH_ERROR", "Invalid callback URL");
       }
 
       const multiTenant = isMultiTenantMicrosoftIssuer(p.issuer);
       if (multiTenant) {
         const iss = callback.searchParams.get("iss");
         if (iss !== null) {
-          if (!ISS_PARAM.test(iss)) throw new KeywardError("OAUTH_ERROR", "Unexpected issuer in callback");
+          if (!ISS_PARAM.test(iss)) throw new AuthloomError("OAUTH_ERROR", "Unexpected issuer in callback");
           as = { ...as, issuer: iss.toLowerCase() };
         }
       }
@@ -262,7 +262,7 @@ export const createOAuth: CreateOAuth = (auth: KeywardTenant, options) => {
       let profile: OAuthProfile;
       if (isOidc) {
         const claims = o.getValidatedIdTokenClaims(result);
-        if (!claims || !claims.sub || !tokens.idToken) throw new KeywardError("OAUTH_ERROR", "ID token missing");
+        if (!claims || !claims.sub || !tokens.idToken) throw new AuthloomError("OAUTH_ERROR", "ID token missing");
         // oauth4webapi trusts the TLS channel for the ID token signature; verify it against the JWKS as well.
         const algs = (as.id_token_signing_alg_values_supported ?? ["RS256"]).filter((a) => ASYMMETRIC_ALGS.test(a));
         await jwtVerify(tokens.idToken, jwksFor(p, as), {
@@ -274,7 +274,7 @@ export const createOAuth: CreateOAuth = (auth: KeywardTenant, options) => {
       } else {
         profile = await p.getProfile!(tokens, { fetch: doFetch });
       }
-      if (!profile || typeof profile.id !== "string" || !profile.id) throw new KeywardError("OAUTH_ERROR", "Provider returned no user id");
+      if (!profile || typeof profile.id !== "string" || !profile.id) throw new AuthloomError("OAUTH_ERROR", "Provider returned no user id");
       return { profile, tokens };
     } catch (err) {
       throw toError(err, p);
@@ -302,7 +302,7 @@ export const createOAuth: CreateOAuth = (auth: KeywardTenant, options) => {
         createdAt: t,
       });
     } catch (err) {
-      if (err instanceof AdapterConflictError) throw new KeywardError("ACCOUNT_LINK_DENIED", "Identity is already linked");
+      if (err instanceof AdapterConflictError) throw new AuthloomError("ACCOUNT_LINK_DENIED", "Identity is already linked");
       throw err;
     }
   }
@@ -325,8 +325,8 @@ export const createOAuth: CreateOAuth = (auth: KeywardTenant, options) => {
     const existing = await adapter.getAccount(tenantId, p.id, profile.id);
     if (existing) {
       const user = await adapter.getUserById(existing.userId);
-      if (!user || user.tenantId !== tenantId) throw new KeywardError("USER_NOT_FOUND", "User not found");
-      if (user.disabledAt) throw new KeywardError("USER_DISABLED", "Account disabled");
+      if (!user || user.tenantId !== tenantId) throw new AuthloomError("USER_NOT_FOUND", "User not found");
+      if (user.disabledAt) throw new AuthloomError("USER_DISABLED", "Account disabled");
       await refreshStoredTokens(existing, x);
       const r = await auth.completeSignIn(user.id, ["oauth"], ctx);
       return { ...r, isNewUser: false, profile };
@@ -334,14 +334,14 @@ export const createOAuth: CreateOAuth = (auth: KeywardTenant, options) => {
 
     // b/c) new identity: needs a usable email
     const email = profile.email ? normalizeEmail(profile.email) : null;
-    if (!email || !isValidEmail(email)) throw new KeywardError("OAUTH_ERROR", "email required: the provider returned no usable email address");
+    if (!email || !isValidEmail(email)) throw new AuthloomError("OAUTH_ERROR", "email required: the provider returned no usable email address");
 
     const byEmail = await adapter.getUserByEmail(tenantId, email);
     if (byEmail) {
       if (linking === "never" || !profile.emailVerified) {
-        throw new KeywardError("ACCOUNT_LINK_DENIED", "An account with this email already exists; sign in and link this provider from settings");
+        throw new AuthloomError("ACCOUNT_LINK_DENIED", "An account with this email already exists; sign in and link this provider from settings");
       }
-      if (byEmail.disabledAt) throw new KeywardError("USER_DISABLED", "Account disabled");
+      if (byEmail.disabledAt) throw new AuthloomError("USER_DISABLED", "Account disabled");
       if (!byEmail.emailVerifiedAt) {
         // Pre-hijack defence: someone may have registered this address with a password before its owner
         // proved control of it. The provider has now verified the address, so mark it verified, but drop the
@@ -375,7 +375,7 @@ export const createOAuth: CreateOAuth = (auth: KeywardTenant, options) => {
         updatedAt: t,
       });
     } catch (err) {
-      if (err instanceof AdapterConflictError) throw new KeywardError("ACCOUNT_LINK_DENIED", "An account with this email already exists");
+      if (err instanceof AdapterConflictError) throw new AuthloomError("ACCOUNT_LINK_DENIED", "An account with this email already exists");
       throw err;
     }
     await createAccountRow(user.id, p, x);
@@ -388,16 +388,16 @@ export const createOAuth: CreateOAuth = (auth: KeywardTenant, options) => {
     const p = getProvider(providerId);
     await internals.ensureTenant(tenantId);
     const user = await adapter.getUserById(userId);
-    if (!user || user.tenantId !== tenantId) throw new KeywardError("USER_NOT_FOUND", "User not found");
+    if (!user || user.tenantId !== tenantId) throw new AuthloomError("USER_NOT_FOUND", "User not found");
     const x = await exchange(p, input);
     const existing = await adapter.getAccount(tenantId, p.id, x.profile.id);
     if (existing) {
-      if (existing.userId !== userId) throw new KeywardError("ACCOUNT_LINK_DENIED", "This identity is linked to another user");
+      if (existing.userId !== userId) throw new AuthloomError("ACCOUNT_LINK_DENIED", "This identity is linked to another user");
       await refreshStoredTokens(existing, x);
       return x.profile;
     }
     const mine = (await adapter.listAccountsByUser(userId)).filter((a) => a.provider === p.id);
-    if (mine.length > 0) throw new KeywardError("ACCOUNT_LINK_DENIED", `A different ${p.name} account is already linked; unlink it first`);
+    if (mine.length > 0) throw new AuthloomError("ACCOUNT_LINK_DENIED", `A different ${p.name} account is already linked; unlink it first`);
     await createAccountRow(userId, p, x);
     return x.profile;
   }
@@ -406,12 +406,12 @@ export const createOAuth: CreateOAuth = (auth: KeywardTenant, options) => {
     const p = getProvider(providerId);
     await internals.ensureTenant(tenantId);
     const user = await adapter.getUserById(userId);
-    if (!user || user.tenantId !== tenantId) throw new KeywardError("USER_NOT_FOUND", "User not found");
+    if (!user || user.tenantId !== tenantId) throw new AuthloomError("USER_NOT_FOUND", "User not found");
     const accounts = await adapter.listAccountsByUser(userId);
     const targets = accounts.filter((a) => a.provider === p.id);
     if (targets.length === 0) return;
     if (!user.passwordHash && accounts.length === targets.length) {
-      throw new KeywardError("ACCOUNT_LINK_DENIED", "Cannot unlink the only way to sign in; set a password or link another provider first");
+      throw new AuthloomError("ACCOUNT_LINK_DENIED", "Cannot unlink the only way to sign in; set a password or link another provider first");
     }
     for (const a of targets) await adapter.deleteAccount(a.id);
   }

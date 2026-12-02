@@ -1,5 +1,5 @@
 {
-  "name": "keyward",
+  "name": "authloom",
   "version": "0.1.0",
   "private": true,
   "description": "Framework-agnostic authentication and authorization for Node.js: local auth, sessions, JWT, RBAC, OAuth/OIDC and pluggable database adapters.",

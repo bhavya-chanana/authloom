@@ -1,18 +1,18 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { memoryAdapter } from "../../src/adapters/memory/index.js";
-import { createKeyward, generateKeyPairPem, memoryRateLimiter, hashPassword } from "../../src/index.js";
-import type { Keyward, KeywardConfig, KeywardEvent, SessionResult, SignInResult } from "../../src/index.js";
+import { createAuthloom, generateKeyPairPem, memoryRateLimiter, hashPassword } from "../../src/index.js";
+import type { Authloom, AuthloomConfig, AuthloomEvent, SessionResult, SignInResult } from "../../src/index.js";
 
 const PW = "correct horse battery";
 const DAY = 86_400_000;
 
-function setup(over: Partial<KeywardConfig> = {}) {
+function setup(over: Partial<AuthloomConfig> = {}) {
   let t = Date.UTC(2026, 0, 1);
   const clock = { now: () => new Date(t), advance: (ms: number) => (t += ms) };
-  const events: KeywardEvent[] = [];
+  const events: AuthloomEvent[] = [];
   const mails: { kind: string; email: string; token: string }[] = [];
   const adapter = memoryAdapter();
-  const auth = createKeyward({
+  const auth = createAuthloom({
     adapter,
     jwt: { issuer: "https://auth.test", audience: "api", privateKeyPem: generateKeyPairPem().privateKeyPem },
     now: clock.now,
@@ -366,7 +366,7 @@ describe("hooks", () => {
   it("maps adapter conflicts to EMAIL_TAKEN (race)", async () => {
     const adapter = memoryAdapter();
     const racy = { ...adapter, getUserByEmail: async () => null };
-    const auth: Keyward = createKeyward({ adapter: racy, now: () => new Date() });
+    const auth: Authloom = createAuthloom({ adapter: racy, now: () => new Date() });
     await auth.signUp({ email: "a@b.co", password: PW });
     expect(await code(auth.signUp({ email: "a@b.co", password: PW }))).toBe("EMAIL_TAKEN");
   });

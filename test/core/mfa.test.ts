@@ -27,7 +27,7 @@ describe("mfa", () => {
     const s = mk();
     const u = (await s.auth.signUp({ email: "a@b.co", password: PW })).user;
     const enr = await s.auth.mfa.enrollTotp(u.id, { label: "phone" });
-    expect(enr.otpauthUrl).toContain("otpauth://totp/Keyward:a%40b.co");
+    expect(enr.otpauthUrl).toContain("otpauth://totp/Authloom:a%40b.co");
     expect(await code(s.auth.mfa.confirmTotp(u.id, enr.factorId, "000000"))).toBe("INVALID_MFA_CODE");
     expect((await s.adapter.getUserById(u.id))!.mfaEnabled).toBe(false);
     const { recoveryCodes } = await s.auth.mfa.confirmTotp(u.id, enr.factorId, codeFor(s, enr.secret));

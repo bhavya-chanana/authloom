@@ -1,6 +1,6 @@
-import type { Keyward, KeywardConfig, KeywardTenant } from "../config.js";
+import type { Authloom, AuthloomConfig, AuthloomTenant } from "../config.js";
 import { createAuth } from "./auth.js";
-import { attachInternals, createInternals, type KeywardInternals } from "./context.js";
+import { attachInternals, createInternals, type AuthloomInternals } from "./context.js";
 import { createMagicLinks } from "./magic-links.js";
 import { createMfa } from "./mfa.js";
 import { createPasskeys } from "./passkeys.js";
@@ -27,7 +27,7 @@ function guarded<T extends object>(obj: T, ensure: () => Promise<void>): T {
   return out as T;
 }
 
-function buildTenant(internals: KeywardInternals, tenantId: string): KeywardTenant {
+function buildTenant(internals: AuthloomInternals, tenantId: string): AuthloomTenant {
   const ensure = () => internals.ensureTenant(tenantId);
   const api = {
     ...guarded(createAuth(internals, tenantId), ensure),
@@ -37,14 +37,14 @@ function buildTenant(internals: KeywardInternals, tenantId: string): KeywardTena
     mfa: guarded(createMfa(internals, tenantId), ensure),
     magicLinks: guarded(createMagicLinks(internals, tenantId), ensure),
     passkeys: guarded(createPasskeys(internals, tenantId), ensure),
-  } satisfies KeywardTenant;
+  } satisfies AuthloomTenant;
   return attachInternals(api, internals);
 }
 
-export function createKeyward(config: KeywardConfig): Keyward {
+export function createAuthloom(config: AuthloomConfig): Authloom {
   const internals = createInternals(config);
-  const cache = new Map<string, KeywardTenant>();
-  const tenant = (id: string): KeywardTenant => {
+  const cache = new Map<string, AuthloomTenant>();
+  const tenant = (id: string): AuthloomTenant => {
     let t = cache.get(id);
     if (!t) {
       t = buildTenant(internals, id);
@@ -52,7 +52,7 @@ export function createKeyward(config: KeywardConfig): Keyward {
     }
     return t;
   };
-  const root: Keyward = {
+  const root: Authloom = {
     ...tenant(internals.defaultTenantId),
     adapter: internals.adapter,
     tenant,

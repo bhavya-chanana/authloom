@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { memoryAdapter } from "../../src/adapters/memory/index.js";
-import { createKeyward, generateKeyPairPem } from "../../src/index.js";
+import { createAuthloom, generateKeyPairPem } from "../../src/index.js";
 import { sha256Hex } from "../../src/core/crypto.js";
 import { createProvider } from "../../src/provider/index.js";
 import { code, getCode, newClient, form, basic, REDIRECT, setup, signedUp } from "./helpers.js";
@@ -9,11 +9,11 @@ const opts = { loginUrl: () => "https://x/login", consentUrl: () => "https://x/c
 
 describe("createProvider configuration", () => {
   it("requires jwt, an asymmetric alg and config.secret", () => {
-    const noJwt = createKeyward({ adapter: memoryAdapter(), secret: "s".repeat(40) });
+    const noJwt = createAuthloom({ adapter: memoryAdapter(), secret: "s".repeat(40) });
     expect(() => createProvider(noJwt, opts)).toThrowError(expect.objectContaining({ code: "CONFIG_ERROR" }));
-    const hs = createKeyward({ adapter: memoryAdapter(), secret: "s".repeat(40), jwt: { issuer: "https://a", audience: "x", alg: "HS256", secret: "k".repeat(32) } });
+    const hs = createAuthloom({ adapter: memoryAdapter(), secret: "s".repeat(40), jwt: { issuer: "https://a", audience: "x", alg: "HS256", secret: "k".repeat(32) } });
     expect(() => createProvider(hs, opts)).toThrowError(expect.objectContaining({ code: "CONFIG_ERROR" }));
-    const noSecret = createKeyward({ adapter: memoryAdapter(), jwt: { issuer: "https://a", audience: "x", privateKeyPem: generateKeyPairPem().privateKeyPem } });
+    const noSecret = createAuthloom({ adapter: memoryAdapter(), jwt: { issuer: "https://a", audience: "x", privateKeyPem: generateKeyPairPem().privateKeyPem } });
     expect(() => createProvider(noSecret, opts)).toThrowError(expect.objectContaining({ code: "CONFIG_ERROR" }));
     expect(() => createProvider({} as never, opts)).toThrowError(expect.objectContaining({ code: "CONFIG_ERROR" }));
   });

@@ -1,5 +1,5 @@
 import { createHmac } from "node:crypto";
-import { KeywardError } from "../errors.js";
+import { AuthloomError } from "../errors.js";
 import type { EndpointResponse } from "./types.js";
 
 export const OIDC_SCOPES = ["openid", "profile", "email", "offline_access"] as const;
@@ -22,10 +22,10 @@ export function oauthError(status: number, error: string, description?: string, 
   return jsonResponse(status, { error, ...(description ? { error_description: description } : {}) }, headers);
 }
 
-export const BASIC_CHALLENGE = { "WWW-Authenticate": 'Basic realm="keyward", charset="UTF-8"' };
+export const BASIC_CHALLENGE = { "WWW-Authenticate": 'Basic realm="authloom", charset="UTF-8"' };
 
 export function bearerChallenge(error?: string, description?: string, scope?: string): Record<string, string> {
-  const parts = ['realm="keyward"'];
+  const parts = ['realm="authloom"'];
   if (error) parts.push(`error="${error}"`);
   if (description) parts.push(`error_description="${description.replace(/"/g, "'")}"`);
   if (scope) parts.push(`scope="${scope}"`);
@@ -57,19 +57,19 @@ export function parseBearer(header: string | null | undefined): string | null {
 
 /** Throws INVALID_REQUEST unless the URI is absolute, https (or http on loopback), fragment-free and credential-free. */
 export function assertValidRedirectUri(uri: unknown, what = "redirect URI"): string {
-  if (typeof uri !== "string" || !uri || uri.length > 2048) throw new KeywardError("INVALID_REQUEST", `Invalid ${what}`);
+  if (typeof uri !== "string" || !uri || uri.length > 2048) throw new AuthloomError("INVALID_REQUEST", `Invalid ${what}`);
   let u: URL;
   try {
     u = new URL(uri);
   } catch {
-    throw new KeywardError("INVALID_REQUEST", `Invalid ${what}: must be an absolute URL`);
+    throw new AuthloomError("INVALID_REQUEST", `Invalid ${what}: must be an absolute URL`);
   }
-  if (uri.includes("#") || u.hash) throw new KeywardError("INVALID_REQUEST", `Invalid ${what}: fragments are not allowed`);
-  if (u.username || u.password) throw new KeywardError("INVALID_REQUEST", `Invalid ${what}: credentials are not allowed`);
-  if (u.hostname.includes("*")) throw new KeywardError("INVALID_REQUEST", `Invalid ${what}: wildcards are not allowed`);
+  if (uri.includes("#") || u.hash) throw new AuthloomError("INVALID_REQUEST", `Invalid ${what}: fragments are not allowed`);
+  if (u.username || u.password) throw new AuthloomError("INVALID_REQUEST", `Invalid ${what}: credentials are not allowed`);
+  if (u.hostname.includes("*")) throw new AuthloomError("INVALID_REQUEST", `Invalid ${what}: wildcards are not allowed`);
   const loopback = u.hostname === "localhost" || u.hostname === "127.0.0.1" || u.hostname === "[::1]";
   if (!(u.protocol === "https:" || (u.protocol === "http:" && loopback))) {
-    throw new KeywardError("INVALID_REQUEST", `Invalid ${what}: must be https (http only for localhost)`);
+    throw new AuthloomError("INVALID_REQUEST", `Invalid ${what}: must be https (http only for localhost)`);
   }
   return uri;
 }
@@ -81,8 +81,8 @@ export function withParams(uri: string, params: Record<string, string | undefine
   return u.toString();
 }
 
-/** HMAC derived from config.secret, used to sign the `kw_after` re-authentication marker. */
+/** HMAC derived from config.secret, used to sign the `al_after` re-authentication marker. */
 export function signKwAfter(secret: string, tenantId: string, clientId: string, ts: number): string {
-  const key = createHmac("sha256", "keyward/provider/kw_after/v1").update(secret).digest();
+  const key = createHmac("sha256", "authloom/provider/al_after/v1").update(secret).digest();
   return createHmac("sha256", key).update(`${tenantId}|${clientId}|${ts}`).digest("base64url");
 }

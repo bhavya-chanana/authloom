@@ -1,4 +1,4 @@
-import { KeywardError } from "../errors.js";
+import { AuthloomError } from "../errors.js";
 
 export function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
@@ -18,8 +18,8 @@ export function isValidEmail(normalized: string): boolean {
 
 /** Normalizes and validates; throws INVALID_EMAIL. */
 export function parseEmail(email: unknown): string {
-  if (typeof email !== "string") throw new KeywardError("INVALID_EMAIL", "Email must be a string");
+  if (typeof email !== "string") throw new AuthloomError("INVALID_EMAIL", "Email must be a string");
   const n = normalizeEmail(email);
-  if (!isValidEmail(n)) throw new KeywardError("INVALID_EMAIL", "Invalid email address");
+  if (!isValidEmail(n)) throw new AuthloomError("INVALID_EMAIL", "Invalid email address");
   return n;
 }

@@ -3,11 +3,11 @@ import type { Express } from "express";
 import request from "supertest";
 import { beforeEach, describe, expect, it } from "vitest";
 import { memoryAdapter } from "../../src/adapters/memory/index.js";
-import { createKeyward, generateKeyPairPem, KeywardError, memoryRateLimiter } from "../../src/index.js";
+import { createAuthloom, generateKeyPairPem, AuthloomError, memoryRateLimiter } from "../../src/index.js";
 import { vi } from "vitest";
-import type { Keyward, KeywardConfig } from "../../src/index.js";
-import { keywardExpress } from "../../src/express/index.js";
-import type { KeywardExpressOptions } from "../../src/express/index.js";
+import type { Authloom, AuthloomConfig } from "../../src/index.js";
+import { authloomExpress } from "../../src/express/index.js";
+import type { AuthloomExpressOptions } from "../../src/express/index.js";
 import type { OAuth, OAuthCallbackInput } from "../../src/oauth/types.js";
 import { fakeProvider } from "../next/fakes.js";
 
@@ -15,9 +15,9 @@ const SECRET = "s".repeat(40);
 const PW = "correct horse battery";
 const pem = generateKeyPairPem().privateKeyPem;
 
-function setup(opts: Partial<KeywardExpressOptions> = {}, cfg: Partial<KeywardConfig> = {}) {
+function setup(opts: Partial<AuthloomExpressOptions> = {}, cfg: Partial<AuthloomConfig> = {}) {
   const mails: { kind: string; token: string }[] = [];
-  const auth = createKeyward({
+  const auth = createAuthloom({
     adapter: memoryAdapter(),
     jwt: { issuer: "https://auth.test", audience: "api", privateKeyPem: pem },
     rateLimit: { limiter: false },
@@ -27,21 +27,21 @@ function setup(opts: Partial<KeywardExpressOptions> = {}, cfg: Partial<KeywardCo
     },
     ...cfg,
   });
-  const kw = keywardExpress(auth, { secret: SECRET, ...opts });
+  const kw = authloomExpress(auth, { secret: SECRET, ...opts });
   const app = express();
   app.use("/auth", kw.router);
-  app.get("/me", kw.requireAuth(), (req, res) => void res.json(req.keyward));
-  app.get("/maybe", kw.optionalAuth(), (req, res) => void res.json({ id: req.keyward?.userId ?? null }));
+  app.get("/me", kw.requireAuth(), (req, res) => void res.json(req.authloom));
+  app.get("/maybe", kw.optionalAuth(), (req, res) => void res.json({ id: req.authloom?.userId ?? null }));
   app.get("/admin", kw.requirePermission("admin:read"), (_req, res) => void res.json({ ok: true }));
   app.get("/t/:tid", kw.requirePermission("posts:write", { scope: (r) => String(r.params.tid) }), (_req, res) => void res.json({ ok: true }));
   app.post("/boom", (_req, _res, next) => next(new Error("secret internals")));
-  app.post("/limited", (_req, _res, next) => next(new KeywardError("RATE_LIMITED", "slow", { retryAfterSeconds: 7 })));
+  app.post("/limited", (_req, _res, next) => next(new AuthloomError("RATE_LIMITED", "slow", { retryAfterSeconds: 7 })));
   app.use(kw.errorHandler());
   return { auth, app, mails, kw };
 }
 
 const cookieOf = (res: request.Response): string[] => (res.headers["set-cookie"] as unknown as string[] | undefined) ?? [];
-const sessionPair = (res: request.Response, name = "keyward.session") => {
+const sessionPair = (res: request.Response, name = "authloom.session") => {
   const c = cookieOf(res).find((x) => x.startsWith(`${name}=`));
   return c ? c.split(";")[0]! : "";
 };
@@ -54,7 +54,7 @@ async function signedUp(app: Express, email = "a@b.co") {
 describe("construction", () => {
   it("throws on a short secret", () => {
     const { auth } = setup();
-    expect(() => keywardExpress(auth, { secret: "short" })).toThrow(/32/);
+    expect(() => authloomExpress(auth, { secret: "short" })).toThrow(/32/);
   });
 });
 
@@ -67,7 +67,7 @@ describe("auth routes", () => {
     expect(res.status).toBe(201);
     expect(res.body.user.email).toBe("a@b.co");
     expect(res.body.user.passwordHash).toBeUndefined();
-    expect(cookie).toMatch(/^keyward\.session=.+/);
+    expect(cookie).toMatch(/^authloom\.session=.+/);
   });
   it("sign-up errors", async () => {
     await signedUp(s.app);
@@ -181,7 +181,7 @@ describe("cookie attributes", () => {
     const { app } = setup({ cookie: { secure: false } });
     const { res } = await signedUp(app);
     const c = cookieOf(res)[0]!;
-    expect(c).toMatch(/^keyward\.session=/);
+    expect(c).toMatch(/^authloom\.session=/);
     expect(c).toMatch(/HttpOnly/);
     expect(c).toMatch(/SameSite=Lax/);
     expect(c).toMatch(/Path=\//);
@@ -192,13 +192,13 @@ describe("cookie attributes", () => {
     const { app } = setup({ cookie: { secure: true, sameSite: "strict" } });
     const { res } = await signedUp(app);
     const c = cookieOf(res)[0]!;
-    expect(c).toMatch(/^__Host-keyward\.session=/);
+    expect(c).toMatch(/^__Host-authloom\.session=/);
     expect(c).toMatch(/; Secure/);
     expect(c).toMatch(/SameSite=Strict/);
   });
   it("domain disables the __Host- prefix; custom name honored", async () => {
     const a = setup({ cookie: { secure: true, domain: "example.com" } });
-    expect(cookieOf((await signedUp(a.app)).res)[0]).toMatch(/^__Secure-keyward\.session=.*Domain=example\.com/);
+    expect(cookieOf((await signedUp(a.app)).res)[0]).toMatch(/^__Secure-authloom\.session=.*Domain=example\.com/);
     const b = setup({ cookie: { name: "sid", secure: false } });
     expect(cookieOf((await signedUp(b.app)).res)[0]).toMatch(/^sid=/);
   });
@@ -229,7 +229,7 @@ describe("CSRF", () => {
     const c = await request(app).post("/auth/sign-out-everywhere").set("Cookie", cookie).set("Origin", "https://evil.test");
     expect(c.status).toBe(403);
     const unprotected = express();
-    const kw = keywardExpress(setup().auth, { secret: SECRET });
+    const kw = authloomExpress(setup().auth, { secret: SECRET });
     unprotected.post("/x", kw.requireAuth(), (_q, r) => void r.json({}));
     unprotected.use(kw.errorHandler());
     expect((await request(unprotected).post("/x").set("Origin", "https://evil.test")).status).toBe(401);
@@ -269,7 +269,7 @@ describe("requireAuth / optionalAuth", () => {
   });
   it("invalid cookie is cleared", async () => {
     const { app } = setup();
-    const r = await request(app).get("/me").set("Cookie", "keyward.session=bogus");
+    const r = await request(app).get("/me").set("Cookie", "authloom.session=bogus");
     expect(r.status).toBe(401);
     expect(cookieOf(r)[0]).toMatch(/Max-Age=0/);
   });
@@ -317,7 +317,7 @@ describe("requirePermission", () => {
 });
 
 describe("errorHandler", () => {
-  it("maps keyward errors, hides internals", async () => {
+  it("maps authloom errors, hides internals", async () => {
     const { app } = setup();
     const lim = await request(app).post("/limited");
     expect(lim.status).toBe(429);
@@ -331,17 +331,17 @@ describe("errorHandler", () => {
 });
 
 // ---- OAuth ----
-function fakeOAuth(auth: Keyward, opts: { mfa?: boolean } = {}) {
+function fakeOAuth(auth: Authloom, opts: { mfa?: boolean } = {}) {
   const calls: { provider: string; input: OAuthCallbackInput; ctx: unknown }[] = [];
   const o: OAuth = {
     getProvider(id) {
-      if (id !== "fake") throw new KeywardError("OAUTH_ERROR", "unknown provider");
+      if (id !== "fake") throw new AuthloomError("OAUTH_ERROR", "unknown provider");
       return {} as ReturnType<OAuth["getProvider"]>;
     },
     createAuthorizationRequest: () => Promise.resolve({ url: "https://idp.test/authorize?x=1", state: "st8", codeVerifier: "ver", nonce: "n0" }),
     async handleCallback(provider, input, ctx) {
       calls.push({ provider, input, ctx });
-      if (input.callbackUrl.toString().includes("error=")) throw new KeywardError("OAUTH_ERROR", "provider said: super secret detail");
+      if (input.callbackUrl.toString().includes("error=")) throw new AuthloomError("OAUTH_ERROR", "provider said: super secret detail");
       const user = await auth.signUp({ email: "o@b.co", password: PW });
       const profile = { id: "1", email: "o@b.co", emailVerified: true, name: null, image: null, raw: {} };
       if (opts.mfa) {
@@ -358,13 +358,13 @@ function fakeOAuth(auth: Keyward, opts: { mfa?: boolean } = {}) {
 describe("oauth routes", () => {
   async function begin(app: Express, provider = "fake") {
     const r = await request(app).get(`/auth/oauth/${provider}`);
-    const raw = cookieOf(r).find((c) => c.startsWith("keyward.oauth="))!;
+    const raw = cookieOf(r).find((c) => c.startsWith("authloom.oauth="))!;
     return { r, raw, pair: raw.split(";")[0]! };
   }
-  function mk(extra: Partial<KeywardExpressOptions> = {}, fo: { mfa?: boolean } = {}) {
+  function mk(extra: Partial<AuthloomExpressOptions> = {}, fo: { mfa?: boolean } = {}) {
     const base = setup();
     const f = fakeOAuth(base.auth, fo);
-    const kw = keywardExpress(base.auth, { secret: SECRET, oauth: f.o, ...extra });
+    const kw = authloomExpress(base.auth, { secret: SECRET, oauth: f.o, ...extra });
     const app = express();
     app.use("/auth", kw.router);
     return { app, ...f, auth: base.auth };
@@ -392,8 +392,8 @@ describe("oauth routes", () => {
     const r = await request(app).get("/auth/oauth/fake/callback?code=c&state=st8").set("Host", "api.test").set("Cookie", pair);
     expect(r.status).toBe(302);
     expect(r.headers.location).toBe("/dashboard");
-    expect(cookieOf(r).some((c) => c.startsWith("keyward.session="))).toBe(true);
-    expect(cookieOf(r).some((c) => c.startsWith("keyward.oauth=;") && /Max-Age=0/.test(c))).toBe(true);
+    expect(cookieOf(r).some((c) => c.startsWith("authloom.session="))).toBe(true);
+    expect(cookieOf(r).some((c) => c.startsWith("authloom.oauth=;") && /Max-Age=0/.test(c))).toBe(true);
     expect(calls[0]).toMatchObject({
       provider: "fake",
       input: { callbackUrl: "http://api.test/auth/oauth/fake/callback?code=c&state=st8", expectedState: "st8", codeVerifier: "ver", nonce: "n0" },
@@ -447,14 +447,14 @@ describe("oauth routes", () => {
     const r = await request(app).get("/auth/oauth/fake/callback?code=c&state=st8").set("Cookie", pair);
     expect(r.status).toBe(302);
     expect(r.headers.location).toBe("/dashboard?x=1&mfa=mfa-tok");
-    expect(cookieOf(r).some((c) => c.startsWith("keyward.session="))).toBe(false);
-    expect(cookieOf(r).some((c) => c.startsWith("keyward.oauth=;") && /Max-Age=0/.test(c))).toBe(true);
+    expect(cookieOf(r).some((c) => c.startsWith("authloom.session="))).toBe(false);
+    expect(cookieOf(r).some((c) => c.startsWith("authloom.oauth=;") && /Max-Age=0/.test(c))).toBe(true);
   });
   it("oauth may be a per-tenant factory", async () => {
     const base = setup();
     const seen: Array<string | undefined> = [];
     const f = fakeOAuth(base.auth);
-    const kw = keywardExpress(base.auth, {
+    const kw = authloomExpress(base.auth, {
       secret: SECRET,
       oauth: (tid) => (seen.push(tid), f.o),
       tenant: (req) => req.get("x-tenant") || undefined,
@@ -488,7 +488,7 @@ describe("MFA and magic-link routes", () => {
     expect(typeof r.body.mfaToken).toBe("string");
     expect(typeof r.body.expiresAt).toBe("string");
     expect(r.body.userId).toBeUndefined();
-    expect(cookieOf(r).some((c) => c.startsWith("keyward.session="))).toBe(false);
+    expect(cookieOf(r).some((c) => c.startsWith("authloom.session="))).toBe(false);
     expect(userId).toBeTruthy();
   });
   it("a plain sign-in reports mfaRequired false", async () => {
@@ -505,13 +505,13 @@ describe("MFA and magic-link routes", () => {
     const r = await request(s.app).post("/auth/mfa/verify").send({ mfaToken: "tok", code: "123456" });
     expect(r.status).toBe(200);
     expect(r.body.user.id).toBe(userId);
-    expect(sessionPair(r)).toMatch(/^keyward\.session=.+/);
+    expect(sessionPair(r)).toMatch(/^authloom\.session=.+/);
     expect(spy).toHaveBeenLastCalledWith("tok", { code: "123456" }, expect.objectContaining({}));
     await request(s.app).post("/auth/mfa/verify").send({ mfaToken: "tok", recoveryCode: "abcd-efgh" });
     expect(spy).toHaveBeenLastCalledWith("tok", { recoveryCode: "abcd-efgh" }, expect.objectContaining({}));
     expect((await request(s.app).post("/auth/mfa/verify").send({ mfaToken: "tok" })).status).toBe(400);
     expect((await request(s.app).post("/auth/mfa/verify").send({ code: "1" })).status).toBe(400);
-    spy.mockRejectedValueOnce(new KeywardError("INVALID_MFA_CODE", "bad code"));
+    spy.mockRejectedValueOnce(new AuthloomError("INVALID_MFA_CODE", "bad code"));
     const bad = await request(s.app).post("/auth/mfa/verify").send({ mfaToken: "tok", code: "000000" });
     expect(bad.status).toBe(401);
     expect(bad.body.error.code).toBe("INVALID_MFA_CODE");
@@ -523,7 +523,7 @@ describe("MFA and magic-link routes", () => {
     expect(r.status).toBe(401);
   });
 
-  function magicSetup(cfg: Partial<KeywardConfig> = {}) {
+  function magicSetup(cfg: Partial<AuthloomConfig> = {}) {
     const links: { email: string; token: string }[] = [];
     const s = setup({}, {
       magicLink: { allowSignUp: true },
@@ -542,7 +542,7 @@ describe("MFA and magic-link routes", () => {
     const v = await request(s.app).post("/auth/magic-link/verify").send({ token: s.links[0]!.token });
     expect(v.status).toBe(200);
     expect(v.body).toMatchObject({ mfaRequired: false, user: { email: "a@b.co" } });
-    expect(sessionPair(v)).toMatch(/^keyward\.session=.+/);
+    expect(sessionPair(v)).toMatch(/^authloom\.session=.+/);
     expect((await request(s.app).get("/auth/session").set("Cookie", sessionPair(v))).status).toBe(200);
     expect((await request(s.app).post("/auth/magic-link/verify").send({ token: s.links[0]!.token })).status).toBe(401);
   });
@@ -699,7 +699,7 @@ describe("new routes (express)", () => {
     expect(start).toHaveBeenCalledWith({ email: "a@b.co" }, expect.objectContaining({ userAgent: "ua" }));
     const a = await request(s.app).post("/auth/passkeys/authenticate/verify").send({ challengeId: "ch2", response: { id: "r" } });
     expect(a.status).toBe(200);
-    expect(sessionPair(a)).toMatch(/^keyward\.session=.+/);
+    expect(sessionPair(a)).toMatch(/^authloom\.session=.+/);
     expect((await request(s.app).get("/auth/passkeys").set("Cookie", cookie)).body).toEqual({ passkeys: [{ id: "pk1" }] });
     expect((await request(s.app).patch("/auth/passkeys/pk1").set("Cookie", cookie).send({ name: "N" })).status).toBe(204);
     expect(rename).toHaveBeenCalledWith(id, "pk1", "N");
@@ -719,7 +719,7 @@ describe("new routes (express)", () => {
   it("OIDC provider routes: discovery, authorize, urlencoded token, CORS, logout, consent", async () => {
     const base = setup();
     const fp = fakeProvider({ authorize: (u) => (u.includes("bad") ? { type: "error", status: 400, error: "e", errorDescription: "<b>x</b>" } : { type: "redirect", url: "https://rp.test/cb?code=1" }) });
-    const kw = keywardExpress(base.auth, { secret: SECRET, provider: fp.provider });
+    const kw = authloomExpress(base.auth, { secret: SECRET, provider: fp.provider });
     const app = express();
     app.use("/auth", kw.router);
     const d = await request(app).get("/auth/.well-known/openid-configuration");

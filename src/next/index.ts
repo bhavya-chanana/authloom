@@ -1,11 +1,11 @@
 /**
- * Next.js (App Router) adapter for keyward, built purely on the Web Fetch API (Request / Response /
+ * Next.js (App Router) adapter for authloom, built purely on the Web Fetch API (Request / Response /
  * Headers / URL). It has no dependency on `next`, so it also works with Hono, Remix, Bun, Deno, etc.
  *
  * Setup
  *   // lib/auth.ts
- *   export const kw = keywardNext(auth, { secret: process.env.KEYWARD_SECRET! });
- *   // app/api/auth/[...keyward]/route.ts
+ *   export const kw = authloomNext(auth, { secret: process.env.AUTHLOOM_SECRET! });
+ *   // app/api/auth/[...authloom]/route.ts
  *   import { kw } from "@/lib/auth";
  *   const { handler } = kw;
  *   export { handler as GET, handler as POST, handler as PATCH, handler as DELETE, handler as OPTIONS };
@@ -23,7 +23,7 @@
  *
  * Notes
  * - Client IP: Fetch requests carry no IP. Pass `ip: (req) => req.headers.get("x-real-ip")` (or your
- *   platform's trusted header) so rate limiting sees it. keyward never reads X-Forwarded-* itself.
+ *   platform's trusted header) so rate limiting sees it. authloom never reads X-Forwarded-* itself.
  * - CSRF: same rule as the Express adapter (Origin must be same-origin or in allowedOrigins; no Origin or a
  *   Bearer token passes). The own origin comes from `req.url`.
  * - Step-up: MFA enroll/remove/regenerate and /password/set need a session whose amr has "otp"/"hwk" or one
@@ -32,16 +32,16 @@
  *   `/t/:tenantId`; the issuer URL must therefore be your origin + basePath. OAuth2 token/userinfo/revoke/
  *   introspect skip the Origin check; token/userinfo/jwks/discovery send `Access-Control-Allow-Origin: *`.
  */
-import type { AccessTokenClaims, Keyward } from "../config.js";
+import type { AccessTokenClaims, Authloom } from "../config.js";
 import { createCore } from "../http/core.js";
 import type { CoreOptions, HttpRequest, HttpResult, Identity } from "../http/core.js";
 import { bearerToken } from "../http/cookies.js";
 import { HttpError, errorResponse } from "../http/errors.js";
-import { KeywardError } from "../errors.js";
+import { AuthloomError } from "../errors.js";
 import type { OAuth } from "../oauth/types.js";
 import type { PublicUser, Session } from "../types.js";
 
-export interface KeywardNextOptions extends Omit<CoreOptions, "oauth"> {
+export interface AuthloomNextOptions extends Omit<CoreOptions, "oauth"> {
   oauth?: OAuth | ((tenantId: string | undefined) => OAuth);
   /** Resolve the tenant for app routes. Undefined means the default tenant. */
   tenant?: (req: Request) => string | undefined;
@@ -51,7 +51,7 @@ export interface KeywardNextOptions extends Omit<CoreOptions, "oauth"> {
   ip?: (req: Request) => string | null | undefined;
 }
 
-export type KeywardIdentity = Identity;
+export type AuthloomIdentity = Identity;
 
 /** Cookie string (e.g. `cookies().toString()`) and optional headers, for contexts without a Request. */
 export interface SessionInput {
@@ -76,13 +76,13 @@ export interface MiddlewareOptions {
   mode?: "validate" | "cookie";
 }
 
-export interface KeywardNext {
+export interface AuthloomNext {
   handler: (req: Request) => Promise<Response>;
   getSession: (input: Request | SessionInput) => Promise<{ user: PublicUser; session: Session } | null>;
-  getAuth: (input: Request | SessionInput) => Promise<KeywardIdentity | null>;
+  getAuth: (input: Request | SessionInput) => Promise<AuthloomIdentity | null>;
   middleware: (opts?: MiddlewareOptions) => (req: Request) => Promise<Response | undefined>;
   withAuth: <C = unknown>(
-    handler: (req: Request, ctx: C & { keyward: KeywardIdentity }) => Response | Promise<Response>,
+    handler: (req: Request, ctx: C & { authloom: AuthloomIdentity }) => Response | Promise<Response>,
     opts?: WithAuthOptions<C>,
   ) => (req: Request, ctx: C) => Promise<Response>;
 }
@@ -135,9 +135,9 @@ async function readBody(req: Request): Promise<Record<string, unknown>> {
   return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
 }
 
-export function keywardNext(auth: Keyward, options: KeywardNextOptions): KeywardNext {
+export function authloomNext(auth: Authloom, options: AuthloomNextOptions): AuthloomNext {
   if (typeof options?.secret !== "string" || options.secret.length < 32) {
-    throw new KeywardError("CONFIG_ERROR", "keywardNext: `secret` must be at least 32 characters");
+    throw new AuthloomError("CONFIG_ERROR", "authloomNext: `secret` must be at least 32 characters");
   }
   const core = createCore(auth, options);
   const basePath = ("/" + (options.basePath ?? "/api/auth").replace(/^\/+|\/+$/g, "")).replace(/^\/$/, "");
@@ -193,7 +193,7 @@ export function keywardNext(auth: Keyward, options: KeywardNextOptions): Keyward
     return token ? core.validate(i.tenantId, token) : null;
   }
 
-  async function getAuth(input: Request | SessionInput): Promise<KeywardIdentity | null> {
+  async function getAuth(input: Request | SessionInput): Promise<AuthloomIdentity | null> {
     const i = inputOf(input);
     const bt = bearerToken(i.authorization);
     if (bt) {
@@ -240,7 +240,7 @@ export function keywardNext(auth: Keyward, options: KeywardNextOptions): Keyward
   }
 
   function withAuth<C = unknown>(
-    fn: (req: Request, ctx: C & { keyward: KeywardIdentity }) => Response | Promise<Response>,
+    fn: (req: Request, ctx: C & { authloom: AuthloomIdentity }) => Response | Promise<Response>,
     opts: WithAuthOptions<C> = {},
   ): (req: Request, ctx: C) => Promise<Response> {
     return async (req, ctx) => {
@@ -252,9 +252,9 @@ export function keywardNext(auth: Keyward, options: KeywardNextOptions): Keyward
         if (opts.permission) {
           const scope = opts.scope?.(req, ctx);
           const ok = await core.authFor(tenantId).rbac.can(id.userId, opts.permission, scope === undefined ? {} : { scope });
-          if (!ok) throw new KeywardError("FORBIDDEN", "Permission denied");
+          if (!ok) throw new AuthloomError("FORBIDDEN", "Permission denied");
         }
-        const res = await fn(req, { ...(ctx as object), keyward: id } as C & { keyward: KeywardIdentity });
+        const res = await fn(req, { ...(ctx as object), authloom: id } as C & { authloom: AuthloomIdentity });
         if (cookies.length === 0) return res;
         const out = new Response(res.body, { status: res.status, statusText: res.statusText, headers: new Headers(res.headers) });
         for (const c of cookies) out.headers.append("Set-Cookie", c);

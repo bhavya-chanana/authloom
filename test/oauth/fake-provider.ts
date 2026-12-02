@@ -124,7 +124,7 @@ export async function startFakeProvider(alg: "ES256" | "RS256" = "ES256"): Promi
         return json(res, 200, { sub: issued.claims?.sub ?? "sub-1", ...issued.userinfo });
       }
       if (url.pathname === "/user" || url.pathname === "/user/emails") {
-        if (!issued || req.headers["user-agent"] !== "keyward" || req.headers.accept !== "application/vnd.github+json") {
+        if (!issued || req.headers["user-agent"] !== "authloom" || req.headers.accept !== "application/vnd.github+json") {
           return json(res, 401, { message: "bad credentials" });
         }
         if (url.pathname === "/user") return json(res, 200, { id: 4242, login: "octo", ...issued.github?.user });

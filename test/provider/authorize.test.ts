@@ -131,7 +131,7 @@ describe("authorize: authentication", () => {
     const fresh = await signedUp(h, "bob@example.com");
     expect((await h.provider.authorize(url, fresh.session)).type).toBe("redirect");
   });
-  it("prompt=login requires a session created after the signed kw_after marker", async () => {
+  it("prompt=login requires a session created after the signed al_after marker", async () => {
     const { client } = await newClient(h);
     const { session, user } = await signedUp(h);
     const { challenge } = pkce();
@@ -140,7 +140,7 @@ describe("authorize: authentication", () => {
     expect(r1.type).toBe("login");
     const returnTo = new URL(new URL((r1 as { url: string }).url).searchParams.get("returnTo")!);
     expect(returnTo.searchParams.has("prompt")).toBe(false);
-    const kw = returnTo.searchParams.get("kw_after")!;
+    const kw = returnTo.searchParams.get("al_after")!;
     expect(kw).toMatch(/^\d+\.[A-Za-z0-9_-]+$/);
     // The old session does not satisfy it.
     expect((await h.provider.authorize(returnTo, session)).type).toBe("login");
@@ -155,20 +155,20 @@ describe("authorize: authentication", () => {
     const later = await h.auth.createSession(user.id, {}, { amr: ["pwd"] });
     expect((await h.provider.authorize(returnTo, { userId: user.id, authTime: later.session.createdAt, amr: ["pwd"] })).type).toBe("login");
   });
-  it("rejects forged kw_after markers", async () => {
+  it("rejects forged al_after markers", async () => {
     const { client } = await newClient(h);
     const { session } = await signedUp(h);
     const { challenge } = pkce();
     const ts = Math.floor(h.clock.now().getTime() / 1000) - 1000;
     for (const forged of [`${ts}.AAAA`, `${ts}`, `${ts}.`, `.sig`, "abc.def", `${ts}.${"A".repeat(43)}`]) {
-      const r = await h.provider.authorize(authorizeUrl(client.id, { challenge, kw_after: forged }), session);
+      const r = await h.provider.authorize(authorizeUrl(client.id, { challenge, al_after: forged }), session);
       expect(r.type, forged).toBe("login");
     }
     // A marker signed for another client does not verify either.
     const other = await newClient(h);
     const r1 = await h.provider.authorize(authorizeUrl(other.client.id, { challenge, prompt: "login" }), session);
-    const kw = new URL(new URL((r1 as { url: string }).url).searchParams.get("returnTo")!).searchParams.get("kw_after")!;
-    expect((await h.provider.authorize(authorizeUrl(client.id, { challenge, kw_after: kw }), session)).type).toBe("login");
+    const kw = new URL(new URL((r1 as { url: string }).url).searchParams.get("returnTo")!).searchParams.get("al_after")!;
+    expect((await h.provider.authorize(authorizeUrl(client.id, { challenge, al_after: kw }), session)).type).toBe("login");
   });
   it("prompt=login with prompt=none is rejected by combination rules and keeps other prompt values", async () => {
     const { client } = await newClient(h, { firstParty: false });

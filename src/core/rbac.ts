@@ -1,8 +1,8 @@
 import { AdapterConflictError } from "../adapter.js";
 import type { Rbac } from "../config.js";
-import { KeywardError } from "../errors.js";
+import { AuthloomError } from "../errors.js";
 import type { Role } from "../types.js";
-import type { KeywardInternals } from "./context.js";
+import type { AuthloomInternals } from "./context.js";
 
 /** Does a granted permission cover the requested one? Exact, "*", or "a:*" (any depth under "a:"). */
 export function permissionMatches(granted: string, requested: string): boolean {
@@ -12,12 +12,12 @@ export function permissionMatches(granted: string, requested: string): boolean {
 }
 
 /** Roles live in one tenant; assignments may carry a finer `scope` inside it. */
-export function createRbac(internals: KeywardInternals, tenantId: string): Rbac {
+export function createRbac(internals: AuthloomInternals, tenantId: string): Rbac {
   const { adapter, now, crypto } = internals;
 
   async function role(name: string): Promise<Role> {
     const r = await adapter.getRoleByName(tenantId, name);
-    if (!r) throw new KeywardError("ROLE_NOT_FOUND", `Role not found: ${name}`);
+    if (!r) throw new AuthloomError("ROLE_NOT_FOUND", `Role not found: ${name}`);
     return r;
   }
 
@@ -36,7 +36,7 @@ export function createRbac(internals: KeywardInternals, tenantId: string): Rbac 
 
   return {
     async createRole(name, opts) {
-      if (await adapter.getRoleByName(tenantId, name)) throw new KeywardError("ROLE_EXISTS", `Role already exists: ${name}`);
+      if (await adapter.getRoleByName(tenantId, name)) throw new AuthloomError("ROLE_EXISTS", `Role already exists: ${name}`);
       let created: Role;
       try {
         created = await adapter.createRole({
@@ -47,7 +47,7 @@ export function createRbac(internals: KeywardInternals, tenantId: string): Rbac 
           createdAt: now(),
         });
       } catch (e) {
-        if (e instanceof AdapterConflictError) throw new KeywardError("ROLE_EXISTS", `Role already exists: ${name}`);
+        if (e instanceof AdapterConflictError) throw new AuthloomError("ROLE_EXISTS", `Role already exists: ${name}`);
         throw e;
       }
       for (const p of opts?.permissions ?? []) await adapter.addPermissionToRole(created.id, p);
@@ -67,7 +67,7 @@ export function createRbac(internals: KeywardInternals, tenantId: string): Rbac 
     },
     async assignRole(userId, roleName, opts) {
       const r = await role(roleName);
-      if (!(await inTenant(userId))) throw new KeywardError("USER_NOT_FOUND", "User not found");
+      if (!(await inTenant(userId))) throw new AuthloomError("USER_NOT_FOUND", "User not found");
       await adapter.assignRole({ userId, roleId: r.id, scope: opts?.scope ?? null, createdAt: now() });
     },
     async removeRole(userId, roleName, opts) {
@@ -85,7 +85,7 @@ export function createRbac(internals: KeywardInternals, tenantId: string): Rbac 
     },
     can,
     async assert(userId, permission, opts) {
-      if (!(await can(userId, permission, opts))) throw new KeywardError("FORBIDDEN", `Missing permission: ${permission}`);
+      if (!(await can(userId, permission, opts))) throw new AuthloomError("FORBIDDEN", `Missing permission: ${permission}`);
     },
   };
 }

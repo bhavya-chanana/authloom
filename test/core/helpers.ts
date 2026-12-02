@@ -1,19 +1,19 @@
 import { memoryAdapter } from "../../src/adapters/memory/index.js";
-import { createKeyward, generateKeyPairPem } from "../../src/index.js";
-import type { KeywardConfig, KeywardEvent, SessionResult, SignInResult } from "../../src/index.js";
+import { createAuthloom, generateKeyPairPem } from "../../src/index.js";
+import type { AuthloomConfig, AuthloomEvent, SessionResult, SignInResult } from "../../src/index.js";
 
 export const PW = "correct horse battery";
 export const DAY = 86_400_000;
 const pem = generateKeyPairPem().privateKeyPem;
 
-export function setup(over: Partial<KeywardConfig> = {}) {
+export function setup(over: Partial<AuthloomConfig> = {}) {
   let t = Date.UTC(2026, 0, 1);
   const clock = { now: () => new Date(t), advance: (ms: number) => (t += ms) };
-  const events: KeywardEvent[] = [];
+  const events: AuthloomEvent[] = [];
   const magic: { tenantId: string; email: string; token: string; hasUser: boolean }[] = [];
   const mails: { kind: string; tenantId: string; email: string; token: string }[] = [];
   const adapter = memoryAdapter();
-  const auth = createKeyward({
+  const auth = createAuthloom({
     adapter,
     jwt: { issuer: "https://auth.test", audience: "api", privateKeyPem: pem },
     now: clock.now,

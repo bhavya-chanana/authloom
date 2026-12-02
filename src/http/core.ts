@@ -5,8 +5,8 @@
  * returned `HttpResult` (status, headers, Set-Cookie list, JSON / HTML body) back. All routing, CSRF,
  * cookie, MFA, passkey and OIDC-provider logic lives here once.
  */
-import type { AccessTokenClaims, Keyward, KeywardTenant, SignInResult } from "../config.js";
-import { KeywardError, isKeywardError } from "../errors.js";
+import type { AccessTokenClaims, Authloom, AuthloomTenant, SignInResult } from "../config.js";
+import { AuthloomError, isAuthloomError } from "../errors.js";
 import type { OAuth } from "../oauth/types.js";
 import type { EndpointRequest, EndpointResponse, Provider, ProviderSessionInfo, ProviderTenant } from "../provider/types.js";
 import type { PublicUser, Session } from "../types.js";
@@ -58,7 +58,7 @@ export interface CoreOptions {
 
 export interface Core {
   readonly cookieName: string;
-  authFor(tenantId: string | undefined): KeywardTenant;
+  authFor(tenantId: string | undefined): AuthloomTenant;
   /** Handle a request. null = no route matched (let the framework continue). */
   handle(req: HttpRequest, tenantOf: () => string | undefined): Promise<HttpResult | null>;
   /**
@@ -71,7 +71,7 @@ export interface Core {
   readSessionToken(cookieHeader: string | null | undefined): string | null;
 }
 
-const OAUTH_COOKIE = "keyward.oauth";
+const OAUTH_COOKIE = "authloom.oauth";
 const OAUTH_COOKIE_TTL = 600;
 /** Step-up window: sessions younger than this may manage MFA factors without a strong factor. */
 export const RECENT_SESSION_SECONDS = 600;
@@ -84,7 +84,7 @@ interface Ctx {
   tenantId: string | undefined;
   /** Tenant taken from /t/:tenantId for provider routes. */
   urlTenant: string | undefined;
-  auth: KeywardTenant;
+  auth: AuthloomTenant;
   cookies: string[];
   headers: Record<string, string>;
 }
@@ -155,9 +155,9 @@ function relOrAbs(target: string, mutate?: (u: URL) => void): string {
   return rel ? `${u.pathname}${u.search}${u.hash}` : u.toString();
 }
 
-export function createCore(auth: Keyward, options: CoreOptions): Core {
+export function createCore(auth: Authloom, options: CoreOptions): Core {
   if (typeof options?.secret !== "string" || options.secret.length < 32) {
-    throw new KeywardError("CONFIG_ERROR", "keyward: `secret` must be at least 32 characters");
+    throw new AuthloomError("CONFIG_ERROR", "authloom: `secret` must be at least 32 characters");
   }
   const secret = options.secret;
   const ck = resolveCookieConfig(options.cookie, process.env.NODE_ENV === "production");
@@ -168,7 +168,7 @@ export function createCore(auth: Keyward, options: CoreOptions): Core {
   const failureUrl = options.oauthRedirect?.failure ?? "/?error=oauth";
   const tokensEnabled = options.routes?.tokens ?? true;
 
-  const authFor = (tenantId: string | undefined): KeywardTenant => (tenantId ? auth.tenant(tenantId) : auth);
+  const authFor = (tenantId: string | undefined): AuthloomTenant => (tenantId ? auth.tenant(tenantId) : auth);
   const sessAttrs = (maxAge: number): CookieAttrs => ({
     maxAge,
     secure: ck.secure,
@@ -438,9 +438,9 @@ export function createCore(auth: Keyward, options: CoreOptions): Core {
       try {
         const oauth = oauthFor(c);
         const raw = parseCookies(c.req.header("cookie"))[OAUTH_COOKIE];
-        if (!raw) throw new KeywardError("OAUTH_ERROR", "Missing OAuth state");
+        if (!raw) throw new AuthloomError("OAUTH_ERROR", "Missing OAuth state");
         const data = (await verifyJson(secret, raw)) as Record<string, unknown> | null;
-        if (!isObj(data)) throw new KeywardError("OAUTH_ERROR", "Bad OAuth state signature");
+        if (!isObj(data)) throw new AuthloomError("OAUTH_ERROR", "Bad OAuth state signature");
         if (
           data.provider !== provider ||
           typeof data.state !== "string" ||
@@ -449,7 +449,7 @@ export function createCore(auth: Keyward, options: CoreOptions): Core {
           typeof data.exp !== "number" ||
           data.exp < Date.now()
         ) {
-          throw new KeywardError("OAUTH_ERROR", "Invalid or expired OAuth state");
+          throw new AuthloomError("OAUTH_ERROR", "Invalid or expired OAuth state");
         }
         const r = await oauth.handleCallback(
           provider,
@@ -464,7 +464,7 @@ export function createCore(auth: Keyward, options: CoreOptions): Core {
         setSession(c.cookies, r.sessionToken, r.session);
         return redirect(successUrl);
       } catch (e) {
-        return failRedirect(c, isKeywardError(e) ? e.code : "OAUTH_ERROR");
+        return failRedirect(c, isAuthloomError(e) ? e.code : "OAUTH_ERROR");
       }
     });
   }
@@ -477,7 +477,7 @@ export function createCore(auth: Keyward, options: CoreOptions): Core {
     const fromEndpoint = (r: EndpointResponse): HttpResult => mk(r.status, { headers: { ...r.headers }, ...(r.body ? { json: r.body } : {}) });
     const oauthEp = { ...P, oauthEndpoint: true, csrfExempt: true } as const;
 
-    /** The Keyward session of the URL tenant, with cookie hygiene (clear invalid, re-set when extended). */
+    /** The Authloom session of the URL tenant, with cookie hygiene (clear invalid, re-set when extended). */
     async function readSession(c: Ctx): Promise<{ token: string; info: ProviderSessionInfo } | null> {
       const token = sessionToken(c.req);
       if (!token) return null;
@@ -533,7 +533,7 @@ export function createCore(auth: Keyward, options: CoreOptions): Core {
       const token = c.query.get("consent_token");
       if (!token) throw new HttpError(400, "BAD_REQUEST", "Missing consent_token");
       const req = await pt(c).getConsentRequest(token);
-      if (req.userId !== k.userId) throw new KeywardError("FORBIDDEN", "Consent request belongs to another user");
+      if (req.userId !== k.userId) throw new AuthloomError("FORBIDDEN", "Consent request belongs to another user");
       return json(200, req);
     }, P);
     post("/oauth2/consent", async (c) => {
@@ -543,7 +543,7 @@ export function createCore(auth: Keyward, options: CoreOptions): Core {
       if (typeof approved !== "boolean") throw new HttpError(400, "BAD_REQUEST", "Missing or invalid field: approved");
       const p = pt(c);
       const req = await p.getConsentRequest(token);
-      if (req.userId !== k.userId) throw new KeywardError("FORBIDDEN", "Consent request belongs to another user");
+      if (req.userId !== k.userId) throw new AuthloomError("FORBIDDEN", "Consent request belongs to another user");
       const r = await p.submitConsent(token, { approved, userId: k.userId });
       return json(200, { redirectTo: r.url });
     }, P);
@@ -635,7 +635,7 @@ export function createCore(auth: Keyward, options: CoreOptions): Core {
       const er = errorResponse(e);
       if (m.route.oauthEndpoint) {
         const rl = er.status === 429;
-        const body = rl ? { error: "temporarily_unavailable" } : er.status >= 500 || !isKeywardError(e) ? { error: "server_error" } : { error: "invalid_request", error_description: er.body.error.message };
+        const body = rl ? { error: "temporarily_unavailable" } : er.status >= 500 || !isAuthloomError(e) ? { error: "server_error" } : { error: "invalid_request", error_description: er.body.error.message };
         return finish(mk(er.status, { headers: er.headers, json: body }));
       }
       return finish(mk(er.status, { headers: er.headers, json: er.body }));

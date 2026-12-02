@@ -60,7 +60,7 @@ export function resolveCookieConfig(opts: SessionCookieOptions | undefined, defa
   const path = opts?.path ?? "/";
   const domain = opts?.domain;
   const hostPrefixOk = secure && !domain && path === "/";
-  const name = opts?.name ?? (hostPrefixOk ? "__Host-keyward.session" : secure ? "__Secure-keyward.session" : "keyward.session");
+  const name = opts?.name ?? (hostPrefixOk ? "__Host-authloom.session" : secure ? "__Secure-authloom.session" : "authloom.session");
   return { name, secure, path, domain, sameSite: opts?.sameSite === "strict" ? "Strict" : "Lax" };
 }
 

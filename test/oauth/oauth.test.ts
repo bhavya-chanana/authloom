@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { memoryAdapter } from "../../src/adapters/memory/index.js";
-import { createKeyward } from "../../src/index.js";
-import type { Keyward, SessionResult } from "../../src/index.js";
+import { createAuthloom } from "../../src/index.js";
+import type { Authloom, SessionResult } from "../../src/index.js";
 import { createOAuth, github, microsoft, oidc } from "../../src/oauth/index.js";
 import type { OAuth, OAuthCallbackInput, OAuthCallbackResult, OAuthOptions, OAuthProfile, OAuthProvider } from "../../src/oauth/index.js";
 import { startFakeProvider, type CodeOptions, type FakeProvider } from "./fake-provider.js";
@@ -25,7 +25,7 @@ afterAll(async () => fake.close());
 
 function setup(over: Partial<OAuthOptions> = {}, extraProviders: OAuthProvider[] = []) {
   const adapter = memoryAdapter();
-  const auth: Keyward = createKeyward({ adapter, rateLimit: { limiter: false } });
+  const auth: Authloom = createAuthloom({ adapter, rateLimit: { limiter: false } });
   const providers = [
     oidc({ id: "fake", name: "Fake", issuer: fake.issuer, clientId: fake.clientId, clientSecret: fake.clientSecret, redirectUri: REDIRECT, scopes: ["offline"] }),
     ...extraProviders,
@@ -469,7 +469,7 @@ describe("tenants, MFA and events", () => {
   async function tenantSetup() {
     const adapter = memoryAdapter();
     const events: Array<{ type: string; tenantId: string; method?: string }> = [];
-    const auth: Keyward = createKeyward({ adapter, rateLimit: { limiter: false }, hooks: { onEvent: (e) => void events.push(e as never) } });
+    const auth: Authloom = createAuthloom({ adapter, rateLimit: { limiter: false }, hooks: { onEvent: (e) => void events.push(e as never) } });
     await auth.tenants.create({ id: "acme", name: "Acme" });
     const acme = auth.tenant("acme");
     const opts = { providers: [providerFor()], allowInsecureRequests: true, fetch: fake.fetch };
@@ -564,7 +564,7 @@ describe("tenants, MFA and events", () => {
     expect((await s.adapter.getUserById(squatter.user.id))?.mfaEnabled).toBe(false);
   });
 
-  it("createOAuth needs an instance made by createKeyward", () => {
-    expect(() => createOAuth({} as never, { providers: [] })).toThrow(/createKeyward/);
+  it("createOAuth needs an instance made by createAuthloom", () => {
+    expect(() => createOAuth({} as never, { providers: [] })).toThrow(/createAuthloom/);
   });
 });

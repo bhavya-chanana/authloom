@@ -1,11 +1,11 @@
 import { AdapterConflictError } from "../adapter.js";
 import type { MagicLinks } from "../config.js";
-import { KeywardError } from "../errors.js";
+import { AuthloomError } from "../errors.js";
 import type { User } from "../types.js";
-import { addSeconds, toPublicUser, type KeywardInternals } from "./context.js";
+import { addSeconds, toPublicUser, type AuthloomInternals } from "./context.js";
 import { isValidEmail, normalizeEmail } from "./email.js";
 
-export function createMagicLinks(internals: KeywardInternals, tenantId: string): MagicLinks {
+export function createMagicLinks(internals: AuthloomInternals, tenantId: string): MagicLinks {
   const { adapter, config, now, crypto } = internals;
   const hooks = config.hooks ?? {};
   const ttl = config.magicLink?.tokenTtlSeconds ?? 900;
@@ -18,7 +18,7 @@ export function createMagicLinks(internals: KeywardInternals, tenantId: string):
         [ctx.ip ? `magicLink:${tenantId}:ip:${ctx.ip}` : null, `magicLink:${tenantId}:email:${normalized}`],
         tenantId,
       );
-      if (!hooks.sendMagicLink) throw new KeywardError("CONFIG_ERROR", "hooks.sendMagicLink is not configured");
+      if (!hooks.sendMagicLink) throw new AuthloomError("CONFIG_ERROR", "hooks.sendMagicLink is not configured");
       // Everything below is silent: the caller must not learn whether the email exists.
       if (!isValidEmail(normalized)) return;
       const user = await adapter.getUserByEmail(tenantId, normalized);
@@ -50,14 +50,14 @@ export function createMagicLinks(internals: KeywardInternals, tenantId: string):
     },
 
     async verify(token, ctx = {}) {
-      if (typeof token !== "string" || !token) throw new KeywardError("INVALID_TOKEN", "Invalid token");
+      if (typeof token !== "string" || !token) throw new AuthloomError("INVALID_TOKEN", "Invalid token");
       const hash = crypto.sha256Hex(token);
       // Look first so a token of another tenant is not burned by a request that cannot use it.
       const peek = await adapter.getVerificationToken(hash, "magic_link");
-      if (!peek || peek.tenantId !== tenantId) throw new KeywardError("INVALID_TOKEN", "Invalid token");
+      if (!peek || peek.tenantId !== tenantId) throw new AuthloomError("INVALID_TOKEN", "Invalid token");
       const row = await adapter.consumeVerificationToken(hash, "magic_link");
-      if (!row || row.tenantId !== tenantId) throw new KeywardError("INVALID_TOKEN", "Invalid token");
-      if (row.expiresAt.getTime() <= now().getTime()) throw new KeywardError("TOKEN_EXPIRED", "Token expired");
+      if (!row || row.tenantId !== tenantId) throw new AuthloomError("INVALID_TOKEN", "Invalid token");
+      if (row.expiresAt.getTime() <= now().getTime()) throw new AuthloomError("TOKEN_EXPIRED", "Token expired");
 
       let user: User | null;
       if (row.data?.signUp === true) {
@@ -90,8 +90,8 @@ export function createMagicLinks(internals: KeywardInternals, tenantId: string):
         const found = await adapter.getUserById(row.identifier);
         user = found && found.tenantId === tenantId ? found : null;
       }
-      if (!user) throw new KeywardError("INVALID_TOKEN", "Invalid token");
-      if (user.disabledAt) throw new KeywardError("USER_DISABLED", "Account disabled");
+      if (!user) throw new AuthloomError("INVALID_TOKEN", "Invalid token");
+      if (user.disabledAt) throw new AuthloomError("USER_DISABLED", "Account disabled");
 
       if (!user.emailVerifiedAt) {
         const t = now();
