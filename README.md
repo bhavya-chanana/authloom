@@ -110,9 +110,9 @@ import { authloomExpress } from "authloom/express";
 const a = authloomExpress(auth, { secret: process.env.AUTHLOOM_SECRET!, oauth });
 const app = express();
 app.use("/auth", a.router);
-app.get("/me", a.requireAuth, (req, res) => res.json(req.auth));
+app.get("/me", a.requireAuth(), (req, res) => res.json(req.authloom));
 app.post("/posts/:id/publish", a.requirePermission("posts:publish"), handler);
-app.use(a.errorHandler);
+app.use(a.errorHandler());
 ```
 
 ## Next.js
