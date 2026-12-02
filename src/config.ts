@@ -1,12 +1,18 @@
 import type { DatabaseAdapter } from "./adapter.js";
-import type { AuthMethod, Json, MfaFactor, Passkey, PublicUser, RequestContext, Role, Session, Tenant } from "./types.js";
+import type { AuthMethod, Json, MfaFactor, Passkey, PublicApiKey, PublicUser, RequestContext, Role, Session, Tenant } from "./types.js";
 
 /** Pluggable rate limiter. Return allowed=false to reject with RATE_LIMITED. */
 export interface RateLimiter {
   consume(key: string, opts: { limit: number; windowSeconds: number }): Promise<{ allowed: boolean; retryAfterSeconds: number }>;
+  /**
+   * Optional: report whether `consume` would currently be allowed, without counting an attempt.
+   * Used by API-key verification to block an exhausted IP before comparing, while only counting
+   * failures. Limiters without it still count failures but cannot pre-block.
+   */
+  peek?(key: string, opts: { limit: number; windowSeconds: number }): Promise<{ allowed: boolean; retryAfterSeconds: number }>;
 }
 
-export type RateLimitAction = "signIn" | "signUp" | "passwordReset" | "emailVerification" | "magicLink" | "mfa" | "passkey" | "clientAuth";
+export type RateLimitAction = "signIn" | "signUp" | "passwordReset" | "emailVerification" | "magicLink" | "mfa" | "passkey" | "clientAuth" | "apiKey";
 
 /** Every event carries the tenant it happened in. */
 export type AuthloomEvent = { tenantId: string } & (
@@ -25,6 +31,10 @@ export type AuthloomEvent = { tenantId: string } & (
   | { type: "passkey.deleted"; userId: string; passkeyId: string }
   | { type: "token.reuse_detected"; userId: string; familyId: string }
   | { type: "client.token_issued"; clientId: string; userId: string | null; grantType: string }
+  | { type: "api_key.created"; apiKeyId: string; publicId: string; userId: string | null }
+  | { type: "api_key.revoked"; apiKeyId: string; publicId: string; userId: string | null }
+  /** `reason` is for server-side audit only; never expose it to the caller. `publicId` is set when the key string was well formed. */
+  | { type: "api_key.verify_failed"; reason: "malformed" | "unknown" | "bad_secret" | "wrong_tenant" | "revoked" | "expired" | "owner_missing" | "owner_disabled"; publicId: string | null; ip: string | null }
   | { type: "rate_limited"; action: RateLimitAction; key: string }
 );
 
@@ -143,7 +153,7 @@ export interface AuthloomConfig {
   rateLimit?: {
     /** Default: in-memory limiter. Pass false to disable. */
     limiter?: RateLimiter | false;
-    /** Per-action limits. Defaults: signIn 10/15min, signUp 5/hour, passwordReset 5/hour, emailVerification 5/hour, magicLink 5/hour, mfa 10/15min, clientAuth 300/min (per IP on every attempt, per client on failures only). */
+    /** Per-action limits. Defaults: signIn 10/15min, signUp 5/hour, passwordReset 5/hour, emailVerification 5/hour, magicLink 5/hour, mfa 10/15min, clientAuth 300/min (per IP on every attempt, per client on failures only), apiKey 60/min (per IP, failed verifications only). */
     limits?: Partial<Record<RateLimitAction, { limit: number; windowSeconds: number }>>;
   };
   hooks?: {
@@ -265,6 +275,41 @@ export interface Passkeys {
   remove(userId: string, passkeyId: string): Promise<void>;
 }
 
+export interface ApiKeyCreateInput {
+  name: string;
+  /** Owner. Omit for a service key that belongs to nobody. */
+  userId?: string;
+  /** Scope strings; verify() requires every requested scope to be covered ("*" and "a:*" wildcards, like RBAC). Default []. */
+  scopes?: string[];
+  /** Must be in the future. Omit for a key that never expires. */
+  expiresAt?: Date;
+}
+
+export interface ApiKeyVerifyResult {
+  apiKey: PublicApiKey;
+  /** Owner of the key; null for service keys. */
+  userId: string | null;
+  tenantId: string;
+  scopes: string[];
+}
+
+export interface ApiKeys {
+  /** `key` (alk_<publicId>_<secret>) is returned only here; only its hash is stored. */
+  create(input: ApiKeyCreateInput): Promise<{ apiKey: PublicApiKey; key: string }>;
+  /** Includes revoked and expired keys. Never returns secret hashes. */
+  list(opts?: { userId?: string }): Promise<PublicApiKey[]>;
+  /** null when missing or in another tenant. */
+  get(id: string): Promise<PublicApiKey | null>;
+  /** Idempotent. null when missing or in another tenant. */
+  revoke(id: string): Promise<PublicApiKey | null>;
+  /**
+   * Throws INVALID_API_KEY (identical for malformed, unknown, wrong secret, revoked, expired, other tenant,
+   * disabled or deleted owner), INSUFFICIENT_SCOPE, or RATE_LIMITED. With `ip`, failures are counted per IP
+   * (`apiKey` rate-limit action) and an exhausted IP is rejected before any comparison.
+   */
+  verify(key: string, opts?: { scopes?: string[]; ip?: string | null }): Promise<ApiKeyVerifyResult>;
+}
+
 /** Everything that operates inside one tenant. */
 export interface AuthloomTenant {
   readonly tenantId: string;
@@ -317,6 +362,7 @@ export interface AuthloomTenant {
   mfa: Mfa;
   magicLinks: MagicLinks;
   passkeys: Passkeys;
+  apiKeys: ApiKeys;
 }
 
 export interface TenantAdmin {

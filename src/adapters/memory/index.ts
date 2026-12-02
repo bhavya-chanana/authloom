@@ -1,6 +1,7 @@
 import { AdapterConflictError, type DatabaseAdapter } from "../../adapter.js";
 import type {
   Account,
+  ApiKey,
   AuthorizationCode,
   Consent,
   MfaFactor,
@@ -46,6 +47,7 @@ export function memoryAdapter(): DatabaseAdapter {
   const clients = new Map<string, OAuthClient>();
   const codes = new Map<string, AuthorizationCode>(); // keyed by codeHash
   const consents = new Map<string, Consent>(); // keyed by `${userId}\0${clientId}`
+  const apiKeys = new Map<string, ApiKey>();
 
   const find = <T>(m: Map<string, T>, pred: (v: T) => boolean): T | undefined => {
     for (const v of m.values()) if (pred(v)) return v;
@@ -78,6 +80,7 @@ export function memoryAdapter(): DatabaseAdapter {
     removeWhere(passkeys, (p) => p.userId === id);
     removeWhere(codes, (c) => c.userId === id);
     removeWhere(consents, (c) => c.userId === id);
+    removeWhere(apiKeys, (k) => k.userId === id);
   }
 
   function scopedAssignments(userId: string, scope?: string | null): UserRole[] {
@@ -123,6 +126,7 @@ export function memoryAdapter(): DatabaseAdapter {
       removeWhere(sessions, (s) => s.tenantId === id);
       removeWhere(refresh, (t) => t.tenantId === id);
       removeWhere(passkeys, (p) => p.tenantId === id);
+      removeWhere(apiKeys, (k) => k.tenantId === id);
       removeWhere(codes, (c) => c.tenantId === id);
     },
 
@@ -463,6 +467,36 @@ export function memoryAdapter(): DatabaseAdapter {
     },
     async deleteConsent(userId, clientId) {
       consents.delete(consentKey(userId, clientId));
+    },
+
+    // ── API keys ──
+    async createApiKey(key) {
+      if (apiKeys.has(key.id)) throw new AdapterConflictError("API key id exists", "id");
+      if (find(apiKeys, (k) => k.publicId === key.publicId)) throw new AdapterConflictError("API key publicId exists", "publicId");
+      apiKeys.set(key.id, clone(key));
+      return clone(key);
+    },
+    async getApiKeyByPublicId(publicId) {
+      return cloneOrNull(find(apiKeys, (k) => k.publicId === publicId));
+    },
+    async getApiKey(id) {
+      return cloneOrNull(apiKeys.get(id));
+    },
+    async listApiKeys(tenantId, opts) {
+      return sortedCopies(
+        [...apiKeys.values()].filter((k) => k.tenantId === tenantId && (opts?.userId === undefined || k.userId === opts.userId)),
+        (k) => k.id,
+      );
+    },
+    async touchApiKey(id, lastUsedAt) {
+      const k = apiKeys.get(id);
+      if (k && (k.lastUsedAt === null || k.lastUsedAt.getTime() < lastUsedAt.getTime())) k.lastUsedAt = new Date(lastUsedAt);
+    },
+    async revokeApiKey(id, revokedAt) {
+      const k = apiKeys.get(id);
+      if (!k) return null;
+      if (k.revokedAt === null) k.revokedAt = new Date(revokedAt);
+      return clone(k);
     },
   };
 }

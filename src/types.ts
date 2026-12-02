@@ -219,6 +219,26 @@ export interface Consent {
   updatedAt: Date;
 }
 
+/** A machine-to-machine credential (`alk_<publicId>_<secret>`). Owned by a user or, with userId null, by nobody (service key). */
+export interface ApiKey {
+  id: string;
+  tenantId: string;
+  userId: string | null;
+  name: string;
+  /** 12 random base62 chars, globally unique. Part of the key string; safe to log and display. */
+  publicId: string;
+  /** SHA-256 hex of the secret part. The secret itself is never stored. */
+  secretHash: string;
+  scopes: string[];
+  expiresAt: Date | null;
+  lastUsedAt: Date | null;
+  revokedAt: Date | null;
+  createdAt: Date;
+}
+
+/** ApiKey shape returned by public core APIs: never includes the secret hash. */
+export type PublicApiKey = Omit<ApiKey, "secretHash">;
+
 /** Request metadata passed from framework adapters into core. */
 export interface RequestContext {
   ip?: string | null;

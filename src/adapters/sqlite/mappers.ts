@@ -1,6 +1,7 @@
 import { AdapterConflictError } from "../../adapter.js";
 import type {
   Account,
+  ApiKey,
   AuthMethod,
   AuthorizationCode,
   ClientAuthMethod,
@@ -29,6 +30,7 @@ const COLUMN_FIELDS: Record<string, string> = {
   token_hash: "tokenHash",
   name: "name",
   code_hash: "codeHash",
+  public_id: "publicId",
 };
 
 /** Maps a SQLite unique violation to AdapterConflictError; rethrows everything else unchanged. */
@@ -214,4 +216,18 @@ export const mapConsent = (r: Row): Consent => ({
   scopes: parse<string[]>(r.scopes, []),
   createdAt: reqDate(r.created_at),
   updatedAt: reqDate(r.updated_at),
+});
+
+export const mapApiKey = (r: Row): ApiKey => ({
+  id: r.id as string,
+  tenantId: r.tenant_id as string,
+  userId: str(r.user_id),
+  name: r.name as string,
+  publicId: r.public_id as string,
+  secretHash: r.secret_hash as string,
+  scopes: parse<string[]>(r.scopes, []),
+  expiresAt: date(r.expires_at),
+  lastUsedAt: date(r.last_used_at),
+  revokedAt: date(r.revoked_at),
+  createdAt: reqDate(r.created_at),
 });

@@ -34,7 +34,7 @@
  */
 import type { AccessTokenClaims, Authloom } from "../config.js";
 import { createCore } from "../http/core.js";
-import type { CoreOptions, HttpRequest, HttpResult, Identity } from "../http/core.js";
+import type { ApiKeyIdentity, CoreOptions, HttpRequest, HttpResult, Identity } from "../http/core.js";
 import { bearerToken } from "../http/cookies.js";
 import { HttpError, errorResponse } from "../http/errors.js";
 import { AuthloomError } from "../errors.js";
@@ -69,6 +69,17 @@ export interface WithAuthOptions<C> {
   scope?: (req: Request, ctx: C) => string | null | undefined;
 }
 
+export interface WithApiOptions {
+  /** Scopes the caller must hold (API key scopes, or the access token's `scope` claim when present). */
+  scopes?: string[];
+}
+
+/** What withApiKey / withApiAuth hand to the handler. `apiKey` is set for API-key callers; `authloom` for any caller with a user. */
+export interface ApiContext {
+  apiKey?: ApiKeyIdentity;
+  authloom?: AuthloomIdentity;
+}
+
 export interface MiddlewareOptions {
   /** Which paths need a signed-in user. Default: everything except the auth API itself. */
   protect?: (pathname: string) => boolean;
@@ -82,6 +93,16 @@ export interface AuthloomNext {
   handler: (req: Request) => Promise<Response>;
   getSession: (input: Request | SessionInput) => Promise<{ user: PublicUser; session: Session } | null>;
   getAuth: (input: Request | SessionInput) => Promise<AuthloomIdentity | null>;
+  /** Route wrapper for machine callers authenticating with an API key (`Authorization: Bearer alk_...` or `X-API-Key`). */
+  withApiKey: <C = unknown>(
+    handler: (req: Request, ctx: C & ApiContext) => Response | Promise<Response>,
+    opts?: WithApiOptions,
+  ) => (req: Request, ctx: C) => Promise<Response>;
+  /** Like withApiKey but also accepts an authloom access token in `Authorization: Bearer`. */
+  withApiAuth: <C = unknown>(
+    handler: (req: Request, ctx: C & ApiContext) => Response | Promise<Response>,
+    opts?: WithApiOptions,
+  ) => (req: Request, ctx: C) => Promise<Response>;
   middleware: (opts?: MiddlewareOptions) => (req: Request) => Promise<Response | undefined>;
   withAuth: <C = unknown>(
     handler: (req: Request, ctx: C & { authloom: AuthloomIdentity }) => Response | Promise<Response>,
@@ -267,7 +288,25 @@ export function authloomNext(auth: Authloom, options: AuthloomNextOptions): Auth
     };
   }
 
-  return { handler, getSession, getAuth, middleware, withAuth };
+  const withApi =
+    (allowToken: boolean) =>
+    <C = unknown>(
+      fn: (req: Request, ctx: C & ApiContext) => Response | Promise<Response>,
+      opts: WithApiOptions = {},
+    ): ((req: Request, ctx: C) => Promise<Response>) =>
+    async (req, ctx) => {
+      try {
+        const r = await core.authenticateApi(toHttp(req, {}, "/"), tenantOf(req), { allowToken, ...(opts.scopes ? { scopes: opts.scopes } : {}) });
+        const apiCtx: ApiContext = {};
+        if (r.apiKey) apiCtx.apiKey = r.apiKey;
+        if (r.identity) apiCtx.authloom = r.identity;
+        return await fn(req, { ...(ctx as object), ...apiCtx } as C & ApiContext);
+      } catch (e) {
+        return errResponse(e);
+      }
+    };
+
+  return { handler, getSession, getAuth, middleware, withAuth, withApiKey: withApi(false), withApiAuth: withApi(true) };
 }
 
 /**

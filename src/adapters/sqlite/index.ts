@@ -34,6 +34,7 @@ import {
   mapAccount,
   mapAuthCode,
   mapClient,
+  mapApiKey,
   mapConsent,
   mapMfaFactor,
   mapPasskey,
@@ -508,6 +509,26 @@ export function sqliteAdapter(opts: SqliteAdapterOptions): DatabaseAdapter {
     async deleteConsent(userId, clientId) {
       write(`DELETE FROM ${T("consents")} WHERE user_id = ? AND client_id = ?`, [userId, clientId]);
     },
+
+    // ── API keys
+    createApiKey: async (k) =>
+      insert(
+        `INSERT INTO ${T("api_keys")} (id, tenant_id, user_id, name, public_id, secret_hash, scopes, expires_at, last_used_at, revoked_at, created_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING *`,
+        [k.id, k.tenantId, k.userId, k.name, k.publicId, k.secretHash, jsonText(k.scopes), ms(k.expiresAt), ms(k.lastUsedAt), ms(k.revokedAt), ms(k.createdAt)],
+        mapApiKey,
+      ),
+    getApiKeyByPublicId: async (publicId) => one(`SELECT * FROM ${T("api_keys")} WHERE public_id = ?`, [publicId], mapApiKey),
+    getApiKey: async (id) => one(`SELECT * FROM ${T("api_keys")} WHERE id = ?`, [id], mapApiKey),
+    listApiKeys: async (tenantId, o) =>
+      o?.userId !== undefined
+        ? many(`SELECT * FROM ${T("api_keys")} WHERE tenant_id = ? AND user_id = ? ORDER BY created_at, id`, [tenantId, o.userId], mapApiKey)
+        : many(`SELECT * FROM ${T("api_keys")} WHERE tenant_id = ? ORDER BY created_at, id`, [tenantId], mapApiKey),
+    async touchApiKey(id, lastUsedAt) {
+      write(`UPDATE ${T("api_keys")} SET last_used_at = ? WHERE id = ? AND (last_used_at IS NULL OR last_used_at < ?)`, [ms(lastUsedAt), id, ms(lastUsedAt)]);
+    },
+    revokeApiKey: async (id, revokedAt) =>
+      one(`UPDATE ${T("api_keys")} SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ? RETURNING *`, [ms(revokedAt), id], mapApiKey),
   };
   return adapter;
 }

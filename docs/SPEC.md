@@ -182,6 +182,7 @@ All IDs are strings (UUIDv7, generated in core so every adapter behaves the same
 - `oauth_clients` (phase 4): id (client_id), tenant_id, name, secret_hash, redirect_uris, post_logout_redirect_uris, grant_types, scopes, token_endpoint_auth_method, first_party, created_at.
 - `authorization_codes` (phase 4): code_hash, client_id, user_id, tenant_id, redirect_uri, scope, code_challenge, nonce, auth_time, amr, expires_at.
 - `consents` (phase 4): user_id, client_id, scopes, created_at, updated_at.
+- `api_keys` (phase 6): id, tenant_id, user_id (nullable: service keys), name, public_id (unique), secret_hash (SHA-256 of the secret part; the secret is shown once), scopes, expires_at, last_used_at, revoked_at, created_at. Deleting the tenant or user cascades.
 - Postgres: tables live in a dedicated schema (default `authloom`, configurable). MongoDB and SQLite: one collection or table per entity with a configurable prefix (default `authloom_`).
 
 ### 3.4 Security baseline

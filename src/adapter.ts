@@ -1,5 +1,6 @@
 import type {
   Account,
+  ApiKey,
   AuthorizationCode,
   Consent,
   MfaFactor,
@@ -30,7 +31,7 @@ import type {
  * - Tenant isolation: lookups by natural key take a tenantId and only match inside that tenant.
  *   Lookups by id or hash return the record wherever it lives; core checks record.tenantId.
  * - Deleting a parent cascades: tenant → everything in it; user → accounts, sessions, refresh
- *   tokens, role assignments, MFA factors, recovery codes, passkeys, authorization codes, consents;
+ *   tokens, role assignments, MFA factors, recovery codes, passkeys, authorization codes, consents, API keys;
  *   role → its permissions and assignments; client → its authorization codes, consents and refresh tokens.
  * - List methods return a deterministic order (createdAt ascending, then id), except listUsers,
  *   which orders by id ascending so `after` works as a keyset cursor (ids are UUIDv7).
@@ -171,6 +172,22 @@ export interface DatabaseAdapter {
   getConsent(userId: string, clientId: string): Promise<Consent | null>;
   listConsentsByUser(userId: string): Promise<Consent[]>;
   deleteConsent(userId: string, clientId: string): Promise<void>;
+
+  // ── API keys ────────────────────────────────────────────
+  /** Unique on id and on publicId (conflict field "publicId"). */
+  createApiKey(key: ApiKey): Promise<ApiKey>;
+  /** Lookup by the public part of the key, wherever it lives; core checks tenantId. */
+  getApiKeyByPublicId(publicId: string): Promise<ApiKey | null>;
+  getApiKey(id: string): Promise<ApiKey | null>;
+  /** createdAt ascending, then id. With userId, only keys owned by that user. Includes revoked and expired keys. */
+  listApiKeys(tenantId: string, opts?: { userId?: string }): Promise<ApiKey[]>;
+  /** Monotonic: sets lastUsedAt only when it is null or earlier than `lastUsedAt`. Missing key is a no-op. */
+  touchApiKey(id: string, lastUsedAt: Date): Promise<void>;
+  /**
+   * Sets revokedAt only when the key is not yet revoked (the first revocation time wins).
+   * Returns the key as stored afterwards (already-revoked keys come back unchanged), or null if missing.
+   */
+  revokeApiKey(id: string, revokedAt: Date): Promise<ApiKey | null>;
 }
 
 /** Thrown by adapters when a unique constraint is violated. */

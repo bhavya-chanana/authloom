@@ -102,6 +102,25 @@ const { challengeId, options } = await auth.passkeys.startRegistration(userId);
 await auth.passkeys.finishRegistration(userId, challengeId, browserResponse);
 ```
 
+## API keys
+
+Machine-to-machine credentials, per tenant, owned by a user or by nobody (a service key). The key (`alk_<publicId>_<secret>`) is returned once by `create`; only a SHA-256 hash of the secret is stored. Keys carry scopes and an optional expiry, are revocable, and track `lastUsedAt` (written at most once a minute).
+
+```ts
+const { apiKey, key } = await auth.apiKeys.create({ name: "ci", userId: user.id, scopes: ["posts:read"], expiresAt });
+// show `key` to the user once; it cannot be recovered
+const { userId, tenantId, scopes } = await auth.apiKeys.verify(key, { scopes: ["posts:read"], ip: req.ip });
+await auth.apiKeys.list({ userId: user.id }); // never includes hashes
+await auth.apiKeys.revoke(apiKey.id);
+
+// Express: Authorization: Bearer alk_... or X-API-Key
+app.get("/v1/posts", kw.requireApiKey({ scopes: ["posts:read"] }), handler); // req.authloomApiKey (+ req.authloom for owned keys)
+app.get("/v1/me", kw.requireApiAuth(), handler); // API key or access token
+// Next.js: kw.withApiKey(handler, { scopes }) / kw.withApiAuth(handler, { scopes })
+```
+
+`verify` throws the same `INVALID_API_KEY` (401) for malformed, unknown, wrong-secret, revoked, expired, other-tenant and disabled-owner keys, and `INSUFFICIENT_SCOPE` (403) for a valid key without the scopes. Failed attempts are rate limited per IP (`apiKey` action, 60 per minute by default). Scopes support the same `*` and `a:*` wildcards as RBAC. When scopes are required, `requireApiAuth` checks them against the access token's `scope` claim, and a token without one gets 403. Leave `scopes` out on routes that should accept plain first-party user tokens, and check permissions there with RBAC.
+
 ## OAuth login
 
 ```ts

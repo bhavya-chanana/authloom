@@ -1,5 +1,7 @@
 import { errorStatus, isAuthloomError } from "../errors.js";
 
+export const BEARER_CHALLENGE = 'Bearer realm="authloom"';
+
 /** An HTTP-level failure raised by the adapters themselves (bad input, CSRF, step-up...). */
 export class HttpError extends Error {
   constructor(
@@ -24,6 +26,8 @@ export function errorResponse(err: unknown): ErrorResponse {
     const headers: Record<string, string> = {};
     const ra = err.details?.retryAfterSeconds;
     if (err.code === "RATE_LIMITED" && typeof ra === "number") headers["Retry-After"] = String(Math.ceil(ra));
+    if (err.code === "INVALID_API_KEY") headers["WWW-Authenticate"] = BEARER_CHALLENGE;
+    if (err.code === "INSUFFICIENT_SCOPE") headers["WWW-Authenticate"] = `${BEARER_CHALLENGE}, error="insufficient_scope"`;
     return { status: errorStatus[err.code], headers, body: { error: { code: err.code, message: err.message } } };
   }
   if (err instanceof HttpError) {

@@ -9,6 +9,7 @@ export const DEFAULT_LIMITS: Record<RateLimitAction, { limit: number; windowSeco
   mfa: { limit: 10, windowSeconds: 900 },
   passkey: { limit: 20, windowSeconds: 900 },
   clientAuth: { limit: 300, windowSeconds: 60 },
+  apiKey: { limit: 60, windowSeconds: 60 },
 };
 
 /** Fixed-window in-memory limiter. Single-process only. */
@@ -30,6 +31,12 @@ export function memoryRateLimiter(now: () => Date = () => new Date()): RateLimit
       }
       b.count++;
       return { allowed: true, retryAfterSeconds: 0 };
+    },
+    async peek(key, { limit }) {
+      const t = now().getTime();
+      const b = buckets.get(key);
+      if (!b || b.resetAt <= t || b.count < limit) return { allowed: true, retryAfterSeconds: 0 };
+      return { allowed: false, retryAfterSeconds: Math.max(1, Math.ceil((b.resetAt - t) / 1000)) };
     },
   };
 }

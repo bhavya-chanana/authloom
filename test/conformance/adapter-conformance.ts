@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AdapterConflictError, type DatabaseAdapter } from "../../src/adapter.js";
 import type {
   Account,
+  ApiKey,
   AuthorizationCode,
   Consent,
   MfaFactor,
@@ -177,6 +178,20 @@ const mkCode = (u: User, clientId: string, o: Partial<AuthorizationCode> = {}): 
   expiresAt: at(60_000),
   usedAt: null,
   familyId: null,
+  createdAt: at(0),
+  ...o,
+});
+const mkApiKey = (tenantId: string, o: Partial<ApiKey> = {}): ApiKey => ({
+  id: id(),
+  tenantId,
+  userId: null,
+  name: "key",
+  publicId: id().replace(/-/g, "").slice(0, 12),
+  secretHash: "a".repeat(64),
+  scopes: [],
+  expiresAt: null,
+  lastUsedAt: null,
+  revokedAt: null,
   createdAt: at(0),
   ...o,
 });
@@ -1077,6 +1092,106 @@ export function runAdapterConformance(
         const saved = await a.upsertConsent(mkConsent(u.id, c.id, { scopes: ["a"] }));
         saved.scopes.push("mutated");
         expect((await a.getConsent(u.id, c.id))!.scopes).toEqual(["a"]);
+      });
+    });
+
+    describe("API keys", () => {
+      it("creates and reads by id and by publicId, round-tripping every field", async () => {
+        const u = await user();
+        const k = mkApiKey(t.id, {
+          userId: u.id,
+          name: "ci",
+          scopes: ["read:posts", "write:*"],
+          expiresAt: at(9_000),
+          lastUsedAt: at(5),
+          revokedAt: at(7),
+          createdAt: at(1),
+        });
+        expect(await a.createApiKey(k)).toEqual(k);
+        expect(await a.getApiKey(k.id)).toEqual(k);
+        expect(await a.getApiKeyByPublicId(k.publicId)).toEqual(k);
+      });
+      it("round-trips a service key (null owner, no expiry) and empty scopes", async () => {
+        const k = mkApiKey(t.id);
+        const saved = await a.createApiKey(k);
+        expect(saved.userId).toBeNull();
+        expect(saved.expiresAt).toBeNull();
+        expect(saved.scopes).toEqual([]);
+        expect(await a.getApiKey(k.id)).toEqual(k);
+      });
+      it("missing lookups return null", async () => {
+        expect(await a.getApiKey(id())).toBeNull();
+        expect(await a.getApiKeyByPublicId("nope")).toBeNull();
+      });
+      it("rejects duplicate id and duplicate publicId (globally, across tenants)", async () => {
+        const k = await a.createApiKey(mkApiKey(t.id));
+        await expectConflict(a.createApiKey(mkApiKey(t.id, { id: k.id })), "id");
+        await expectConflict(a.createApiKey(mkApiKey(t.id, { publicId: k.publicId })), "publicId");
+        const other = await a.createTenant(mkTenant());
+        await expectConflict(a.createApiKey(mkApiKey(other.id, { publicId: k.publicId })), "publicId");
+      });
+      it("lists a tenant's keys in createdAt order, optionally by owner, never across tenants", async () => {
+        const u1 = await user();
+        const u2 = await user();
+        const other = await a.createTenant(mkTenant());
+        const k2 = await a.createApiKey(mkApiKey(t.id, { userId: u2.id, createdAt: at(2) }));
+        const k1 = await a.createApiKey(mkApiKey(t.id, { userId: u1.id, createdAt: at(1) }));
+        const k3 = await a.createApiKey(mkApiKey(t.id, { createdAt: at(3) }));
+        await a.createApiKey(mkApiKey(other.id, { createdAt: at(0) }));
+        expect((await a.listApiKeys(t.id)).map((k) => k.id)).toEqual([k1.id, k2.id, k3.id]);
+        expect((await a.listApiKeys(t.id, { userId: u2.id })).map((k) => k.id)).toEqual([k2.id]);
+        expect(await a.listApiKeys(t.id, { userId: id() })).toEqual([]);
+      });
+      it("touchApiKey only moves lastUsedAt forward; missing is a no-op", async () => {
+        const k = await a.createApiKey(mkApiKey(t.id));
+        await a.touchApiKey(k.id, at(100));
+        expect((await a.getApiKey(k.id))!.lastUsedAt!.getTime()).toBe(at(100).getTime());
+        await a.touchApiKey(k.id, at(50));
+        expect((await a.getApiKey(k.id))!.lastUsedAt!.getTime()).toBe(at(100).getTime());
+        await a.touchApiKey(k.id, at(200));
+        expect((await a.getApiKey(k.id))!.lastUsedAt!.getTime()).toBe(at(200).getTime());
+        await a.touchApiKey(id(), at(1));
+      });
+      it("revokeApiKey sets revokedAt once (first wins) and returns the stored row; missing returns null", async () => {
+        const k = await a.createApiKey(mkApiKey(t.id));
+        const first = await a.revokeApiKey(k.id, at(10));
+        expect(first!.revokedAt!.getTime()).toBe(at(10).getTime());
+        expect(first!.secretHash).toBe(k.secretHash);
+        const again = await a.revokeApiKey(k.id, at(99));
+        expect(again!.revokedAt!.getTime()).toBe(at(10).getTime());
+        expect((await a.getApiKey(k.id))!.revokedAt!.getTime()).toBe(at(10).getTime());
+        expect(await a.revokeApiKey(id(), at(1))).toBeNull();
+      });
+      it("deleting a user removes that user's keys but keeps service keys and other users' keys", async () => {
+        const u1 = await user();
+        const u2 = await user();
+        const mine = await a.createApiKey(mkApiKey(t.id, { userId: u1.id }));
+        const theirs = await a.createApiKey(mkApiKey(t.id, { userId: u2.id }));
+        const service = await a.createApiKey(mkApiKey(t.id));
+        await a.deleteUser(u1.id);
+        expect(await a.getApiKey(mine.id)).toBeNull();
+        expect(await a.getApiKeyByPublicId(mine.publicId)).toBeNull();
+        expect(await a.getApiKey(theirs.id)).not.toBeNull();
+        expect(await a.getApiKey(service.id)).not.toBeNull();
+      });
+      it("deleting a tenant removes its keys (owned and service) and leaves other tenants'", async () => {
+        const other = await a.createTenant(mkTenant());
+        const u = await user();
+        const owned = await a.createApiKey(mkApiKey(t.id, { userId: u.id }));
+        const service = await a.createApiKey(mkApiKey(t.id));
+        const keep = await a.createApiKey(mkApiKey(other.id));
+        await a.deleteTenant(t.id);
+        expect(await a.getApiKey(owned.id)).toBeNull();
+        expect(await a.getApiKey(service.id)).toBeNull();
+        expect(await a.getApiKey(keep.id)).not.toBeNull();
+        expect(await a.listApiKeys(t.id)).toEqual([]);
+      });
+      it("returns copies", async () => {
+        const saved = await a.createApiKey(mkApiKey(t.id, { scopes: ["a"] }));
+        saved.scopes.push("mutated");
+        expect((await a.getApiKey(saved.id))!.scopes).toEqual(["a"]);
+        (await a.getApiKey(saved.id))!.scopes.push("x");
+        expect((await a.getApiKey(saved.id))!.scopes).toEqual(["a"]);
       });
     });
   });
