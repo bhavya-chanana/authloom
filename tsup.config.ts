@@ -11,6 +11,7 @@ export default defineConfig({
     "oauth/index": "src/oauth/index.ts",
     "next/index": "src/next/index.ts",
     "provider/index": "src/provider/index.ts",
+    "resource/index": "src/resource/index.ts",
   },
   format: ["esm", "cjs"],
   dts: true,

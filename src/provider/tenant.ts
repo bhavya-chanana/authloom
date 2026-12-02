@@ -54,7 +54,8 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
   const { adapter, crypto } = internals;
   const config = internals.config;
   const issuer = internals.issuerFor(tenantId)!;
-  const secret = config.secret!;
+  // With a rotated secret list the current (first) secret signs short-lived provider state.
+  const secret = Array.isArray(config.secret) ? config.secret[0]! : config.secret!;
   const now = () => internals.now();
   const accessAudience = options.accessTokenAudience ?? config.jwt!.audience;
   const accessTtl = options.accessTokenTtlSeconds ?? config.jwt!.accessTokenTtlSeconds ?? 900;

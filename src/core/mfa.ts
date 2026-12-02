@@ -18,7 +18,7 @@ const newRecoveryCode = () => {
 export function createMfa(internals: AuthloomInternals, tenantId: string): Mfa {
   const { adapter } = internals;
   let box: SecretBox | null = null;
-  const getBox = () => (box ??= createSecretBox(internals.config.secret));
+  const getBox = () => (box ??= createSecretBox(internals.config.secret, "totp", internals.config.kms));
 
   async function getUser(userId: string): Promise<User> {
     const u = await adapter.getUserById(userId);
@@ -45,7 +45,7 @@ export function createMfa(internals: AuthloomInternals, tenantId: string): Mfa {
   async function matchTotp(userId: string, code: string, now: Date): Promise<MfaFactor | null> {
     const factors = (await adapter.listMfaFactors(userId)).filter((f) => f.confirmedAt && f.type === "totp");
     for (const f of factors) {
-      const step = verifyTotp(base32Decode(getBox().decrypt(f.secret)), code, now);
+      const step = verifyTotp(base32Decode(await getBox().decrypt(f.secret)), code, now);
       if (step === null) continue;
       const advanced = await adapter.advanceMfaFactorStep(f.id, step);
       return advanced; // null: replay
@@ -64,7 +64,7 @@ export function createMfa(internals: AuthloomInternals, tenantId: string): Mfa {
         id: internals.crypto.generateId(t.getTime()),
         userId,
         type: "totp",
-        secret: b.encrypt(secret),
+        secret: await b.encrypt(secret),
         label: opts.label ?? null,
         confirmedAt: null,
         lastUsedStep: null,
@@ -82,7 +82,7 @@ export function createMfa(internals: AuthloomInternals, tenantId: string): Mfa {
       const f = await adapter.getMfaFactor(factorId);
       if (!f || f.userId !== userId || f.confirmedAt) throw new AuthloomError("INVALID_REQUEST", "Factor cannot be confirmed");
       const now = internals.now();
-      const step = verifyTotp(base32Decode(getBox().decrypt(f.secret)), code, now);
+      const step = verifyTotp(base32Decode(await getBox().decrypt(f.secret)), code, now);
       if (step === null || !(await adapter.advanceMfaFactorStep(f.id, step))) {
         throw new AuthloomError("INVALID_MFA_CODE", "Invalid code");
       }

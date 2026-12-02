@@ -51,11 +51,15 @@ import type { OAuth } from "../oauth/types.js";
 import type { Provider } from "../provider/types.js";
 import type { AccessTokenClaims } from "../config.js";
 import type { PublicUser, Session } from "../types.js";
+import { ResourceServerError } from "../resource/index.js";
+import type { ResourceServer, VerifiedToken, VerifyOptions } from "../resource/index.js";
 
 declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
   namespace Express {
     interface Request {
+      /** Set by `requireToken()`: the verified access token. */
+      authloomToken?: VerifiedToken;
       authloom?: {
         userId: string;
         /** Present for Bearer access-token auth. */
@@ -195,4 +199,30 @@ export function authloomExpress(auth: Authloom, options: AuthloomExpressOptions)
   router.use(errorHandler());
 
   return { router, requireAuth, optionalAuth, requirePermission, errorHandler };
+}
+
+/**
+ * Protects an API route with a Bearer access token verified by a resource server (`authloom/resource`).
+ * Sets `req.authloomToken`. Answers 401 `invalid_token` / 403 `insufficient_scope` with an RFC 6750
+ * `WWW-Authenticate` header and a JSON body `{ error, error_description }`. Unexpected failures (such as an
+ * unreachable JWKS endpoint) go to `next(err)` and never let the request through.
+ */
+export function requireToken(rs: ResourceServer, opts?: VerifyOptions): RequestHandler {
+  if (opts?.anyScopes && opts.anyScopes.length === 0) throw new Error("requireToken: `anyScopes` must not be empty");
+  return (req, res, next) => {
+    (async () => {
+      req.authloomToken = await rs.verify(rs.fromRequest(req), opts);
+    })().then(
+      () => next(),
+      (err: unknown) => {
+        if (err instanceof ResourceServerError) {
+          res.setHeader("WWW-Authenticate", err.wwwAuthenticate);
+          res.setHeader("Cache-Control", "no-store");
+          res.status(err.status).json(err.body);
+          return;
+        }
+        next(err);
+      },
+    );
+  };
 }

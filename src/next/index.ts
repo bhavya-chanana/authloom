@@ -40,6 +40,8 @@ import { HttpError, errorResponse } from "../http/errors.js";
 import { AuthloomError } from "../errors.js";
 import type { OAuth } from "../oauth/types.js";
 import type { PublicUser, Session } from "../types.js";
+import { ResourceServerError } from "../resource/index.js";
+import type { ResourceServer, VerifiedToken, VerifyOptions } from "../resource/index.js";
 
 export interface AuthloomNextOptions extends Omit<CoreOptions, "oauth"> {
   oauth?: OAuth | ((tenantId: string | undefined) => OAuth);
@@ -266,4 +268,34 @@ export function authloomNext(auth: Authloom, options: AuthloomNextOptions): Auth
   }
 
   return { handler, getSession, getAuth, middleware, withAuth };
+}
+
+/**
+ * Protects a route handler with a Bearer access token verified by a resource server (`authloom/resource`).
+ * The handler receives the verified token as its second argument (the route context follows as the third).
+ * Answers 401 `invalid_token` / 403 `insufficient_scope` with an RFC 6750 `WWW-Authenticate` header and a JSON
+ * body `{ error, error_description }`. Unexpected failures (such as an unreachable JWKS endpoint) are rethrown
+ * and never let the request through.
+ */
+export function withToken<C = unknown>(
+  rs: ResourceServer,
+  handler: (req: Request, token: VerifiedToken, ctx: C) => Response | Promise<Response>,
+  opts?: VerifyOptions,
+): (req: Request, ctx: C) => Promise<Response> {
+  if (opts?.anyScopes && opts.anyScopes.length === 0) throw new Error("withToken: `anyScopes` must not be empty");
+  return async (req, ctx) => {
+    let token: VerifiedToken;
+    try {
+      token = await rs.verify(rs.fromRequest(req), opts);
+    } catch (e) {
+      if (e instanceof ResourceServerError) {
+        return new Response(JSON.stringify(e.body), {
+          status: e.status,
+          headers: { "Content-Type": "application/json; charset=utf-8", "WWW-Authenticate": e.wwwAuthenticate, "Cache-Control": "no-store" },
+        });
+      }
+      throw e;
+    }
+    return handler(req, token, ctx);
+  };
 }
