@@ -1,9 +1,14 @@
-import { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync as Db } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { AdapterConflictError } from "../../src/adapter.js";
 import { migrations, sqliteAdapter } from "../../src/adapters/sqlite/index.js";
 import type { Tenant, User } from "../../src/types.js";
 import { runAdapterConformance } from "./adapter-conformance.js";
+
+// node:sqlite ships with Node 22.5+. On older runtimes (CI still runs Node 20) skip the suite.
+const sqliteModule = await import("node:sqlite").catch(() => null);
+const DatabaseSync = sqliteModule?.DatabaseSync as typeof Db;
+const suite = sqliteModule ? describe : describe.skip;
 
 const now = new Date("2026-01-01T00:00:00.000Z");
 const tenant = (id = "t1"): Tenant => ({ id, name: id, metadata: {}, createdAt: now, updatedAt: now });
@@ -21,12 +26,12 @@ const user = (id: string, tenantId = "t1"): User => ({
   createdAt: now,
   updatedAt: now,
 });
-const tableNames = (db: DatabaseSync): string[] =>
+const tableNames = (db: Db): string[] =>
   (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as Array<{ name: string }>).map((r) => r.name);
-const count = (db: DatabaseSync, table: string): number =>
+const count = (db: Db, table: string): number =>
   (db.prepare(`SELECT count(*) AS n FROM "${table}"`).get() as { n: number }).n;
 
-describe("sqlite adapter", () => {
+suite("sqlite adapter", () => {
   runAdapterConformance("sqlite", async () => {
     const database = new DatabaseSync(":memory:");
     const adapter = sqliteAdapter({ database });
