@@ -1,36 +1,45 @@
 import type { DatabaseAdapter } from "./adapter.js";
-import type { PublicUser, RequestContext, Session } from "./types.js";
+import type { AuthMethod, Json, MfaFactor, Passkey, PublicUser, RequestContext, Role, Session, Tenant } from "./types.js";
 
 /** Pluggable rate limiter. Return allowed=false to reject with RATE_LIMITED. */
 export interface RateLimiter {
   consume(key: string, opts: { limit: number; windowSeconds: number }): Promise<{ allowed: boolean; retryAfterSeconds: number }>;
 }
 
-export type RateLimitAction = "signIn" | "signUp" | "passwordReset" | "emailVerification";
+export type RateLimitAction = "signIn" | "signUp" | "passwordReset" | "emailVerification" | "magicLink" | "mfa";
 
-export type KeywardEvent =
-  | { type: "user.signed_up"; userId: string; ctx: RequestContext }
-  | { type: "user.signed_in"; userId: string; method: "password" | "oauth"; ctx: RequestContext }
+/** Every event carries the tenant it happened in. */
+export type KeywardEvent = { tenantId: string } & (
+  | { type: "user.signed_up"; userId: string; method: "password" | "oauth" | "magic_link"; ctx: RequestContext }
+  | { type: "user.signed_in"; userId: string; amr: AuthMethod[]; ctx: RequestContext }
   | { type: "user.sign_in_failed"; email: string; reason: string; ctx: RequestContext }
+  | { type: "user.mfa_challenged"; userId: string }
   | { type: "user.signed_out"; userId: string; everywhere: boolean }
   | { type: "user.email_verified"; userId: string }
   | { type: "user.password_reset_requested"; userId: string }
   | { type: "user.password_changed"; userId: string; via: "reset" | "change" }
+  | { type: "mfa.enabled"; userId: string }
+  | { type: "mfa.disabled"; userId: string }
+  | { type: "mfa.recovery_code_used"; userId: string; remaining: number }
+  | { type: "passkey.registered"; userId: string; passkeyId: string }
+  | { type: "passkey.deleted"; userId: string; passkeyId: string }
   | { type: "token.reuse_detected"; userId: string; familyId: string }
-  | { type: "rate_limited"; action: RateLimitAction; key: string };
+  | { type: "client.token_issued"; clientId: string; userId: string | null; grantType: string }
+  | { type: "rate_limited"; action: RateLimitAction; key: string }
+);
 
 export interface JwtConfig {
-  /** Token issuer (`iss`). */
+  /** Issuer (`iss`) for the default tenant. Other tenants use `${issuer}/t/${tenantId}`. */
   issuer: string;
-  /** Default audience (`aud`). */
+  /** Default audience (`aud`) for first-party access tokens. */
   audience: string | string[];
-  /** ES256 (default) | EdDSA | RS256 | HS256. */
+  /** ES256 (default) | EdDSA | RS256 | HS256. OIDC provider mode requires an asymmetric alg. */
   alg?: "ES256" | "EdDSA" | "RS256" | "HS256";
   /** PKCS#8 PEM private key for asymmetric algs. */
   privateKeyPem?: string;
   /** Shared secret (>= 32 bytes) for HS256. */
   secret?: string;
-  /** Key id placed in the JWT header and JWKS. Defaults to a hash of the public key. */
+  /** Key id placed in the JWT header and JWKS. Defaults to the JWK thumbprint. */
   kid?: string;
   /** Access token lifetime in seconds. Default 900 (15 min). */
   accessTokenTtlSeconds?: number;
@@ -38,9 +47,25 @@ export interface JwtConfig {
   clockToleranceSeconds?: number;
 }
 
+/** WebAuthn relying party settings. A function lets each tenant (app) have its own RP. */
+export interface WebAuthnRpConfig {
+  /** Relying party id, usually the registrable domain, e.g. "example.com". */
+  rpId: string;
+  rpName: string;
+  /** Allowed origins, e.g. ["https://app.example.com"]. */
+  origins: string[];
+}
+
 export interface KeywardConfig {
   adapter: DatabaseAdapter;
-  /** Required for token mode (issueTokens/refresh/verifyAccessToken). Optional for session-only apps. */
+  /**
+   * App secret, >= 32 characters. Used to encrypt TOTP secrets at rest (AES-256-GCM, key
+   * derived with HKDF). Required for MFA. Rotating it makes existing TOTP factors unreadable.
+   */
+  secret?: string;
+  /** Id of the tenant top-level calls use. Default "default"; created automatically. */
+  defaultTenantId?: string;
+  /** Required for token mode (issueTokens/refresh/verifyAccessToken) and the OIDC provider. */
   jwt?: JwtConfig;
   session?: {
     /** Default 30 days. */
@@ -72,15 +97,30 @@ export interface KeywardConfig {
     /** Default 1h. */
     tokenTtlSeconds?: number;
   };
+  magicLink?: {
+    /** Default 15 min. */
+    tokenTtlSeconds?: number;
+    /** Create a user when the email is unknown. Default false. */
+    allowSignUp?: boolean;
+  };
+  mfa?: {
+    /** Issuer label shown in authenticator apps. Default "Keyward". */
+    issuer?: string;
+    /** How long an mfaToken from sign-in stays valid. Default 5 min. */
+    pendingTtlSeconds?: number;
+  };
+  webauthn?: WebAuthnRpConfig | ((tenantId: string) => WebAuthnRpConfig | Promise<WebAuthnRpConfig>);
   rateLimit?: {
     /** Default: in-memory limiter. Pass false to disable. */
     limiter?: RateLimiter | false;
-    /** Per-action limits. Defaults: signIn 10/15min, signUp 5/hour, passwordReset 5/hour, emailVerification 5/hour. */
+    /** Per-action limits. Defaults: signIn 10/15min, signUp 5/hour, passwordReset 5/hour, emailVerification 5/hour, magicLink 5/hour, mfa 10/15min. */
     limits?: Partial<Record<RateLimitAction, { limit: number; windowSeconds: number }>>;
   };
   hooks?: {
-    sendVerificationEmail?: (args: { user: PublicUser; token: string }) => Promise<void> | void;
-    sendPasswordResetEmail?: (args: { user: PublicUser; token: string }) => Promise<void> | void;
+    sendVerificationEmail?: (args: { tenantId: string; user: PublicUser; token: string }) => Promise<void> | void;
+    sendPasswordResetEmail?: (args: { tenantId: string; user: PublicUser; token: string }) => Promise<void> | void;
+    /** `user` is null when the link would sign up a new email (allowSignUp). */
+    sendMagicLink?: (args: { tenantId: string; email: string; user: PublicUser | null; token: string }) => Promise<void> | void;
     onEvent?: (event: KeywardEvent) => Promise<void> | void;
   };
   /** Injectable clock for tests. */
@@ -93,6 +133,19 @@ export interface SessionResult {
   /** Raw opaque session token to hand to the client (cookie). Only returned on creation. */
   sessionToken: string;
 }
+
+/** Returned instead of a session when the user has MFA on and the first factor wasn't a passkey. */
+export interface MfaChallenge {
+  mfaRequired: true;
+  /** Opaque single-use token for mfa.verifySignIn. */
+  mfaToken: string;
+  userId: string;
+  /** Second factors the user can use. */
+  methods: Array<"totp" | "recovery_code" | "passkey">;
+  expiresAt: Date;
+}
+
+export type SignInResult = (SessionResult & { mfaRequired: false }) | MfaChallenge;
 
 export interface TokenPair {
   accessToken: string;
@@ -110,47 +163,105 @@ export interface AccessTokenClaims {
   exp: number;
   iat: number;
   jti: string;
+  /** Tenant id. */
+  tid: string;
+  amr?: AuthMethod[];
   [claim: string]: unknown;
 }
 
 export interface Rbac {
-  createRole(name: string, opts?: { description?: string; permissions?: string[] }): Promise<import("./types.js").Role>;
+  createRole(name: string, opts?: { description?: string; permissions?: string[] }): Promise<Role>;
   deleteRole(name: string): Promise<void>;
-  listRoles(): Promise<import("./types.js").Role[]>;
+  listRoles(): Promise<Role[]>;
   grant(roleName: string, ...permissions: string[]): Promise<void>;
   revoke(roleName: string, ...permissions: string[]): Promise<void>;
-  assignRole(userId: string, roleName: string, opts?: { tenantId?: string | null }): Promise<void>;
-  removeRole(userId: string, roleName: string, opts?: { tenantId?: string | null }): Promise<void>;
-  getUserRoles(userId: string, opts?: { tenantId?: string | null }): Promise<string[]>;
-  getUserPermissions(userId: string, opts?: { tenantId?: string | null }): Promise<string[]>;
+  assignRole(userId: string, roleName: string, opts?: { scope?: string | null }): Promise<void>;
+  removeRole(userId: string, roleName: string, opts?: { scope?: string | null }): Promise<void>;
+  /** scope omitted: every assignment. */
+  getUserRoles(userId: string, opts?: { scope?: string | null }): Promise<string[]>;
+  getUserPermissions(userId: string, opts?: { scope?: string | null }): Promise<string[]>;
   /**
    * Supports wildcards in granted permissions: "*" and "posts:*" (segments split on ":").
-   * Without tenantId only global (tenant-less) role assignments count, so a role held in one
-   * tenant never satisfies an un-scoped check. Pass tenantId to include that tenant's roles.
+   * Without scope only unscoped (tenant-wide) assignments count. With a scope, that scope's
+   * assignments count too. Users from another tenant are never allowed.
    */
-  can(userId: string, permission: string, opts?: { tenantId?: string | null }): Promise<boolean>;
+  can(userId: string, permission: string, opts?: { scope?: string | null }): Promise<boolean>;
   /** Like can() but throws KeywardError("FORBIDDEN") when not allowed. */
-  assert(userId: string, permission: string, opts?: { tenantId?: string | null }): Promise<void>;
+  assert(userId: string, permission: string, opts?: { scope?: string | null }): Promise<void>;
 }
 
-export interface Keyward {
-  readonly adapter: DatabaseAdapter;
+export interface TotpEnrollment {
+  factorId: string;
+  /** Base32 secret for manual entry. Shown once. */
+  secret: string;
+  /** otpauth:// URI for QR codes. */
+  otpauthUrl: string;
+}
+
+export interface Mfa {
+  enrollTotp(userId: string, opts?: { label?: string }): Promise<TotpEnrollment>;
+  /** Confirms the factor with a first code, turns MFA on, returns fresh recovery codes (shown once). */
+  confirmTotp(userId: string, factorId: string, code: string): Promise<{ recoveryCodes: string[] }>;
+  /** Removes a factor. Removing the last confirmed factor turns MFA off and deletes recovery codes. */
+  removeFactor(userId: string, factorId: string): Promise<void>;
+  listFactors(userId: string): Promise<Array<Omit<MfaFactor, "secret">>>;
+  regenerateRecoveryCodes(userId: string): Promise<string[]>;
+  /** Finishes a sign-in that returned an MfaChallenge. */
+  verifySignIn(mfaToken: string, proof: { code: string } | { recoveryCode: string }, ctx?: RequestContext): Promise<SessionResult>;
+  /** Step-up check for sensitive actions. Consumes the TOTP step on success. */
+  verifyCode(userId: string, code: string): Promise<boolean>;
+}
+
+export interface MagicLinks {
+  /** Always resolves (no enumeration). Sends through hooks.sendMagicLink. */
+  request(email: string, ctx?: RequestContext): Promise<void>;
+  /** Consumes the token, verifies the email, may create the user, then signs in (MFA may apply). */
+  verify(token: string, ctx?: RequestContext): Promise<SignInResult>;
+}
+
+/** JSON-serializable WebAuthn option and response objects (as @simplewebauthn produces/consumes). */
+export type WebAuthnJson = Record<string, Json | undefined>;
+
+export interface Passkeys {
+  /** Registration options for a signed-in user. Returns a challengeId to send back with the response. */
+  startRegistration(userId: string): Promise<{ challengeId: string; options: WebAuthnJson }>;
+  finishRegistration(userId: string, challengeId: string, response: WebAuthnJson, opts?: { name?: string }): Promise<Omit<Passkey, "publicKey">>;
+  /** Authentication options. With email, allowCredentials lists that user's passkeys; without, discoverable (usernameless). */
+  startAuthentication(opts?: { email?: string }): Promise<{ challengeId: string; options: WebAuthnJson }>;
+  /** Verifies the assertion and signs in. Passkeys satisfy MFA (amr ["hwk"]). */
+  finishAuthentication(challengeId: string, response: WebAuthnJson, ctx?: RequestContext): Promise<SessionResult>;
+  list(userId: string): Promise<Array<Omit<Passkey, "publicKey">>>;
+  rename(userId: string, passkeyId: string, name: string): Promise<void>;
+  remove(userId: string, passkeyId: string): Promise<void>;
+}
+
+/** Everything that operates inside one tenant. */
+export interface KeywardTenant {
+  readonly tenantId: string;
+  /** Issuer used for this tenant's tokens. */
+  readonly issuer: string | null;
+
   signUp(input: { email: string; password: string; name?: string }, ctx?: RequestContext): Promise<SessionResult>;
-  signIn(input: { email: string; password: string }, ctx?: RequestContext): Promise<SessionResult>;
-  /** Validates and (if due) extends the session. Returns null when invalid/expired/user disabled. */
-  validateSession(sessionToken: string): Promise<{ user: PublicUser; session: Session } | null>;
+  /** Returns an MfaChallenge instead of a session when the user has MFA on. */
+  signIn(input: { email: string; password: string }, ctx?: RequestContext): Promise<SignInResult>;
+  /** Validates and (if due) extends the session. `extended` tells adapters to re-set the cookie. */
+  validateSession(sessionToken: string): Promise<{ user: PublicUser; session: Session; extended: boolean } | null>;
   signOut(sessionToken: string): Promise<void>;
   signOutEverywhere(userId: string): Promise<void>;
-  /** Create a session for a user already authenticated another way (e.g. OAuth). */
-  createSession(userId: string, ctx?: RequestContext): Promise<SessionResult>;
+  /**
+   * Finish a sign-in for a user authenticated another way (OAuth, magic link, passkey).
+   * Applies disabled-user checks and, unless amr includes "hwk", the MFA gate.
+   */
+  completeSignIn(userId: string, amr: AuthMethod[], ctx?: RequestContext): Promise<SignInResult>;
+  /** Create a session directly, skipping the MFA gate. For trusted server-side flows only. */
+  createSession(userId: string, ctx?: RequestContext, opts?: { amr?: AuthMethod[] }): Promise<SessionResult>;
 
-  issueTokens(userId: string, extraClaims?: Record<string, unknown>): Promise<TokenPair>;
+  issueTokens(userId: string, extraClaims?: Record<string, unknown>, opts?: { amr?: AuthMethod[] }): Promise<TokenPair>;
   /** Rotates the refresh token. Reuse of a used token revokes the family and throws TOKEN_REUSED. */
   refresh(refreshToken: string): Promise<TokenPair>;
   revokeRefreshToken(refreshToken: string): Promise<void>;
+  /** Rejects tokens from other tenants (tid and iss must match). */
   verifyAccessToken(accessToken: string, opts?: { audience?: string | string[] }): Promise<AccessTokenClaims>;
-  /** Public JWKS for asymmetric algs (empty keys array for HS256). */
-  getJwks(): Promise<{ keys: Record<string, unknown>[] }>;
 
   requestEmailVerification(userId: string): Promise<void>;
   verifyEmail(token: string): Promise<PublicUser>;
@@ -160,7 +271,39 @@ export interface Keyward {
   resetPassword(token: string, newPassword: string): Promise<PublicUser>;
   /** Verifies the current password; revokes other sessions (keeps `keepSessionId` if given). */
   changePassword(userId: string, currentPassword: string, newPassword: string, opts?: { keepSessionId?: string }): Promise<void>;
+  /** Sets a password for a user who has none (OAuth/passkey/magic-link users). Requires a recent session in your app. */
+  setPassword(userId: string, newPassword: string): Promise<void>;
 
+  /** Users from other tenants resolve to null. */
   getUser(userId: string): Promise<PublicUser | null>;
+  getUserByEmail(email: string): Promise<PublicUser | null>;
+  listUsers(opts?: { limit?: number; after?: string }): Promise<PublicUser[]>;
+  updateUser(userId: string, patch: { name?: string | null; image?: string | null; metadata?: Record<string, Json> }): Promise<PublicUser>;
+  disableUser(userId: string): Promise<void>;
+  enableUser(userId: string): Promise<void>;
+  deleteUser(userId: string): Promise<void>;
+
   rbac: Rbac;
+  mfa: Mfa;
+  magicLinks: MagicLinks;
+  passkeys: Passkeys;
+}
+
+export interface TenantAdmin {
+  create(input: { id: string; name: string; metadata?: Record<string, Json> }): Promise<Tenant>;
+  get(id: string): Promise<Tenant | null>;
+  list(): Promise<Tenant[]>;
+  update(id: string, patch: { name?: string; metadata?: Record<string, Json> }): Promise<Tenant>;
+  /** Deletes the tenant and everything in it. The default tenant cannot be deleted. */
+  delete(id: string): Promise<void>;
+}
+
+/** The root instance. Top-level KeywardTenant methods act on the default tenant. */
+export interface Keyward extends KeywardTenant {
+  readonly adapter: DatabaseAdapter;
+  /** Scoped API for a tenant. Throws TENANT_NOT_FOUND lazily (on first call) if it doesn't exist. */
+  tenant(tenantId: string): KeywardTenant;
+  tenants: TenantAdmin;
+  /** Public JWKS for asymmetric algs (empty keys array for HS256). Shared by all tenants. */
+  getJwks(): Promise<{ keys: Record<string, unknown>[] }>;
 }

@@ -1,6 +1,6 @@
 # Keyward: product and technical spec
 
-Status: draft v0.1 (2026-12-02). Items marked **[default]** are decisions made without input yet; they are easy to revisit and will be updated as answers come in.
+Status: draft v0.2 (2026-12-02). Updated with Bhavya's answers: provider mode, MongoDB, sessions and JWT, isolated multi-tenancy, Express and Next.js, MFA, magic links, passkeys and RBAC are all v1. Items marked **[default]** are decisions made without input yet; they are easy to revisit and will be updated as answers come in.
 
 ## 1. What Keyward is
 
@@ -21,7 +21,7 @@ It runs inside your server process and stores data in your database. No hosted s
 ### 1.2 Non-goals (for v1)
 
 - A hosted dashboard or admin UI.
-- Prebuilt frontend components (headless only; example forms in docs).
+- Prebuilt frontend components (headless only; example forms in docs). Passkeys need `@simplewebauthn/browser` or equivalent on the client.
 - SAML (possible later via a plugin).
 - Running in edge runtimes for the full core (verification helpers will be edge-safe; hashing and DB access are Node-only). **[default]**
 - Sending email or SMS. Keyward generates tokens and calls your hooks; you deliver.
@@ -60,23 +60,44 @@ It runs inside your server process and stores data in your database. No hosted s
 | P2.4 | Framework-agnostic: core returns `{ url, state, codeVerifier }`; caller (or Express adapter) stores them in a short-lived signed cookie. |
 | P2.5 | Store provider tokens optionally (encrypted at rest with app key), off by default. **[default]** |
 
-### Phase 3: MFA and more adapters (v0.3)
+### Phase 3: multi-tenancy, MFA, magic links, passkeys (v0.3)
 
-- TOTP (RFC 6238) enrolment, verification, recovery codes (hashed).
-- Fastify and Next.js (App Router route handlers) adapters.
-- MySQL and SQLite adapters (via the same SQL migration set with dialect tweaks).
+Decided 2026-12-02: one deployment serves several apps or orgs, each with its own isolated users and roles.
+
+| ID | Requirement |
+|----|-------------|
+| P3.1 | Tenants: every user, role, OAuth client and session belongs to exactly one tenant. The same email can exist in two tenants as two unrelated users. |
+| P3.2 | `auth.tenant(id)` returns the same API scoped to that tenant; top-level calls use the default tenant (`"default"`, created automatically). **[default]** |
+| P3.3 | Tenant management: create, get, list, update, delete (cascades to everything the tenant owns). |
+| P3.4 | Access tokens carry a `tid` claim; verification rejects a token from another tenant. Each tenant has its own issuer: the base issuer for the default tenant, `<issuer>/t/<tenantId>` for others. **[default]** |
+| P3.5 | RBAC roles are defined per tenant. Role assignments within a tenant can still carry an optional `scope` (e.g. a workspace or project id) for finer grants; `can()` without a scope only counts unscoped assignments. |
+| P3.6 | MFA with TOTP (RFC 6238, SHA-1, 6 digits, 30 s, ±1 step, replay of a used step rejected): enrol, confirm, disable, 10 single-use hashed recovery codes. TOTP secrets encrypted at rest with an app key (AES-256-GCM). |
+| P3.7 | When MFA is on, sign-in (password, magic link or OAuth) returns `{ mfaRequired: true, mfaToken }` instead of a session; `mfa.verifySignIn(mfaToken, code)` finishes it. Passkey sign-in satisfies MFA by itself. |
+| P3.8 | Sessions and access tokens record how the user authenticated (`amr`: `pwd`, `otp`, `hwk`, `email`, `oauth`). |
+| P3.9 | Magic links: single-use, hashed, 15 min tokens sent through a `sendMagicLink` hook; signs in an existing user, optionally creates one (`allowSignUp`, default off). Using a link verifies the email. **[default]** |
+| P3.10 | Passkeys (WebAuthn Level 2/3 via `@simplewebauthn/server`): register for a signed-in user, sign in with discoverable credentials (usernameless) or by email, list, rename, delete. Signature counter checked. Challenges are single-use and expire after 5 minutes. |
+| P3.11 | MongoDB adapter (MongoDB 6+), passing the same conformance suite. Every write the contract needs to be atomic is a single-document operation, so no replica set or transactions are required. |
+| P3.12 | Next.js adapter (App Router route handlers, middleware helper, server-side `getSession()`). |
 
 ### Phase 4: Keyward as an OAuth 2.1 / OIDC provider (v0.4)
 
-- Client registration (confidential and public clients), redirect URI allow-lists.
-- Authorization code + PKCE (required), refresh tokens, client credentials grant.
-- Consent records, scopes, ID tokens, `/userinfo`.
-- Discovery (`/.well-known/openid-configuration`), JWKS, token revocation (RFC 7009) and introspection (RFC 7662).
-- No implicit or password grants (removed in OAuth 2.1).
+Decided 2026-12-02: other apps must be able to sign in through Keyward. This turns a Keyward deployment into the central identity provider for your apps.
+
+| ID | Requirement |
+|----|-------------|
+| P4.1 | Clients per tenant: confidential (secret, hashed) and public (PKCE only) clients, exact redirect URI allow-lists, allowed grant types and scopes, first-party flag to skip consent. |
+| P4.2 | Authorization code grant with PKCE S256 required for every client (OAuth 2.1); single-use codes valid 60 s; code reuse revokes tokens issued from it. |
+| P4.3 | Refresh token grant with rotation (same reuse detection as P1.5), and client credentials grant for service-to-service. No implicit or password grants. |
+| P4.4 | OIDC: `openid profile email offline_access` scopes, ID tokens (with `nonce`, `auth_time`, `amr`, `acr`), `/userinfo`, discovery (`/.well-known/openid-configuration`), JWKS, `prompt` (`none`, `login`, `consent`), `max_age`. |
+| P4.5 | Consent records per user and client; re-prompt when new scopes are asked for. |
+| P4.6 | Token revocation (RFC 7009), introspection (RFC 7662), RP-initiated logout. |
+| P4.7 | The login and consent UI stays yours: core exposes the authorization request as data and resumes it after your page signs the user in, Express and Next.js adapters wire the endpoints. |
 
 ### Phase 5: later
 
-- MongoDB adapter, passkeys/WebAuthn, magic links, organizations/invitations, admin API.
+- MySQL and SQLite adapters, Fastify and Hono adapters.
+- Organizations and invitations inside a tenant, SAML, admin API, dynamic client registration.
+
 
 ## 3. Technical requirements
 
@@ -105,11 +126,12 @@ It runs inside your server process and stores data in your database. No hosted s
             ┌───────────────▼──────────────────────────┐
             │ Keyward core (framework-agnostic)        │
             │  auth service · sessions · tokens · RBAC │
-            │  oauth client · hooks · rate limit · events
+            │  tenants · MFA · magic links · passkeys  │
+            │  oauth client · OIDC provider · hooks    │
             └───────────────┬──────────────────────────┘
                             │ DatabaseAdapter interface
      ┌──────────┬───────────┼───────────┬──────────┐
-   memory    postgres     mysql*     sqlite*   mongodb*      (* later)
+   memory    postgres    mongodb     mysql*    sqlite*       (* later)
 ```
 
 - Core never touches HTTP. Inputs are plain values (email, password, token strings, IP/user-agent as context); outputs are plain objects. Framework adapters translate.
@@ -118,16 +140,21 @@ It runs inside your server process and stores data in your database. No hosted s
 
 ### 3.3 Data model
 
-All IDs are strings (UUIDv7-like, generated in core so every adapter behaves the same). **[default]**
+All IDs are strings (UUIDv7, generated in core so every adapter behaves the same). **[default]** The authoritative definition is `src/types.ts` and `src/adapter.ts`.
 
-- `users`: id, email (unique, normalized), email_verified_at, password_hash (nullable for OAuth-only users), name, image, metadata (json), created_at, updated_at, disabled_at.
-- `accounts`: id, user_id, provider, provider_account_id, (unique provider + provider_account_id), access/refresh token (encrypted, optional), expires_at, scope, created_at.
-- `sessions`: id, user_id, token_hash (unique), expires_at, last_used_at, ip, user_agent, created_at.
-- `refresh_tokens`: id, user_id, family_id, token_hash (unique), parent_id, expires_at, used_at, revoked_at, created_at.
-- `verification_tokens`: id, identifier (email or user id), type (`email_verification` | `password_reset`), token_hash (unique), expires_at, created_at.
-- `roles`: id, name (unique), description. `permissions` stored as `role_permissions(role_id, permission)` strings.
-- `user_roles`: user_id, role_id, tenant_id (nullable; null = global), unique(user_id, role_id, tenant_id).
-- Postgres: tables live in a dedicated schema (default `keyward`, configurable) so they never collide with app tables. **[default]**
+- `tenants`: id, name, metadata, created_at, updated_at. A `default` tenant always exists.
+- `users`: id, tenant_id, email (unique per tenant, normalized), email_verified_at, password_hash (nullable), name, image, metadata, mfa_enabled, created_at, updated_at, disabled_at.
+- `accounts`: OAuth identities. Unique (tenant_id, provider, provider_account_id).
+- `sessions`: id, user_id, tenant_id, token_hash (unique), amr, expires_at, last_used_at, ip, user_agent, created_at.
+- `refresh_tokens`: id, user_id, tenant_id, client_id (null for first-party), scope, family_id, token_hash (unique), parent_id, expires_at, used_at, revoked_at, created_at.
+- `verification_tokens`: id, tenant_id, identifier, type (`email_verification`, `password_reset`, `magic_link`, `mfa_pending`, `webauthn_challenge`), token_hash (unique), data (json), expires_at, created_at.
+- `roles`: id, tenant_id, name (unique per tenant), description; `role_permissions(role_id, permission)`; `user_roles(user_id, role_id, scope nullable)`.
+- `mfa_factors`: id, user_id, type (`totp`), secret (encrypted), label, confirmed_at, last_used_step, created_at. `recovery_codes`: id, user_id, code_hash, used_at.
+- `passkeys`: id (credential id), user_id, tenant_id, public_key, counter, transports, device_type, backed_up, name, created_at, last_used_at.
+- `oauth_clients` (phase 4): id (client_id), tenant_id, name, secret_hash, redirect_uris, post_logout_redirect_uris, grant_types, scopes, token_endpoint_auth_method, first_party, created_at.
+- `authorization_codes` (phase 4): code_hash, client_id, user_id, tenant_id, redirect_uri, scope, code_challenge, nonce, auth_time, amr, expires_at.
+- `consents` (phase 4): user_id, client_id, scopes, created_at, updated_at.
+- Postgres: tables live in a dedicated schema (default `keyward`, configurable). MongoDB: one collection per table with a configurable prefix (default `keyward_`).
 
 ### 3.4 Security baseline
 
@@ -175,11 +202,16 @@ await auth.rbac.can(user.id, "posts:publish", { tenantId });
 - Shared adapter conformance suite run against memory and Postgres (Postgres tests run when `DATABASE_URL` is set; CI always sets it).
 - Target: core coverage above 90%.
 
-## 4. Open questions (being asked)
+## 4. Decisions log
 
-1. Is acting as an OAuth/OIDC provider for other apps needed soon, or is client login enough for now? (Currently phase 4.)
-2. Which databases beyond Postgres matter first: MySQL, SQLite, MongoDB?
-3. Sessions vs JWT: both are supported; which should docs lead with?
-4. Multi-tenancy: is per-tenant RBAC enough, or do you need full tenant isolation (users per tenant)?
-5. Frameworks to support first beyond Express?
-6. Package name: `keyward` (available on npm) or something else / scoped?
+| Date | Question | Answer |
+|------|----------|--------|
+| 2026-12-02 | Should Keyward also be an OAuth/OIDC provider? | Yes, other apps sign in through it (phase 4). |
+| 2026-12-02 | Databases after Postgres? | MongoDB. |
+| 2026-12-02 | Sessions or JWT? | Both. |
+| 2026-12-02 | Multi-tenant? | Yes: isolated users and roles per tenant. |
+| 2026-12-02 | Frameworks? | Express and Next.js. |
+| 2026-12-02 | v1 must-haves? | MFA, magic links, RBAC and passkeys. |
+| 2026-12-02 | Package name | `keyward` (default, not yet confirmed). |
+
+v1.0 ships when phases 1 to 4 are done.

@@ -2,16 +2,32 @@
 
 export type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 
+/** How a user authenticated (subset of RFC 8176 values). */
+export type AuthMethod = "pwd" | "otp" | "hwk" | "email" | "oauth";
+
+/** An isolated pool of users, roles and clients. Every other record belongs to one tenant. */
+export interface Tenant {
+  /** Slug-like id: /^[a-z0-9][a-z0-9_-]{0,62}$/. "default" always exists. */
+  id: string;
+  name: string;
+  metadata: Record<string, Json>;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
 export interface User {
   id: string;
-  /** Normalized (trimmed, lowercased) email. Unique. */
+  tenantId: string;
+  /** Normalized (trimmed, lowercased) email. Unique per tenant. */
   email: string;
   emailVerifiedAt: Date | null;
-  /** argon2id PHC string; null for OAuth-only users. Never returned from public APIs (see PublicUser). */
+  /** argon2id PHC string; null for OAuth/passkey/magic-link-only users. Never returned from public APIs (see PublicUser). */
   passwordHash: string | null;
   name: string | null;
   image: string | null;
   metadata: Record<string, Json>;
+  /** True once a confirmed MFA factor exists. */
+  mfaEnabled: boolean;
   disabledAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
@@ -23,6 +39,7 @@ export type PublicUser = Omit<User, "passwordHash">;
 export interface Account {
   id: string;
   userId: string;
+  tenantId: string;
   /** e.g. "google", "github". */
   provider: string;
   providerAccountId: string;
@@ -37,8 +54,11 @@ export interface Account {
 export interface Session {
   id: string;
   userId: string;
+  tenantId: string;
   /** SHA-256 hex of the opaque session token. The raw token is never stored. */
   tokenHash: string;
+  /** How the user authenticated for this session, e.g. ["pwd", "otp"]. */
+  amr: AuthMethod[];
   expiresAt: Date;
   lastUsedAt: Date;
   ip: string | null;
@@ -49,6 +69,13 @@ export interface Session {
 export interface RefreshToken {
   id: string;
   userId: string;
+  tenantId: string;
+  /** OAuth client the token was issued to (phase 4); null for first-party token mode. */
+  clientId: string | null;
+  /** Space-separated granted scopes for client tokens; null for first-party. */
+  scope: string | null;
+  /** How the user authenticated when the family started; carried into rotated tokens. */
+  amr: AuthMethod[];
   /** All tokens produced by rotating one original token share a family. */
   familyId: string;
   /** SHA-256 hex of the raw refresh token. */
@@ -60,21 +87,31 @@ export interface RefreshToken {
   createdAt: Date;
 }
 
-export type VerificationTokenType = "email_verification" | "password_reset";
+export type VerificationTokenType =
+  | "email_verification"
+  | "password_reset"
+  | "magic_link"
+  | "mfa_pending"
+  | "webauthn_challenge";
 
 export interface VerificationToken {
   id: string;
-  /** The user id the token belongs to. */
+  tenantId: string;
+  /** Usually a user id. For magic-link sign-up of a new email: the normalized email. For anonymous WebAuthn challenges: "anonymous". */
   identifier: string;
   type: VerificationTokenType;
   /** SHA-256 hex of the raw token. */
   tokenHash: string;
+  /** Extra state the flow needs (e.g. WebAuthn challenge, pending amr). */
+  data: Record<string, Json> | null;
   expiresAt: Date;
   createdAt: Date;
 }
 
 export interface Role {
   id: string;
+  tenantId: string;
+  /** Unique per tenant. */
   name: string;
   description: string | null;
   createdAt: Date;
@@ -83,9 +120,101 @@ export interface Role {
 export interface UserRole {
   userId: string;
   roleId: string;
-  /** null means the assignment is global (applies to every tenant). */
-  tenantId: string | null;
+  /** Optional finer scope inside the tenant (e.g. a workspace id). null means tenant-wide. */
+  scope: string | null;
   createdAt: Date;
+}
+
+export interface MfaFactor {
+  id: string;
+  userId: string;
+  type: "totp";
+  /** Encrypted TOTP secret (AES-256-GCM, produced by core). Adapters store it opaquely. */
+  secret: string;
+  label: string | null;
+  /** null until the user proves possession with a first valid code. */
+  confirmedAt: Date | null;
+  /** Last accepted TOTP time step, to reject replays. */
+  lastUsedStep: number | null;
+  createdAt: Date;
+}
+
+export interface RecoveryCode {
+  id: string;
+  userId: string;
+  /** SHA-256 hex of the normalized code. */
+  codeHash: string;
+  usedAt: Date | null;
+  createdAt: Date;
+}
+
+export interface Passkey {
+  /** WebAuthn credential id, base64url. Globally unique. */
+  id: string;
+  userId: string;
+  tenantId: string;
+  /** COSE public key, base64url. */
+  publicKey: string;
+  counter: number;
+  transports: string[];
+  deviceType: "singleDevice" | "multiDevice";
+  backedUp: boolean;
+  name: string | null;
+  createdAt: Date;
+  lastUsedAt: Date | null;
+}
+
+export type ClientAuthMethod = "client_secret_basic" | "client_secret_post" | "none";
+export type GrantType = "authorization_code" | "refresh_token" | "client_credentials";
+
+/** An application that signs users in through Keyward (phase 4). */
+export interface OAuthClient {
+  /** The public client_id. */
+  id: string;
+  tenantId: string;
+  name: string;
+  /** SHA-256 hex of the client secret; null for public clients. */
+  secretHash: string | null;
+  redirectUris: string[];
+  postLogoutRedirectUris: string[];
+  grantTypes: GrantType[];
+  /** Scopes the client may request. */
+  scopes: string[];
+  tokenEndpointAuthMethod: ClientAuthMethod;
+  /** First-party clients skip the consent screen. */
+  firstParty: boolean;
+  metadata: Record<string, Json>;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface AuthorizationCode {
+  /** SHA-256 hex of the code. */
+  codeHash: string;
+  clientId: string;
+  userId: string;
+  tenantId: string;
+  redirectUri: string;
+  scope: string;
+  codeChallenge: string;
+  codeChallengeMethod: "S256";
+  nonce: string | null;
+  authTime: Date;
+  amr: AuthMethod[];
+  expiresAt: Date;
+  /** Set once exchanged. A second exchange attempt is reuse. */
+  usedAt: Date | null;
+  /** Refresh-token family issued from this code, so reuse can revoke it. */
+  familyId: string | null;
+  createdAt: Date;
+}
+
+export interface Consent {
+  userId: string;
+  clientId: string;
+  scopes: string[];
+  createdAt: Date;
+  updatedAt: Date;
 }
 
 /** Request metadata passed from framework adapters into core. */
