@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AdapterConflictError, type DatabaseAdapter } from "../../src/adapter.js";
+import { defaultTenantSettings } from "../../src/settings.js";
 import type {
   Account,
   ApiKey,
   AuthorizationCode,
   Consent,
+  Invitation,
   MfaFactor,
   OAuthClient,
   Passkey,
@@ -14,6 +16,7 @@ import type {
   Role,
   Session,
   Tenant,
+  TenantDomain,
   User,
   UserRole,
   VerificationToken,
@@ -26,6 +29,7 @@ const mkTenant = (o: Partial<Tenant> = {}): Tenant => ({
   id: `t-${id()}`,
   name: "Tenant",
   metadata: {},
+  settings: defaultTenantSettings(),
   createdAt: at(0),
   updatedAt: at(0),
   ...o,
@@ -41,6 +45,7 @@ const mkUser = (tenantId: string, o: Partial<User> = {}): User => ({
   metadata: {},
   mfaEnabled: false,
   disabledAt: null,
+  externalId: null,
   createdAt: at(0),
   updatedAt: at(0),
   ...o,
@@ -192,6 +197,29 @@ const mkApiKey = (tenantId: string, o: Partial<ApiKey> = {}): ApiKey => ({
   expiresAt: null,
   lastUsedAt: null,
   revokedAt: null,
+  createdAt: at(0),
+  ...o,
+});
+const mkInvitation = (tenantId: string, o: Partial<Invitation> = {}): Invitation => ({
+  id: id(),
+  tenantId,
+  email: `${id()}@example.com`,
+  roles: [],
+  invitedBy: null,
+  tokenHash: id(),
+  expiresAt: at(100_000),
+  acceptedAt: null,
+  acceptedUserId: null,
+  revokedAt: null,
+  createdAt: at(0),
+  ...o,
+});
+const mkDomain = (tenantId: string, o: Partial<TenantDomain> = {}): TenantDomain => ({
+  id: id(),
+  tenantId,
+  domain: `${id()}.example.com`,
+  verificationToken: id(),
+  verifiedAt: null,
   createdAt: at(0),
   ...o,
 });
@@ -1190,6 +1218,349 @@ export function runAdapterConformance(
         expect((await a.getApiKey(saved.id))!.scopes).toEqual(["a"]);
         (await a.getApiKey(saved.id))!.scopes.push("x");
         expect((await a.getApiKey(saved.id))!.scopes).toEqual(["a"]);
+      });
+    });
+
+    describe("tenant settings", () => {
+      const custom = {
+        signUpPolicy: "domain" as const,
+        allowedDomains: ["acme.com", "acme.io"],
+        enforceSso: true,
+        autoJoin: { enabled: true, roles: ["member", "viewer"] },
+      };
+      it("a new tenant carries the defaults and they round-trip", async () => {
+        expect(t.settings).toEqual(defaultTenantSettings());
+        expect((await a.getTenant(t.id))!.settings).toEqual({
+          signUpPolicy: "open",
+          allowedDomains: [],
+          enforceSso: false,
+          autoJoin: { enabled: false, roles: [] },
+        });
+      });
+      it("round-trips custom settings on create and on update, and updates leave them alone otherwise", async () => {
+        const x = await a.createTenant(mkTenant({ settings: custom }));
+        expect(x.settings).toEqual(custom);
+        expect((await a.getTenant(x.id))!.settings).toEqual(custom);
+        expect((await a.listTenants()).find((y) => y.id === x.id)!.settings).toEqual(custom);
+
+        const next = { ...custom, signUpPolicy: "invite-only" as const, allowedDomains: [], autoJoin: { enabled: false, roles: [] } };
+        expect((await a.updateTenant(t.id, { settings: next, updatedAt: at(5) }))!.settings).toEqual(next);
+        expect((await a.getTenant(t.id))!.settings).toEqual(next);
+        await a.updateTenant(t.id, { name: "Renamed", updatedAt: at(6) });
+        expect((await a.getTenant(t.id))!.settings).toEqual(next);
+      });
+      it("returns copies", async () => {
+        const x = await a.createTenant(mkTenant({ settings: structuredClone(custom) }));
+        x.settings.allowedDomains.push("mutated.com");
+        (await a.getTenant(x.id))!.settings.autoJoin.roles.push("mutated");
+        expect((await a.getTenant(x.id))!.settings).toEqual(custom);
+      });
+    });
+
+    describe("user externalId", () => {
+      it("round-trips and looks up inside the tenant only", async () => {
+        const t2 = await a.createTenant(mkTenant());
+        const u = await user({ externalId: "scim-1" });
+        expect(u.externalId).toBe("scim-1");
+        expect((await a.getUserById(u.id))!.externalId).toBe("scim-1");
+        expect(await a.getUserByExternalId(t.id, "scim-1")).toEqual(u);
+        expect(await a.getUserByExternalId(t2.id, "scim-1")).toBeNull();
+        expect(await a.getUserByExternalId(t.id, "nope")).toBeNull();
+      });
+      it("is unique per tenant, not globally", async () => {
+        const t2 = await a.createTenant(mkTenant());
+        await user({ externalId: "same" });
+        await expectConflict(a.createUser(mkUser(t.id, { externalId: "same" })), "externalId");
+        await user({ externalId: "same" }, t2);
+        expect(await a.getUserByExternalId(t2.id, "same")).not.toBeNull();
+      });
+      it("null is not a value: any number of users can have none", async () => {
+        const u1 = await user();
+        const u2 = await user();
+        expect(u1.externalId).toBeNull();
+        expect(u2.externalId).toBeNull();
+        expect((await a.getUserById(u2.id))!.externalId).toBeNull();
+      });
+      it("can be set, changed and cleared by updateUser, with conflicts reported", async () => {
+        const u1 = await user();
+        const u2 = await user({ externalId: "taken" });
+        expect((await a.updateUser(u1.id, { externalId: "e1" }))!.externalId).toBe("e1");
+        expect((await a.getUserByExternalId(t.id, "e1"))!.id).toBe(u1.id);
+        await expectConflict(a.updateUser(u1.id, { externalId: "taken" }), "externalId");
+        expect((await a.getUserById(u1.id))!.externalId).toBe("e1");
+        expect((await a.updateUser(u1.id, { externalId: "e2" }))!.externalId).toBe("e2");
+        expect(await a.getUserByExternalId(t.id, "e1")).toBeNull();
+        expect((await a.updateUser(u1.id, { externalId: null }))!.externalId).toBeNull();
+        expect(await a.getUserByExternalId(t.id, "e2")).toBeNull();
+        // clearing frees the value for someone else
+        await a.updateUser(u2.id, { externalId: null });
+        expect((await a.updateUser(u1.id, { externalId: "taken" }))!.externalId).toBe("taken");
+        // unrelated updates keep it
+        expect((await a.updateUser(u1.id, { name: "N" }))!.externalId).toBe("taken");
+      });
+    });
+
+    describe("invitations", () => {
+      it("creates and reads by id and by token hash, round-tripping every field", async () => {
+        const inviter = await user();
+        const invitee = await user();
+        const i = mkInvitation(t.id, {
+          email: "new@acme.com",
+          roles: ["admin", "member"],
+          invitedBy: inviter.id,
+          expiresAt: at(9_000),
+          acceptedAt: at(5),
+          acceptedUserId: invitee.id,
+          revokedAt: at(7),
+          createdAt: at(1),
+        });
+        expect(await a.createInvitation(i)).toEqual(i);
+        expect(await a.getInvitation(i.id)).toEqual(i);
+        expect(await a.getInvitationByTokenHash(i.tokenHash)).toEqual(i);
+        expect((await a.getInvitation(i.id))!.expiresAt).toBeInstanceOf(Date);
+      });
+      it("round-trips the minimal shape (no roles, no inviter)", async () => {
+        const i = mkInvitation(t.id);
+        const saved = await a.createInvitation(i);
+        expect(saved.roles).toEqual([]);
+        expect(saved.invitedBy).toBeNull();
+        expect(saved.acceptedAt).toBeNull();
+        expect(saved.acceptedUserId).toBeNull();
+        expect(saved.revokedAt).toBeNull();
+        expect(await a.getInvitation(i.id)).toEqual(i);
+      });
+      it("missing lookups return null", async () => {
+        expect(await a.getInvitation(id())).toBeNull();
+        expect(await a.getInvitationByTokenHash("nope")).toBeNull();
+      });
+      it("rejects duplicate id and duplicate token hash (globally, across tenants)", async () => {
+        const i = await a.createInvitation(mkInvitation(t.id));
+        await expectConflict(a.createInvitation(mkInvitation(t.id, { id: i.id })), "id");
+        await expectConflict(a.createInvitation(mkInvitation(t.id, { tokenHash: i.tokenHash })), "tokenHash");
+        const other = await a.createTenant(mkTenant());
+        await expectConflict(a.createInvitation(mkInvitation(other.id, { tokenHash: i.tokenHash })), "tokenHash");
+      });
+      it("lists a tenant's invitations in createdAt order, optionally by email, never across tenants", async () => {
+        const other = await a.createTenant(mkTenant());
+        const i2 = await a.createInvitation(mkInvitation(t.id, { email: "b@acme.com", createdAt: at(2) }));
+        const i1 = await a.createInvitation(mkInvitation(t.id, { email: "a@acme.com", createdAt: at(1) }));
+        const i3 = await a.createInvitation(mkInvitation(t.id, { email: "a@acme.com", createdAt: at(3), revokedAt: at(4) }));
+        await a.createInvitation(mkInvitation(other.id, { email: "a@acme.com", createdAt: at(0) }));
+        expect((await a.listInvitations(t.id)).map((i) => i.id)).toEqual([i1.id, i2.id, i3.id]);
+        expect((await a.listInvitations(t.id, { email: "a@acme.com" })).map((i) => i.id)).toEqual([i1.id, i3.id]);
+        expect(await a.listInvitations(t.id, { email: "zzz@acme.com" })).toEqual([]);
+      });
+
+      it("consumeInvitation sets acceptedAt once and returns the row", async () => {
+        const i = await a.createInvitation(mkInvitation(t.id, { roles: ["r"] }));
+        const got = await a.consumeInvitation(i.tokenHash, at(10));
+        expect(got).toMatchObject({ id: i.id, roles: ["r"] });
+        expect(got!.acceptedAt!.getTime()).toBe(at(10).getTime());
+        expect((await a.getInvitation(i.id))!.acceptedAt!.getTime()).toBe(at(10).getTime());
+        expect(await a.consumeInvitation(i.tokenHash, at(11))).toBeNull();
+        expect((await a.getInvitation(i.id))!.acceptedAt!.getTime()).toBe(at(10).getTime());
+      });
+      it("consumeInvitation refuses unknown, expired (also exactly at expiry), revoked and already accepted invitations", async () => {
+        expect(await a.consumeInvitation("nope", at(0))).toBeNull();
+        const expired = await a.createInvitation(mkInvitation(t.id, { expiresAt: at(50) }));
+        expect(await a.consumeInvitation(expired.tokenHash, at(50))).toBeNull();
+        expect(await a.consumeInvitation(expired.tokenHash, at(51))).toBeNull();
+        expect((await a.getInvitation(expired.id))!.acceptedAt).toBeNull();
+        const justBefore = await a.createInvitation(mkInvitation(t.id, { expiresAt: at(50) }));
+        expect(await a.consumeInvitation(justBefore.tokenHash, at(49))).not.toBeNull();
+        const revoked = await a.createInvitation(mkInvitation(t.id, { revokedAt: at(1) }));
+        expect(await a.consumeInvitation(revoked.tokenHash, at(2))).toBeNull();
+        expect((await a.getInvitation(revoked.id))!.acceptedAt).toBeNull();
+      });
+      it("consumeInvitation is atomic: exactly one of 10 concurrent calls wins", async () => {
+        const i = await a.createInvitation(mkInvitation(t.id));
+        const results = await Promise.all(Array.from({ length: 10 }, () => a.consumeInvitation(i.tokenHash, at(10))));
+        expect(results.filter((r) => r !== null)).toHaveLength(1);
+      });
+      it("setInvitationAcceptedUser records the user once, and only after acceptance", async () => {
+        const u1 = await user();
+        const u2 = await user();
+        const i = await a.createInvitation(mkInvitation(t.id));
+        await a.setInvitationAcceptedUser(i.id, u1.id);
+        expect((await a.getInvitation(i.id))!.acceptedUserId).toBeNull(); // not accepted yet
+        await a.consumeInvitation(i.tokenHash, at(5));
+        await a.setInvitationAcceptedUser(i.id, u1.id);
+        await a.setInvitationAcceptedUser(i.id, u2.id);
+        expect((await a.getInvitation(i.id))!.acceptedUserId).toBe(u1.id);
+        await a.setInvitationAcceptedUser(id(), u1.id); // missing: no-op
+      });
+      it("rotateInvitation replaces the token and expiry; the old token stops working", async () => {
+        const i = await a.createInvitation(mkInvitation(t.id, { expiresAt: at(100) }));
+        const newHash = id();
+        const got = await a.rotateInvitation(i.id, newHash, at(5_000));
+        expect(got).toMatchObject({ id: i.id, tokenHash: newHash });
+        expect(got!.expiresAt.getTime()).toBe(at(5_000).getTime());
+        expect(await a.getInvitationByTokenHash(i.tokenHash)).toBeNull();
+        expect((await a.getInvitationByTokenHash(newHash))!.id).toBe(i.id);
+        expect(await a.consumeInvitation(i.tokenHash, at(1))).toBeNull();
+        expect(await a.consumeInvitation(newHash, at(1))).not.toBeNull();
+      });
+      it("rotateInvitation revives an expired invitation but never an accepted, revoked or missing one", async () => {
+        const expired = await a.createInvitation(mkInvitation(t.id, { expiresAt: at(10) }));
+        expect(await a.rotateInvitation(expired.id, id(), at(500))).not.toBeNull();
+        const accepted = await a.createInvitation(mkInvitation(t.id, { acceptedAt: at(1) }));
+        expect(await a.rotateInvitation(accepted.id, id(), at(500))).toBeNull();
+        const revoked = await a.createInvitation(mkInvitation(t.id, { revokedAt: at(1) }));
+        expect(await a.rotateInvitation(revoked.id, id(), at(500))).toBeNull();
+        expect(await a.rotateInvitation(id(), id(), at(500))).toBeNull();
+        expect((await a.getInvitation(accepted.id))!.tokenHash).toBe(accepted.tokenHash);
+      });
+      it("rotateInvitation conflicts on a token hash that is already taken", async () => {
+        const i1 = await a.createInvitation(mkInvitation(t.id));
+        const i2 = await a.createInvitation(mkInvitation(t.id));
+        await expectConflict(a.rotateInvitation(i2.id, i1.tokenHash, at(500)), "tokenHash");
+        expect((await a.getInvitation(i2.id))!.tokenHash).toBe(i2.tokenHash);
+      });
+      it("revokeInvitation sets revokedAt once (first wins), blocks consumption, and never touches an accepted invitation", async () => {
+        const i = await a.createInvitation(mkInvitation(t.id));
+        const first = await a.revokeInvitation(i.id, at(10));
+        expect(first!.revokedAt!.getTime()).toBe(at(10).getTime());
+        expect((await a.revokeInvitation(i.id, at(99)))!.revokedAt!.getTime()).toBe(at(10).getTime());
+        expect(await a.consumeInvitation(i.tokenHash, at(11))).toBeNull();
+
+        const accepted = await a.createInvitation(mkInvitation(t.id));
+        await a.consumeInvitation(accepted.tokenHash, at(5));
+        const after = await a.revokeInvitation(accepted.id, at(6));
+        expect(after!.revokedAt).toBeNull();
+        expect(after!.acceptedAt).not.toBeNull();
+        expect(await a.revokeInvitation(id(), at(1))).toBeNull();
+      });
+      it("deleting a user clears invitedBy and acceptedUserId but keeps the invitation", async () => {
+        const inviter = await user();
+        const invitee = await user();
+        const bystander = await user();
+        const i = await a.createInvitation(mkInvitation(t.id, { invitedBy: inviter.id }));
+        await a.consumeInvitation(i.tokenHash, at(5));
+        await a.setInvitationAcceptedUser(i.id, invitee.id);
+        const j = await a.createInvitation(mkInvitation(t.id, { invitedBy: bystander.id }));
+        await a.deleteUser(inviter.id);
+        expect(await a.getInvitation(i.id)).toMatchObject({ invitedBy: null, acceptedUserId: invitee.id });
+        await a.deleteUser(invitee.id);
+        expect(await a.getInvitation(i.id)).toMatchObject({ invitedBy: null, acceptedUserId: null });
+        expect((await a.getInvitation(i.id))!.acceptedAt).not.toBeNull();
+        expect((await a.getInvitation(j.id))!.invitedBy).toBe(bystander.id);
+      });
+      it("deleting a tenant removes its invitations and leaves other tenants'", async () => {
+        const other = await a.createTenant(mkTenant());
+        const mine = await a.createInvitation(mkInvitation(t.id));
+        const keep = await a.createInvitation(mkInvitation(other.id));
+        await a.deleteTenant(t.id);
+        expect(await a.getInvitation(mine.id)).toBeNull();
+        expect(await a.getInvitationByTokenHash(mine.tokenHash)).toBeNull();
+        expect(await a.listInvitations(t.id)).toEqual([]);
+        expect(await a.getInvitation(keep.id)).not.toBeNull();
+      });
+      it("returns copies", async () => {
+        const saved = await a.createInvitation(mkInvitation(t.id, { roles: ["a"] }));
+        saved.roles.push("mutated");
+        expect((await a.getInvitation(saved.id))!.roles).toEqual(["a"]);
+        (await a.getInvitation(saved.id))!.roles.push("x");
+        expect((await a.getInvitation(saved.id))!.roles).toEqual(["a"]);
+      });
+    });
+
+    describe("verified domains", () => {
+      it("creates and reads, round-tripping a pending and a verified claim", async () => {
+        const pending = mkDomain(t.id, { domain: "pending.example.com", createdAt: at(1) });
+        const verified = mkDomain(t.id, { domain: "verified.example.com", verifiedAt: at(9), createdAt: at(2) });
+        expect(await a.createTenantDomain(pending)).toEqual(pending);
+        expect(await a.createTenantDomain(verified)).toEqual(verified);
+        expect(await a.getTenantDomain(pending.id)).toEqual(pending);
+        expect(await a.getTenantDomain(verified.id)).toEqual(verified);
+        expect(await a.getTenantDomainByName(t.id, "verified.example.com")).toEqual(verified);
+        expect((await a.getTenantDomain(verified.id))!.verifiedAt).toBeInstanceOf(Date);
+        expect((await a.getTenantDomain(pending.id))!.verifiedAt).toBeNull();
+      });
+      it("missing lookups return null", async () => {
+        expect(await a.getTenantDomain(id())).toBeNull();
+        expect(await a.getTenantDomainByName(t.id, "nope.example.com")).toBeNull();
+        expect(await a.getVerifiedTenantDomain("nope.example.com")).toBeNull();
+      });
+      it("a tenant claims a domain once; claims of the same domain by different tenants may coexist while pending", async () => {
+        const other = await a.createTenant(mkTenant());
+        const d = await a.createTenantDomain(mkDomain(t.id, { domain: "shared.example.com" }));
+        await expectConflict(a.createTenantDomain(mkDomain(t.id, { domain: "shared.example.com" })), "domain");
+        await expectConflict(a.createTenantDomain(mkDomain(t.id, { id: d.id })), "id");
+        await a.createTenantDomain(mkDomain(other.id, { domain: "shared.example.com" }));
+        expect((await a.getTenantDomainByName(other.id, "shared.example.com"))!.tenantId).toBe(other.id);
+        expect(await a.getVerifiedTenantDomain("shared.example.com")).toBeNull(); // pending claims do not count
+      });
+      it("getVerifiedTenantDomain finds the verified claim whichever tenant owns it", async () => {
+        const other = await a.createTenant(mkTenant());
+        await a.createTenantDomain(mkDomain(t.id, { domain: "acme.example.com" }));
+        const v = await a.createTenantDomain(mkDomain(other.id, { domain: "acme.example.com", verifiedAt: at(3) }));
+        expect(await a.getVerifiedTenantDomain("acme.example.com")).toEqual(v);
+      });
+      it("only one tenant can hold a verified domain, whether created verified or marked verified", async () => {
+        const other = await a.createTenant(mkTenant());
+        await a.createTenantDomain(mkDomain(t.id, { domain: "one.example.com", verifiedAt: at(1) }));
+        await expectConflict(a.createTenantDomain(mkDomain(other.id, { domain: "one.example.com", verifiedAt: at(2) })), "domain");
+        const pending = await a.createTenantDomain(mkDomain(other.id, { domain: "one.example.com" }));
+        await expectConflict(a.markTenantDomainVerified(pending.id, at(3)), "domain");
+        expect((await a.getTenantDomain(pending.id))!.verifiedAt).toBeNull();
+        expect((await a.getVerifiedTenantDomain("one.example.com"))!.tenantId).toBe(t.id);
+      });
+      it("markTenantDomainVerified sets verifiedAt once and leaves a verified claim unchanged; missing returns null", async () => {
+        const d = await a.createTenantDomain(mkDomain(t.id));
+        const first = await a.markTenantDomainVerified(d.id, at(10));
+        expect(first!.verifiedAt!.getTime()).toBe(at(10).getTime());
+        expect((await a.markTenantDomainVerified(d.id, at(99)))!.verifiedAt!.getTime()).toBe(at(10).getTime());
+        expect((await a.getVerifiedTenantDomain(d.domain))!.id).toBe(d.id);
+        expect(await a.markTenantDomainVerified(id(), at(1))).toBeNull();
+      });
+      it("verified uniqueness holds under concurrency: of 8 tenants proving one domain at once exactly one wins", async () => {
+        const tenants = await Promise.all(Array.from({ length: 8 }, () => a.createTenant(mkTenant())));
+        const claims = await Promise.all(tenants.map((x) => a.createTenantDomain(mkDomain(x.id, { domain: "race.example.com" }))));
+        const results = await Promise.allSettled(claims.map((c) => a.markTenantDomainVerified(c.id, at(10))));
+        const won = results.filter((r) => r.status === "fulfilled");
+        const lost = results.filter((r) => r.status === "rejected") as PromiseRejectedResult[];
+        expect(won).toHaveLength(1);
+        expect(lost).toHaveLength(7);
+        for (const l of lost) {
+          expect(l.reason).toBeInstanceOf(AdapterConflictError);
+          expect((l.reason as AdapterConflictError).field).toBe("domain");
+        }
+        const winner = (won[0] as PromiseFulfilledResult<TenantDomain | null>).value!;
+        expect((await a.getVerifiedTenantDomain("race.example.com"))!.id).toBe(winner.id);
+      });
+      it("lists a tenant's claims, pending and verified, in createdAt order and never across tenants", async () => {
+        const other = await a.createTenant(mkTenant());
+        const d2 = await a.createTenantDomain(mkDomain(t.id, { createdAt: at(2) }));
+        const d1 = await a.createTenantDomain(mkDomain(t.id, { createdAt: at(1), verifiedAt: at(5) }));
+        await a.createTenantDomain(mkDomain(other.id, { createdAt: at(0) }));
+        expect((await a.listTenantDomains(t.id)).map((d) => d.id)).toEqual([d1.id, d2.id]);
+      });
+      it("deleteTenantDomain removes only that claim, frees a verified domain for others, and a missing id is a no-op", async () => {
+        const other = await a.createTenant(mkTenant());
+        const mine = await a.createTenantDomain(mkDomain(t.id, { domain: "free.example.com", verifiedAt: at(1) }));
+        const theirs = await a.createTenantDomain(mkDomain(other.id, { domain: "free.example.com" }));
+        await a.deleteTenantDomain(mine.id);
+        expect(await a.getTenantDomain(mine.id)).toBeNull();
+        expect(await a.getVerifiedTenantDomain("free.example.com")).toBeNull();
+        expect((await a.markTenantDomainVerified(theirs.id, at(2)))!.verifiedAt).not.toBeNull();
+        expect((await a.getVerifiedTenantDomain("free.example.com"))!.tenantId).toBe(other.id);
+        await a.deleteTenantDomain(id());
+      });
+      it("deleting a tenant removes its claims (a verified domain becomes free) and leaves other tenants'", async () => {
+        const other = await a.createTenant(mkTenant());
+        const mine = await a.createTenantDomain(mkDomain(t.id, { domain: "gone.example.com", verifiedAt: at(1) }));
+        const keep = await a.createTenantDomain(mkDomain(other.id, { domain: "kept.example.com", verifiedAt: at(1) }));
+        await a.deleteTenant(t.id);
+        expect(await a.getTenantDomain(mine.id)).toBeNull();
+        expect(await a.getVerifiedTenantDomain("gone.example.com")).toBeNull();
+        expect(await a.listTenantDomains(t.id)).toEqual([]);
+        expect(await a.getTenantDomain(keep.id)).not.toBeNull();
+        expect(await a.getVerifiedTenantDomain("kept.example.com")).not.toBeNull();
+      });
+      it("returns copies", async () => {
+        const saved = await a.createTenantDomain(mkDomain(t.id));
+        saved.verifiedAt = at(1);
+        expect((await a.getTenantDomain(saved.id))!.verifiedAt).toBeNull();
       });
     });
   });

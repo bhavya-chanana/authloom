@@ -5,6 +5,7 @@ import { getInternals } from "../core/context.js";
 import { generateId } from "../core/crypto.js";
 import { createSecretBox } from "../core/secret-box.js";
 import { normalizeEmail, isValidEmail } from "../core/email.js";
+import { applyAutoJoin, assertSignUpAllowed } from "../core/org.js";
 import { AuthloomError } from "../errors.js";
 import type { Account, RequestContext, User } from "../types.js";
 import { jwtVerify, createRemoteJWKSet, customFetch as joseCustomFetch, decodeJwt } from "jose";
@@ -380,12 +381,16 @@ export const createOAuth: CreateOAuth = (auth: AuthloomTenant, options) => {
         await adapter.replaceRecoveryCodes(byEmail.id, []);
         for (const k of await adapter.listPasskeysByUser(byEmail.id)) await adapter.deletePasskey(k.id);
         await auth.signOutEverywhere(byEmail.id);
+        const verified = await adapter.getUserById(byEmail.id);
+        if (verified) await applyAutoJoin(internals, tenantId, verified);
       }
       await createAccountRow(byEmail.id, p, x);
       const r = await auth.completeSignIn(byEmail.id, ["oauth"], ctx);
       return { ...r, isNewUser: false, profile };
     }
 
+    // Only creating an account is gated: existing identities and users above keep signing in.
+    await assertSignUpAllowed(internals, tenantId, email, "oauth", { emailVerified: profile.emailVerified });
     const t = now();
     let user: User;
     try {
@@ -400,6 +405,7 @@ export const createOAuth: CreateOAuth = (auth: AuthloomTenant, options) => {
         metadata: {},
         mfaEnabled: false,
         disabledAt: null,
+        externalId: null,
         createdAt: t,
         updatedAt: t,
       });
@@ -409,6 +415,7 @@ export const createOAuth: CreateOAuth = (auth: AuthloomTenant, options) => {
     }
     await createAccountRow(user.id, p, x);
     await internals.emit({ type: "user.signed_up", tenantId, userId: user.id, method: "oauth", ctx: ctx ?? {} });
+    await applyAutoJoin(internals, tenantId, user); // no-op unless the provider verified the email
     const r = await auth.completeSignIn(user.id, ["oauth"], ctx);
     return { ...r, isNewUser: true, profile };
   }

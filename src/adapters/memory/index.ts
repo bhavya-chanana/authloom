@@ -4,6 +4,7 @@ import type {
   ApiKey,
   AuthorizationCode,
   Consent,
+  Invitation,
   MfaFactor,
   OAuthClient,
   Passkey,
@@ -12,6 +13,7 @@ import type {
   Role,
   Session,
   Tenant,
+  TenantDomain,
   User,
   UserRole,
   VerificationToken,
@@ -48,6 +50,8 @@ export function memoryAdapter(): DatabaseAdapter {
   const codes = new Map<string, AuthorizationCode>(); // keyed by codeHash
   const consents = new Map<string, Consent>(); // keyed by `${userId}\0${clientId}`
   const apiKeys = new Map<string, ApiKey>();
+  const invitations = new Map<string, Invitation>();
+  const domains = new Map<string, TenantDomain>();
 
   const find = <T>(m: Map<string, T>, pred: (v: T) => boolean): T | undefined => {
     for (const v of m.values()) if (pred(v)) return v;
@@ -81,6 +85,11 @@ export function memoryAdapter(): DatabaseAdapter {
     removeWhere(codes, (c) => c.userId === id);
     removeWhere(consents, (c) => c.userId === id);
     removeWhere(apiKeys, (k) => k.userId === id);
+    // Invitations outlive the people they point at; the references are cleared (ON DELETE SET NULL).
+    for (const inv of invitations.values()) {
+      if (inv.invitedBy === id) inv.invitedBy = null;
+      if (inv.acceptedUserId === id) inv.acceptedUserId = null;
+    }
   }
 
   function scopedAssignments(userId: string, scope?: string | null): UserRole[] {
@@ -128,6 +137,8 @@ export function memoryAdapter(): DatabaseAdapter {
       removeWhere(passkeys, (p) => p.tenantId === id);
       removeWhere(apiKeys, (k) => k.tenantId === id);
       removeWhere(codes, (c) => c.tenantId === id);
+      removeWhere(invitations, (i) => i.tenantId === id);
+      removeWhere(domains, (d) => d.tenantId === id);
     },
 
     // ── users ──
@@ -136,7 +147,10 @@ export function memoryAdapter(): DatabaseAdapter {
       if (find(users, (u) => u.tenantId === user.tenantId && u.email === user.email)) {
         throw new AdapterConflictError("Email already exists", "email");
       }
-      users.set(user.id, clone(user));
+      if (user.externalId != null && find(users, (u) => u.tenantId === user.tenantId && u.externalId === user.externalId)) {
+        throw new AdapterConflictError("External id already exists", "externalId");
+      }
+      users.set(user.id, clone({ ...user, externalId: user.externalId ?? null }));
       return clone(user);
     },
     async getUserById(id) {
@@ -145,10 +159,16 @@ export function memoryAdapter(): DatabaseAdapter {
     async getUserByEmail(tenantId, email) {
       return cloneOrNull(find(users, (u) => u.tenantId === tenantId && u.email === email));
     },
+    async getUserByExternalId(tenantId, externalId) {
+      return cloneOrNull(find(users, (u) => u.tenantId === tenantId && u.externalId === externalId));
+    },
     async updateUser(id, patch) {
       const u = users.get(id);
       if (!u) return null;
-      const p = defined(patch);
+      const p = defined(patch); // null is a real value (clears externalId); only undefined is dropped
+      if (p.externalId != null && find(users, (x) => x.id !== u.id && x.tenantId === u.tenantId && x.externalId === p.externalId)) {
+        throw new AdapterConflictError("External id already exists", "externalId");
+      }
       if (p.email !== undefined && p.email !== u.email && find(users, (x) => x.tenantId === u.tenantId && x.email === p.email)) {
         throw new AdapterConflictError("Email already exists", "email");
       }
@@ -497,6 +517,83 @@ export function memoryAdapter(): DatabaseAdapter {
       if (!k) return null;
       if (k.revokedAt === null) k.revokedAt = new Date(revokedAt);
       return clone(k);
+    },
+
+    // ── invitations ──
+    async createInvitation(inv) {
+      if (invitations.has(inv.id)) throw new AdapterConflictError("Invitation id exists", "id");
+      if (find(invitations, (i) => i.tokenHash === inv.tokenHash)) throw new AdapterConflictError("Invitation token exists", "tokenHash");
+      invitations.set(inv.id, clone(inv));
+      return clone(inv);
+    },
+    async getInvitation(id) {
+      return cloneOrNull(invitations.get(id));
+    },
+    async getInvitationByTokenHash(tokenHash) {
+      return cloneOrNull(find(invitations, (i) => i.tokenHash === tokenHash));
+    },
+    async listInvitations(tenantId, opts) {
+      return sortedCopies(
+        [...invitations.values()].filter((i) => i.tenantId === tenantId && (opts?.email === undefined || i.email === opts.email)),
+        (i) => i.id,
+      );
+    },
+    // No await between the check and the write, so the check-and-set is atomic on the event loop.
+    async consumeInvitation(tokenHash, now) {
+      const i = find(invitations, (x) => x.tokenHash === tokenHash);
+      if (!i || i.acceptedAt || i.revokedAt || i.expiresAt.getTime() <= now.getTime()) return null;
+      i.acceptedAt = new Date(now);
+      return clone(i);
+    },
+    async setInvitationAcceptedUser(id, userId) {
+      const i = invitations.get(id);
+      if (i && i.acceptedAt && i.acceptedUserId === null) i.acceptedUserId = userId;
+    },
+    async rotateInvitation(id, tokenHash, expiresAt) {
+      const i = invitations.get(id);
+      if (!i || i.acceptedAt || i.revokedAt) return null;
+      if (find(invitations, (x) => x.tokenHash === tokenHash && x.id !== id)) throw new AdapterConflictError("Invitation token exists", "tokenHash");
+      i.tokenHash = tokenHash;
+      i.expiresAt = new Date(expiresAt);
+      return clone(i);
+    },
+    async revokeInvitation(id, revokedAt) {
+      const i = invitations.get(id);
+      if (!i) return null;
+      if (!i.acceptedAt && !i.revokedAt) i.revokedAt = new Date(revokedAt);
+      return clone(i);
+    },
+
+    // ── verified domains ──
+    async createTenantDomain(d) {
+      if (domains.has(d.id)) throw new AdapterConflictError("Domain id exists", "id");
+      if (find(domains, (x) => x.tenantId === d.tenantId && x.domain === d.domain)) throw new AdapterConflictError("Domain already claimed by this tenant", "domain");
+      if (d.verifiedAt && find(domains, (x) => x.domain === d.domain && x.verifiedAt !== null)) throw new AdapterConflictError("Domain already verified", "domain");
+      domains.set(d.id, clone(d));
+      return clone(d);
+    },
+    async getTenantDomain(id) {
+      return cloneOrNull(domains.get(id));
+    },
+    async getTenantDomainByName(tenantId, domain) {
+      return cloneOrNull(find(domains, (d) => d.tenantId === tenantId && d.domain === domain));
+    },
+    async getVerifiedTenantDomain(domain) {
+      return cloneOrNull(find(domains, (d) => d.domain === domain && d.verifiedAt !== null));
+    },
+    async listTenantDomains(tenantId) {
+      return sortedCopies([...domains.values()].filter((d) => d.tenantId === tenantId), (d) => d.id);
+    },
+    async markTenantDomainVerified(id, verifiedAt) {
+      const d = domains.get(id);
+      if (!d) return null;
+      if (d.verifiedAt) return clone(d);
+      if (find(domains, (x) => x.id !== id && x.domain === d.domain && x.verifiedAt !== null)) throw new AdapterConflictError("Domain already verified", "domain");
+      d.verifiedAt = new Date(verifiedAt);
+      return clone(d);
+    },
+    async deleteTenantDomain(id) {
+      domains.delete(id);
     },
   };
 }

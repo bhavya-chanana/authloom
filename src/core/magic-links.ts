@@ -4,6 +4,7 @@ import { AuthloomError } from "../errors.js";
 import type { User } from "../types.js";
 import { addSeconds, toPublicUser, type AuthloomInternals } from "./context.js";
 import { isValidEmail, normalizeEmail } from "./email.js";
+import { applyAutoJoin, assertSignUpAllowed, isSignUpAllowed } from "./org.js";
 
 export function createMagicLinks(internals: AuthloomInternals, tenantId: string): MagicLinks {
   const { adapter, config, now, crypto } = internals;
@@ -28,6 +29,8 @@ export function createMagicLinks(internals: AuthloomInternals, tenantId: string)
         if (user.disabledAt) return;
         identifier = user.id;
       } else if (config.magicLink?.allowSignUp) {
+        // A closed tenant stays as silent as an unknown email, so the response never reveals the policy.
+        if (!(await isSignUpAllowed(internals, tenantId, normalized, "magic-link"))) return;
         identifier = normalized;
         data = { signUp: true };
       } else {
@@ -64,6 +67,8 @@ export function createMagicLinks(internals: AuthloomInternals, tenantId: string)
         const email = row.identifier;
         user = await adapter.getUserByEmail(tenantId, email);
         if (!user) {
+          // The policy may have changed since the link was sent.
+          await assertSignUpAllowed(internals, tenantId, email, "magic-link");
           const t = now();
           try {
             user = await adapter.createUser({
@@ -77,10 +82,12 @@ export function createMagicLinks(internals: AuthloomInternals, tenantId: string)
               metadata: {},
               mfaEnabled: false,
               disabledAt: null,
+              externalId: null,
               createdAt: t,
               updatedAt: t,
             });
             await internals.emit({ type: "user.signed_up", tenantId, userId: user.id, method: "magic_link", ctx });
+            await applyAutoJoin(internals, tenantId, user); // created verified: the link proved the inbox
           } catch (e) {
             if (!(e instanceof AdapterConflictError)) throw e;
             user = await adapter.getUserByEmail(tenantId, email); // registered meanwhile
@@ -95,8 +102,9 @@ export function createMagicLinks(internals: AuthloomInternals, tenantId: string)
 
       if (!user.emailVerifiedAt) {
         const t = now();
-        await adapter.updateUser(user.id, { emailVerifiedAt: t, updatedAt: t });
+        const verified = await adapter.updateUser(user.id, { emailVerifiedAt: t, updatedAt: t });
         await internals.emit({ type: "user.email_verified", tenantId, userId: user.id });
+        if (verified) await applyAutoJoin(internals, tenantId, verified);
       }
       return internals.completeSignIn(tenantId, user.id, ["email"], ctx);
     },

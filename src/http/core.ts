@@ -352,6 +352,16 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
     return empty();
   });
   post("/magic-link/verify", async (c) => respondSignIn(c, await c.auth.magicLinks.verify(str(c, "token"), rctx(c)), 200));
+  post("/invitations/accept", async (c) => {
+    const name = optStr(c, "name");
+    const password = optStr(c, "password");
+    const r = await c.auth.invitations.accept(str(c, "token"), { ...(password ? { password } : {}), ...(name ? { name } : {}) }, rctx(c));
+    if (r.mfaRequired) return json(200, { created: r.created, mfaRequired: true, mfaToken: r.mfaToken, methods: r.methods, expiresAt: r.expiresAt });
+    setSession(c.cookies, r.sessionToken, r.session);
+    return json(r.created ? 201 : 200, { created: r.created, mfaRequired: false, user: r.user });
+  });
+  // Not tenant scoped: lets a login page route an email to its tenant before the user picks one.
+  post("/discover", async (c) => json(200, { discovery: await auth.discover(str(c, "email")) }));
   post("/sign-out", async (c) => {
     const token = sessionToken(c.req);
     if (token) await c.auth.signOut(token);

@@ -144,8 +144,8 @@ Built early: the SQLite adapter (`authloom/adapters/sqlite`). It takes a synchro
 
 All IDs are strings (UUIDv7, generated in core so every adapter behaves the same). **[default]** The authoritative definition is `src/types.ts` and `src/adapter.ts`.
 
-- `tenants`: id, name, metadata, created_at, updated_at. A `default` tenant always exists.
-- `users`: id, tenant_id, email (unique per tenant, normalized), email_verified_at, password_hash (nullable), name, image, metadata, mfa_enabled, created_at, updated_at, disabled_at.
+- `tenants`: id, name, metadata, settings (json: `signUpPolicy`, `allowedDomains`, `enforceSso`, `autoJoin`; missing keys read as the defaults), created_at, updated_at. A `default` tenant always exists.
+- `users`: id, tenant_id, email (unique per tenant, normalized), email_verified_at, password_hash (nullable), name, image, metadata, mfa_enabled, external_id (nullable, unique per tenant when set), created_at, updated_at, disabled_at.
 - `accounts`: OAuth identities. Unique (tenant_id, provider, provider_account_id).
 - `sessions`: id, user_id, tenant_id, token_hash (unique), amr, expires_at, last_used_at, ip, user_agent, created_at.
 - `refresh_tokens`: id, user_id, tenant_id, client_id (null for first-party), scope, family_id, token_hash (unique), parent_id, expires_at, used_at, revoked_at, created_at.
@@ -157,6 +157,8 @@ All IDs are strings (UUIDv7, generated in core so every adapter behaves the same
 - `authorization_codes` (phase 4): code_hash, client_id, user_id, tenant_id, redirect_uri, scope, code_challenge, nonce, auth_time, amr, expires_at.
 - `consents` (phase 4): user_id, client_id, scopes, created_at, updated_at.
 - `api_keys` (phase 6): id, tenant_id, user_id (nullable: service keys), name, public_id (unique), secret_hash (SHA-256 of the secret part; the secret is shown once), scopes, expires_at, last_used_at, revoked_at, created_at. Deleting the tenant or user cascades.
+- `invitations`: id, tenant_id, email (normalized), roles (names), token_hash (unique; the token is shown once), invited_by (nullable, set null when that user is deleted), expires_at, accepted_at, accepted_user_id (nullable, set null on user delete), revoked_at, created_at. Status (pending, accepted, revoked, expired) is derived. Deleting the tenant cascades.
+- `tenant_domains`: id, tenant_id, domain (normalized, unique per tenant), verification_token, verified_at (nullable), created_at. A partial unique index makes a verified domain unique across the whole deployment. Deleting the tenant cascades.
 - Postgres: tables live in a dedicated schema (default `authloom`, configurable). MongoDB and SQLite: one collection or table per entity with a configurable prefix (default `authloom_`).
 
 ### 3.4 Security baseline

@@ -1,4 +1,5 @@
 import { AdapterConflictError } from "../../adapter.js";
+import { resolveTenantSettings } from "../../settings.js";
 import type {
   Account,
   ApiKey,
@@ -7,6 +8,7 @@ import type {
   ClientAuthMethod,
   Consent,
   GrantType,
+  Invitation,
   MfaFactor,
   OAuthClient,
   Passkey,
@@ -15,6 +17,7 @@ import type {
   Role,
   Session,
   Tenant,
+  TenantDomain,
   User,
   VerificationToken,
   VerificationTokenType,
@@ -32,6 +35,10 @@ const CONSTRAINT_FIELDS: Record<string, string> = {
   recovery_codes_user_code_key: "codeHash",
   authorization_codes_pkey: "codeHash",
   api_keys_public_id_key: "publicId",
+  users_tenant_external_id_key: "externalId",
+  invitations_token_hash_key: "tokenHash",
+  tenant_domains_tenant_domain_key: "domain",
+  tenant_domains_verified_domain_key: "domain",
 };
 
 /** Maps a Postgres unique violation to AdapterConflictError; rethrows everything else unchanged. */
@@ -56,6 +63,7 @@ export const mapTenant = (r: Row): Tenant => ({
   id: r.id as string,
   name: r.name as string,
   metadata: (r.metadata ?? {}) as Tenant["metadata"],
+  settings: resolveTenantSettings(r.settings),
   createdAt: r.created_at as Date,
   updatedAt: r.updated_at as Date,
 });
@@ -71,6 +79,7 @@ export const mapUser = (r: Row): User => ({
   metadata: (r.metadata ?? {}) as User["metadata"],
   mfaEnabled: r.mfa_enabled as boolean,
   disabledAt: date(r.disabled_at),
+  externalId: str(r.external_id),
   createdAt: r.created_at as Date,
   updatedAt: r.updated_at as Date,
 });
@@ -223,5 +232,28 @@ export const mapApiKey = (r: Row): ApiKey => ({
   expiresAt: date(r.expires_at),
   lastUsedAt: date(r.last_used_at),
   revokedAt: date(r.revoked_at),
+  createdAt: r.created_at as Date,
+});
+
+export const mapInvitation = (r: Row): Invitation => ({
+  id: r.id as string,
+  tenantId: r.tenant_id as string,
+  email: r.email as string,
+  roles: strs(r.roles),
+  invitedBy: str(r.invited_by),
+  tokenHash: r.token_hash as string,
+  expiresAt: r.expires_at as Date,
+  acceptedAt: date(r.accepted_at),
+  acceptedUserId: str(r.accepted_user_id),
+  revokedAt: date(r.revoked_at),
+  createdAt: r.created_at as Date,
+});
+
+export const mapTenantDomain = (r: Row): TenantDomain => ({
+  id: r.id as string,
+  tenantId: r.tenant_id as string,
+  domain: r.domain as string,
+  verificationToken: r.verification_token as string,
+  verifiedAt: date(r.verified_at),
   createdAt: r.created_at as Date,
 });

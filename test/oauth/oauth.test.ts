@@ -668,3 +668,83 @@ describe("tenants, MFA and events", () => {
     expect(() => createOAuth({} as never, { providers: [] })).toThrow(/createAuthloom/);
   });
 });
+
+describe("tenant sign-up policy", () => {
+  async function policySetup() {
+    const adapter = memoryAdapter();
+    const auth: Authloom = createAuthloom({ adapter, rateLimit: { limiter: false } });
+    await auth.tenants.create({ id: "acme", name: "Acme" });
+    await auth.tenant("acme").rbac.createRole("member", { permissions: [] });
+    const acme = auth.tenant("acme");
+    const oauth = createOAuth(acme, {
+      providers: [oidc({ id: "fake", name: "Fake", issuer: fake.issuer, clientId: fake.clientId, clientSecret: fake.clientSecret, redirectUri: REDIRECT })],
+      allowInsecureRequests: true,
+      fetch: fake.fetch,
+    });
+    const run = async (claims: Record<string, unknown>) => {
+      const req = await oauth.createAuthorizationRequest("fake");
+      const c = fake.issueCode(req.url, { claims });
+      return oauth.handleCallback("fake", {
+        callbackUrl: `${REDIRECT}?code=${c}&state=${req.state}`,
+        expectedState: req.state,
+        codeVerifier: req.codeVerifier,
+        nonce: req.nonce,
+      });
+    };
+    return { adapter, auth, acme, run };
+  }
+
+  it("invite-only refuses to create a user from a provider profile, and creates nothing", async () => {
+    const s = await policySetup();
+    await s.auth.tenants.updateSettings("acme", { signUpPolicy: "invite-only" });
+    expect(await code(s.run(alice))).toBe("SIGNUP_NOT_ALLOWED");
+    expect(await s.acme.listUsers()).toEqual([]);
+    expect(await s.adapter.getAccount("acme", "fake", "g-1")).toBeNull();
+  });
+
+  it("invite-only still lets an existing user sign in with a linked account", async () => {
+    const s = await policySetup();
+    await s.run(alice); // open: creates and links
+    await s.auth.tenants.updateSettings("acme", { signUpPolicy: "invite-only" });
+    expect(await code(s.run(alice))).toBe("ok");
+  });
+
+  it("domain policy needs an allowed domain and a provider-verified email", async () => {
+    const s = await policySetup();
+    await s.auth.tenants.updateSettings("acme", { signUpPolicy: "domain", allowedDomains: ["example.com"] });
+    expect(await code(s.run({ ...alice, sub: "g-2", email: "x@other.org" }))).toBe("SIGNUP_NOT_ALLOWED");
+    // an unverified provider email proves nothing about the domain
+    expect(await code(s.run({ ...alice, sub: "g-3", email_verified: false }))).toBe("SIGNUP_NOT_ALLOWED");
+    expect(await code(s.run(alice))).toBe("ok");
+    expect((await s.acme.listUsers()).map((u) => u.email)).toEqual(["alice@example.com"]);
+  });
+
+  it("auto-join gives a verified-domain user the roles on creation", async () => {
+    const s = await policySetup();
+    const records: Record<string, string[][]> = {};
+    const auth2 = createAuthloom({
+      adapter: s.adapter,
+      rateLimit: { limiter: false },
+      dns: { resolveTxt: async (n) => records[n] ?? Promise.reject(new Error("ENOTFOUND")) },
+    });
+    const acme = auth2.tenant("acme");
+    const { domain, txtRecord } = await acme.domains.add("example.com");
+    records[txtRecord.name] = [[txtRecord.value]];
+    await acme.domains.verify(domain.id);
+    await auth2.tenants.updateSettings("acme", { autoJoin: { enabled: true, roles: ["member"] } });
+    const oauth = createOAuth(acme, {
+      providers: [oidc({ id: "fake", name: "Fake", issuer: fake.issuer, clientId: fake.clientId, clientSecret: fake.clientSecret, redirectUri: REDIRECT })],
+      allowInsecureRequests: true,
+      fetch: fake.fetch,
+    });
+    const req = await oauth.createAuthorizationRequest("fake");
+    const c = fake.issueCode(req.url, { claims: alice });
+    const r = await done(oauth.handleCallback("fake", { callbackUrl: `${REDIRECT}?code=${c}&state=${req.state}`, expectedState: req.state, codeVerifier: req.codeVerifier, nonce: req.nonce }));
+    expect(await acme.rbac.getUserRoles(r.user.id)).toEqual(["member"]);
+    // an unverified provider email gets no roles
+    const req2 = await oauth.createAuthorizationRequest("fake");
+    const c2 = fake.issueCode(req2.url, { claims: { ...alice, sub: "g-9", email: "bob@example.com", email_verified: false } });
+    const r2 = await done(oauth.handleCallback("fake", { callbackUrl: `${REDIRECT}?code=${c2}&state=${req2.state}`, expectedState: req2.state, codeVerifier: req2.codeVerifier, nonce: req2.nonce }));
+    expect(await acme.rbac.getUserRoles(r2.user.id)).toEqual([]);
+  });
+});

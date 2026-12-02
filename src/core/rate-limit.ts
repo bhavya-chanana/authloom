@@ -10,6 +10,7 @@ export const DEFAULT_LIMITS: Record<RateLimitAction, { limit: number; windowSeco
   passkey: { limit: 20, windowSeconds: 900 },
   clientAuth: { limit: 300, windowSeconds: 60 },
   apiKey: { limit: 60, windowSeconds: 60 },
+  invitation: { limit: 10, windowSeconds: 900 },
 };
 
 /** Fixed-window in-memory limiter. Single-process only. */

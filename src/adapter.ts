@@ -3,6 +3,7 @@ import type {
   ApiKey,
   AuthorizationCode,
   Consent,
+  Invitation,
   MfaFactor,
   OAuthClient,
   Passkey,
@@ -11,6 +12,7 @@ import type {
   Role,
   Session,
   Tenant,
+  TenantDomain,
   User,
   UserRole,
   VerificationToken,
@@ -30,9 +32,10 @@ import type {
  * - Returned objects are fresh copies; mutating them must not affect stored state.
  * - Tenant isolation: lookups by natural key take a tenantId and only match inside that tenant.
  *   Lookups by id or hash return the record wherever it lives; core checks record.tenantId.
- * - Deleting a parent cascades: tenant → everything in it; user → accounts, sessions, refresh
- *   tokens, role assignments, MFA factors, recovery codes, passkeys, authorization codes, consents, API keys;
- *   role → its permissions and assignments; client → its authorization codes, consents and refresh tokens.
+ * - Deleting a parent cascades: tenant → everything in it (invitations and domain claims included); user → accounts,
+ *   sessions, refresh tokens, role assignments, MFA factors, recovery codes, passkeys, authorization codes, consents,
+ *   API keys; role → its permissions and assignments; client → its authorization codes, consents and refresh tokens.
+ *   Deleting a user only clears (sets to null) the invitations' `invitedBy` / `acceptedUserId` that point at it.
  * - List methods return a deterministic order (createdAt ascending, then id), except listUsers,
  *   which orders by id ascending so `after` works as a keyset cursor (ids are UUIDv7).
  */
@@ -46,7 +49,7 @@ export interface DatabaseAdapter {
   createTenant(tenant: Tenant): Promise<Tenant>;
   getTenant(id: string): Promise<Tenant | null>;
   listTenants(): Promise<Tenant[]>;
-  updateTenant(id: string, patch: Partial<Pick<Tenant, "name" | "metadata" | "updatedAt">>): Promise<Tenant | null>;
+  updateTenant(id: string, patch: Partial<Pick<Tenant, "name" | "metadata" | "settings" | "updatedAt">>): Promise<Tenant | null>;
   deleteTenant(id: string): Promise<void>;
 
   // ── users ───────────────────────────────────────────────
@@ -54,6 +57,8 @@ export interface DatabaseAdapter {
   getUserById(id: string): Promise<User | null>;
   /** `email` is already normalized by core. Matches only inside `tenantId`. */
   getUserByEmail(tenantId: string, email: string): Promise<User | null>;
+  /** Matches only inside `tenantId`. `externalId` is unique per tenant while not null (conflict field "externalId"). */
+  getUserByExternalId(tenantId: string, externalId: string): Promise<User | null>;
   updateUser(id: string, patch: Partial<Omit<User, "id" | "tenantId" | "createdAt">>): Promise<User | null>;
   deleteUser(id: string): Promise<void>;
   listUsers(tenantId: string, opts?: { limit?: number; after?: string }): Promise<User[]>;
@@ -188,6 +193,55 @@ export interface DatabaseAdapter {
    * Returns the key as stored afterwards (already-revoked keys come back unchanged), or null if missing.
    */
   revokeApiKey(id: string, revokedAt: Date): Promise<ApiKey | null>;
+
+  // ── invitations ─────────────────────────────────────────
+  /** Unique on id and on tokenHash (conflict field "tokenHash"). */
+  createInvitation(invitation: Invitation): Promise<Invitation>;
+  getInvitation(id: string): Promise<Invitation | null>;
+  /** Lookup by token hash, wherever it lives; core checks tenantId. */
+  getInvitationByTokenHash(tokenHash: string): Promise<Invitation | null>;
+  /** createdAt ascending, then id. With email (already normalized), only that address. Includes every status. */
+  listInvitations(tenantId: string, opts?: { email?: string }): Promise<Invitation[]>;
+  /**
+   * Atomically set acceptedAt, only if the invitation is still open: not accepted, not revoked and
+   * `expiresAt > now`. Returns the updated row, or null if there is none or it was not open. Of any number
+   * of concurrent calls for one token exactly one returns the row.
+   */
+  consumeInvitation(tokenHash: string, now: Date): Promise<Invitation | null>;
+  /** Records which user an accepted invitation produced. Only while acceptedAt is set and acceptedUserId is null. No-op otherwise. */
+  setInvitationAcceptedUser(id: string, userId: string): Promise<void>;
+  /**
+   * Replace the token hash and expiry, only if the invitation is neither accepted nor revoked (an expired
+   * one counts as open). Returns the updated row, or null if missing or not open.
+   */
+  rotateInvitation(id: string, tokenHash: string, expiresAt: Date): Promise<Invitation | null>;
+  /**
+   * Sets revokedAt only when the invitation is neither accepted nor revoked (the first revocation time wins).
+   * Returns the row as stored afterwards, or null if missing.
+   */
+  revokeInvitation(id: string, revokedAt: Date): Promise<Invitation | null>;
+
+  // ── verified domains ────────────────────────────────────
+  /**
+   * Unique on id and on (tenantId, domain) (conflict field "domain"). A row created already verified also
+   * conflicts (field "domain") when another row has verified the same domain.
+   */
+  createTenantDomain(domain: TenantDomain): Promise<TenantDomain>;
+  getTenantDomain(id: string): Promise<TenantDomain | null>;
+  /** The tenant's own claim of `domain` (any status). */
+  getTenantDomainByName(tenantId: string, domain: string): Promise<TenantDomain | null>;
+  /** The one verified claim of `domain` in the whole deployment, whichever tenant owns it. */
+  getVerifiedTenantDomain(domain: string): Promise<TenantDomain | null>;
+  /** createdAt ascending, then id. Includes pending claims. */
+  listTenantDomains(tenantId: string): Promise<TenantDomain[]>;
+  /**
+   * Sets verifiedAt if it is still null (an already verified claim comes back unchanged). Throws
+   * AdapterConflictError with field "domain" when another claim of the same domain is already verified.
+   * The uniqueness of verified domains is enforced by the database (partial unique index), so of any number
+   * of concurrent calls for one domain at most one claim ends up verified. Returns null if missing.
+   */
+  markTenantDomainVerified(id: string, verifiedAt: Date): Promise<TenantDomain | null>;
+  deleteTenantDomain(id: string): Promise<void>;
 }
 
 /** Thrown by adapters when a unique constraint is violated. */

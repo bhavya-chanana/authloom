@@ -7,6 +7,7 @@ import {
   mapAuthCode,
   mapClient,
   mapConsent,
+  mapInvitation,
   mapMfaFactor,
   mapPasskey,
   mapRecoveryCode,
@@ -14,6 +15,7 @@ import {
   mapRole,
   mapSession,
   mapTenant,
+  mapTenantDomain,
   mapUser,
   mapVerification,
   rethrow,
@@ -98,14 +100,14 @@ export function postgresAdapter(opts: PostgresAdapterOptions): DatabaseAdapter {
     // ── tenants
     createTenant: (t) =>
       insert(
-        `INSERT INTO ${T("tenants")} (id, name, metadata, created_at, updated_at) VALUES ($1,$2,$3::jsonb,$4,$5) RETURNING *`,
-        [t.id, t.name, json(t.metadata), t.createdAt, t.updatedAt],
+        `INSERT INTO ${T("tenants")} (id, name, metadata, settings, created_at, updated_at) VALUES ($1,$2,$3::jsonb,$4::jsonb,$5,$6) RETURNING *`,
+        [t.id, t.name, json(t.metadata), json(t.settings), t.createdAt, t.updatedAt],
         mapTenant,
       ),
     getTenant: (id) => one(`SELECT * FROM ${T("tenants")} WHERE id = $1`, [id], mapTenant),
     listTenants: () => many(`SELECT * FROM ${T("tenants")} ORDER BY created_at, id`, [], mapTenant),
     updateTenant: (id, patch) =>
-      update("tenants", id, patch, { name: "name", metadata: "metadata", updatedAt: "updated_at" }, mapTenant, ["metadata"]),
+      update("tenants", id, patch, { name: "name", metadata: "metadata", settings: "settings", updatedAt: "updated_at" }, mapTenant, ["metadata", "settings"]),
     async deleteTenant(id) {
       await q(`DELETE FROM ${T("tenants")} WHERE id = $1`, [id]);
     },
@@ -113,14 +115,16 @@ export function postgresAdapter(opts: PostgresAdapterOptions): DatabaseAdapter {
     // ── users
     createUser: (u) =>
       insert(
-        `INSERT INTO ${T("users")} (id, tenant_id, email, email_verified_at, password_hash, name, image, metadata, mfa_enabled, disabled_at, created_at, updated_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12) RETURNING *`,
-        [u.id, u.tenantId, u.email, u.emailVerifiedAt, u.passwordHash, u.name, u.image, json(u.metadata), u.mfaEnabled, u.disabledAt, u.createdAt, u.updatedAt],
+        `INSERT INTO ${T("users")} (id, tenant_id, email, email_verified_at, password_hash, name, image, metadata, mfa_enabled, disabled_at, external_id, created_at, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,$13) RETURNING *`,
+        [u.id, u.tenantId, u.email, u.emailVerifiedAt, u.passwordHash, u.name, u.image, json(u.metadata), u.mfaEnabled, u.disabledAt, u.externalId ?? null, u.createdAt, u.updatedAt],
         mapUser,
       ),
     getUserById: (id) => one(`SELECT * FROM ${T("users")} WHERE id = $1`, [id], mapUser),
     getUserByEmail: (tenantId, email) =>
       one(`SELECT * FROM ${T("users")} WHERE tenant_id = $1 AND email = $2`, [tenantId, email], mapUser),
+    getUserByExternalId: (tenantId, externalId) =>
+      one(`SELECT * FROM ${T("users")} WHERE tenant_id = $1 AND external_id = $2`, [tenantId, externalId], mapUser),
     updateUser: (id, patch) =>
       update(
         "users",
@@ -135,6 +139,7 @@ export function postgresAdapter(opts: PostgresAdapterOptions): DatabaseAdapter {
           metadata: "metadata",
           mfaEnabled: "mfa_enabled",
           disabledAt: "disabled_at",
+          externalId: "external_id",
           updatedAt: "updated_at",
         },
         mapUser,
@@ -470,5 +475,62 @@ export function postgresAdapter(opts: PostgresAdapterOptions): DatabaseAdapter {
     },
     revokeApiKey: (id, revokedAt) =>
       one(`UPDATE ${T("api_keys")} SET revoked_at = COALESCE(revoked_at, $2) WHERE id = $1 RETURNING *`, [id, revokedAt], mapApiKey),
+
+    // ── invitations
+    createInvitation: (i) =>
+      insert(
+        `INSERT INTO ${T("invitations")} (id, tenant_id, email, roles, invited_by, token_hash, expires_at, accepted_at, accepted_user_id, revoked_at, created_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
+        [i.id, i.tenantId, i.email, i.roles, i.invitedBy, i.tokenHash, i.expiresAt, i.acceptedAt, i.acceptedUserId, i.revokedAt, i.createdAt],
+        mapInvitation,
+      ),
+    getInvitation: (id) => one(`SELECT * FROM ${T("invitations")} WHERE id = $1`, [id], mapInvitation),
+    getInvitationByTokenHash: (h) => one(`SELECT * FROM ${T("invitations")} WHERE token_hash = $1`, [h], mapInvitation),
+    listInvitations: (tenantId, o) =>
+      o?.email !== undefined
+        ? many(`SELECT * FROM ${T("invitations")} WHERE tenant_id = $1 AND email = $2 ORDER BY created_at, id`, [tenantId, o.email], mapInvitation)
+        : many(`SELECT * FROM ${T("invitations")} WHERE tenant_id = $1 ORDER BY created_at, id`, [tenantId], mapInvitation),
+    // One conditional UPDATE: of any number of concurrent calls exactly one sees the row still open.
+    consumeInvitation: (tokenHash, now) =>
+      one(
+        `UPDATE ${T("invitations")} SET accepted_at = $2
+         WHERE token_hash = $1 AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > $2 RETURNING *`,
+        [tokenHash, now],
+        mapInvitation,
+      ),
+    async setInvitationAcceptedUser(id, userId) {
+      await q(`UPDATE ${T("invitations")} SET accepted_user_id = $2 WHERE id = $1 AND accepted_at IS NOT NULL AND accepted_user_id IS NULL`, [id, userId]);
+    },
+    rotateInvitation: (id, tokenHash, expiresAt) =>
+      one(
+        `UPDATE ${T("invitations")} SET token_hash = $2, expires_at = $3 WHERE id = $1 AND accepted_at IS NULL AND revoked_at IS NULL RETURNING *`,
+        [id, tokenHash, expiresAt],
+        mapInvitation,
+      ),
+    async revokeInvitation(id, revokedAt) {
+      await q(`UPDATE ${T("invitations")} SET revoked_at = $2 WHERE id = $1 AND accepted_at IS NULL AND revoked_at IS NULL`, [id, revokedAt]);
+      return one(`SELECT * FROM ${T("invitations")} WHERE id = $1`, [id], mapInvitation);
+    },
+
+    // ── verified domains
+    createTenantDomain: (d) =>
+      insert(
+        `INSERT INTO ${T("tenant_domains")} (id, tenant_id, domain, verification_token, verified_at, created_at) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
+        [d.id, d.tenantId, d.domain, d.verificationToken, d.verifiedAt, d.createdAt],
+        mapTenantDomain,
+      ),
+    getTenantDomain: (id) => one(`SELECT * FROM ${T("tenant_domains")} WHERE id = $1`, [id], mapTenantDomain),
+    getTenantDomainByName: (tenantId, domain) =>
+      one(`SELECT * FROM ${T("tenant_domains")} WHERE tenant_id = $1 AND domain = $2`, [tenantId, domain], mapTenantDomain),
+    getVerifiedTenantDomain: (domain) =>
+      one(`SELECT * FROM ${T("tenant_domains")} WHERE domain = $1 AND verified_at IS NOT NULL`, [domain], mapTenantDomain),
+    listTenantDomains: (tenantId) =>
+      many(`SELECT * FROM ${T("tenant_domains")} WHERE tenant_id = $1 ORDER BY created_at, id`, [tenantId], mapTenantDomain),
+    // The partial unique index makes a second verified claim of the same domain fail with 23505 (mapped to a "domain" conflict).
+    markTenantDomainVerified: (id, verifiedAt) =>
+      one(`UPDATE ${T("tenant_domains")} SET verified_at = COALESCE(verified_at, $2) WHERE id = $1 RETURNING *`, [id, verifiedAt], mapTenantDomain),
+    async deleteTenantDomain(id) {
+      await q(`DELETE FROM ${T("tenant_domains")} WHERE id = $1`, [id]);
+    },
   };
 }

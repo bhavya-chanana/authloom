@@ -1,4 +1,5 @@
 import { AdapterConflictError } from "../../adapter.js";
+import { resolveTenantSettings } from "../../settings.js";
 import type {
   Account,
   ApiKey,
@@ -7,6 +8,7 @@ import type {
   ClientAuthMethod,
   Consent,
   GrantType,
+  Invitation,
   MfaFactor,
   OAuthClient,
   Passkey,
@@ -15,6 +17,7 @@ import type {
   Role,
   Session,
   Tenant,
+  TenantDomain,
   User,
   VerificationToken,
   VerificationTokenType,
@@ -31,6 +34,8 @@ const COLUMN_FIELDS: Record<string, string> = {
   name: "name",
   code_hash: "codeHash",
   public_id: "publicId",
+  external_id: "externalId",
+  domain: "domain",
 };
 
 /** Maps a SQLite unique violation to AdapterConflictError; rethrows everything else unchanged. */
@@ -62,6 +67,7 @@ export const mapTenant = (r: Row): Tenant => ({
   id: r.id as string,
   name: r.name as string,
   metadata: parse(r.metadata, {}),
+  settings: resolveTenantSettings(parse<unknown>(r.settings, null)),
   createdAt: reqDate(r.created_at),
   updatedAt: reqDate(r.updated_at),
 });
@@ -77,6 +83,7 @@ export const mapUser = (r: Row): User => ({
   metadata: parse(r.metadata, {}),
   mfaEnabled: bool(r.mfa_enabled),
   disabledAt: date(r.disabled_at),
+  externalId: str(r.external_id),
   createdAt: reqDate(r.created_at),
   updatedAt: reqDate(r.updated_at),
 });
@@ -229,5 +236,28 @@ export const mapApiKey = (r: Row): ApiKey => ({
   expiresAt: date(r.expires_at),
   lastUsedAt: date(r.last_used_at),
   revokedAt: date(r.revoked_at),
+  createdAt: reqDate(r.created_at),
+});
+
+export const mapInvitation = (r: Row): Invitation => ({
+  id: r.id as string,
+  tenantId: r.tenant_id as string,
+  email: r.email as string,
+  roles: parse<string[]>(r.roles, []),
+  invitedBy: str(r.invited_by),
+  tokenHash: r.token_hash as string,
+  expiresAt: reqDate(r.expires_at),
+  acceptedAt: date(r.accepted_at),
+  acceptedUserId: str(r.accepted_user_id),
+  revokedAt: date(r.revoked_at),
+  createdAt: reqDate(r.created_at),
+});
+
+export const mapTenantDomain = (r: Row): TenantDomain => ({
+  id: r.id as string,
+  tenantId: r.tenant_id as string,
+  domain: r.domain as string,
+  verificationToken: r.verification_token as string,
+  verifiedAt: date(r.verified_at),
   createdAt: reqDate(r.created_at),
 });

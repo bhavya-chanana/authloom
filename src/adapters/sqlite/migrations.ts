@@ -243,6 +243,44 @@ CREATE INDEX ${p}api_keys_tenant_id_idx ON ${t("api_keys")} (tenant_id);
 CREATE INDEX ${p}api_keys_user_id_idx ON ${t("api_keys")} (user_id);
 `,
   },
+  {
+    id: "0004_b2b",
+    sql: (t, p) => `
+ALTER TABLE ${t("tenants")} ADD COLUMN settings TEXT NOT NULL DEFAULT '{"signUpPolicy":"open","allowedDomains":[],"enforceSso":false,"autoJoin":{"enabled":false,"roles":[]}}';
+
+ALTER TABLE ${t("users")} ADD COLUMN external_id TEXT;
+CREATE UNIQUE INDEX ${p}users_tenant_external_id_key ON ${t("users")} (tenant_id, external_id) WHERE external_id IS NOT NULL;
+
+CREATE TABLE ${t("invitations")} (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES ${t("tenants")} (id) ON DELETE CASCADE,
+  email TEXT NOT NULL,
+  roles TEXT NOT NULL DEFAULT '[]',
+  invited_by TEXT REFERENCES ${t("users")} (id) ON DELETE SET NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  expires_at INTEGER NOT NULL,
+  accepted_at INTEGER,
+  accepted_user_id TEXT REFERENCES ${t("users")} (id) ON DELETE SET NULL,
+  revoked_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX ${p}invitations_tenant_email_idx ON ${t("invitations")} (tenant_id, email);
+CREATE INDEX ${p}invitations_invited_by_idx ON ${t("invitations")} (invited_by);
+CREATE INDEX ${p}invitations_accepted_user_id_idx ON ${t("invitations")} (accepted_user_id);
+
+CREATE TABLE ${t("tenant_domains")} (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES ${t("tenants")} (id) ON DELETE CASCADE,
+  domain TEXT NOT NULL,
+  verification_token TEXT NOT NULL,
+  verified_at INTEGER,
+  created_at INTEGER NOT NULL,
+  UNIQUE (tenant_id, domain)
+);
+-- A domain is verified by at most one tenant in the whole deployment; pending claims may overlap.
+CREATE UNIQUE INDEX ${p}tenant_domains_verified_domain_key ON ${t("tenant_domains")} (domain) WHERE verified_at IS NOT NULL;
+`,
+  },
 ];
 
 /**

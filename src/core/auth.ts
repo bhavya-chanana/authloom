@@ -5,11 +5,12 @@ import { AuthloomError } from "../errors.js";
 import type { AuthMethod, Json, Session, User, VerificationToken, VerificationTokenType } from "../types.js";
 import { addSeconds, DAY, toPublicUser, type AuthloomInternals } from "./context.js";
 import { normalizeEmail, parseEmail } from "./email.js";
+import { applyAutoJoin, assertSignUpAllowed } from "./org.js";
 import { checkPasswordPolicy, hashPassword, needsRehash, verifyDummy, verifyPassword } from "./password.js";
 
 const MAX_SIGNIN_PASSWORD_LENGTH = 1024;
 
-export type AuthApi = Omit<AuthloomTenant, "tenantId" | "issuer" | "rbac" | "mfa" | "magicLinks" | "passkeys" | "apiKeys">;
+export type AuthApi = Omit<AuthloomTenant, "tenantId" | "issuer" | "rbac" | "mfa" | "magicLinks" | "passkeys" | "apiKeys" | "invitations" | "domains">;
 
 export function createAuth(internals: AuthloomInternals, tenantId: string): AuthApi {
   const { adapter, config, now, emit, crypto } = internals;
@@ -123,6 +124,8 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
     async signUp(input, ctx = {}) {
       await internals.rateLimit("signUp", [ipKey("signUp", ctx.ip)], tenantId);
       const email = parseEmail(input.email);
+      // Before the EMAIL_TAKEN lookup, so a closed tenant answers the same whether or not the address is registered.
+      await assertSignUpAllowed(internals, tenantId, email, "password");
       await checkPasswordPolicy(input.password, config.password);
       if (await adapter.getUserByEmail(tenantId, email)) throw new AuthloomError("EMAIL_TAKEN", "Email already registered");
       const passwordHash = await hashPassword(input.password);
@@ -140,6 +143,7 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
           metadata: {},
           mfaEnabled: false,
           disabledAt: null,
+          externalId: null,
           createdAt: t,
           updatedAt: t,
         });
@@ -306,6 +310,7 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
       const t = now();
       const updated = user.emailVerifiedAt ? user : ((await adapter.updateUser(user.id, { emailVerifiedAt: t, updatedAt: t })) ?? user);
       await emit({ type: "user.email_verified", tenantId, userId: user.id });
+      if (!user.emailVerifiedAt) await applyAutoJoin(internals, tenantId, updated);
       return toPublicUser(updated);
     },
 
@@ -335,6 +340,7 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
         updatedAt: t,
       });
       await revokeAllCredentials(user.id);
+      if (!user.emailVerifiedAt && updated) await applyAutoJoin(internals, tenantId, updated);
       await emit({ type: "user.password_changed", tenantId, userId: user.id, via: "reset" });
       return toPublicUser(updated ?? user);
     },
