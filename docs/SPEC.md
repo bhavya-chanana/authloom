@@ -37,11 +37,12 @@ It runs inside your server process and stores data in your database. No hosted s
 | P1.3 | Sign in with email and password. Constant-time behavior for unknown emails (dummy hash) to prevent user enumeration. |
 | P1.4 | Database sessions: opaque random token, only its SHA-256 hash stored, sliding expiry (default 30 days, refreshed when older than 1 day), revocable individually or per user. **[default]** |
 | P1.5 | Token mode: short-lived signed JWT access tokens (default 15 min) plus rotating refresh tokens (default 30 days) with reuse detection that revokes the whole token family. **[default]** |
+| P1.5a | Concurrent refreshes of the same token are treated as reuse (strict, RFC 9700): the family is revoked and no token issued during the race survives. A configurable reuse interval (grace window for multi-tab clients) is planned for v0.1.x. **[default: strict]** |
 | P1.6 | Sign out (current session / refresh family) and sign out everywhere. |
 | P1.7 | Email verification: generate single-use, hashed, expiring token (default 24h); call `sendVerificationEmail` hook; verify endpoint. Unverified sign-in allowed by default, configurable to block. **[default]** |
 | P1.8 | Password reset: request (always reports success to the caller, no enumeration), single-use hashed token (default 1h), reset revokes all sessions and refresh tokens. |
 | P1.9 | Change password (requires current password), revokes other sessions. |
-| P1.10 | RBAC: roles, permissions, assign/remove roles, `can(user, permission, { tenantId? })`, wildcard permissions (`posts:*`). Optional tenant scoping per role assignment. |
+| P1.10 | RBAC: roles, permissions, assign/remove roles, `can(user, permission, { tenantId? })`, wildcard permissions (`posts:*`). Optional tenant scoping per role assignment. Without `tenantId`, `can` only counts global roles, so a tenant role never satisfies an un-scoped check. |
 | P1.11 | Rate-limit hooks on sign-in, sign-up, reset and verification requests, keyed by IP and by email. In-memory limiter included; pluggable interface for Redis etc. |
 | P1.12 | Audit event hook (`onEvent`) for sign-in success/failure, sign-up, password change, token reuse detected, etc. |
 | P1.13 | Framework adapter: Express middleware and routes. |

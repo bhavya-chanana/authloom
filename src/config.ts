@@ -123,7 +123,11 @@ export interface Rbac {
   removeRole(userId: string, roleName: string, opts?: { tenantId?: string | null }): Promise<void>;
   getUserRoles(userId: string, opts?: { tenantId?: string | null }): Promise<string[]>;
   getUserPermissions(userId: string, opts?: { tenantId?: string | null }): Promise<string[]>;
-  /** Supports wildcards in granted permissions: "*" and "posts:*" (segments split on ":"). */
+  /**
+   * Supports wildcards in granted permissions: "*" and "posts:*" (segments split on ":").
+   * Without tenantId only global (tenant-less) role assignments count, so a role held in one
+   * tenant never satisfies an un-scoped check. Pass tenantId to include that tenant's roles.
+   */
   can(userId: string, permission: string, opts?: { tenantId?: string | null }): Promise<boolean>;
   /** Like can() but throws KeywardError("FORBIDDEN") when not allowed. */
   assert(userId: string, permission: string, opts?: { tenantId?: string | null }): Promise<void>;

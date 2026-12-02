@@ -1,0 +1,81 @@
+import { describe, expect, it } from "vitest";
+import { decodeProtectedHeader } from "jose";
+import { createJwtService, generateKeyPairPem } from "../../src/core/jwt.js";
+
+const clock = (start = 1_700_000_000_000) => {
+  let t = start;
+  return { now: () => new Date(t), advance: (s: number) => (t += s * 1000) };
+};
+const base = { issuer: "https://auth.test", audience: "api" };
+
+describe.each(["ES256", "EdDSA", "RS256"] as const)("jwt %s", (alg) => {
+  const { privateKeyPem } = generateKeyPairPem(alg);
+  it("signs, verifies and exposes JWKS", async () => {
+    const c = clock();
+    const svc = await createJwtService({ ...base, alg, privateKeyPem }, c.now);
+    const { token, expiresIn } = await svc.sign("user1", { role: "admin", sub: "evil", exp: 1 });
+    expect(expiresIn).toBe(900);
+    const header = decodeProtectedHeader(token);
+    expect(header.alg).toBe(alg);
+    const claims = await svc.verify(token);
+    expect(claims).toMatchObject({ sub: "user1", iss: base.issuer, aud: "api", role: "admin" });
+    expect(claims.jti).toBeTruthy();
+    const jwks = await svc.getJwks();
+    expect(jwks.keys).toHaveLength(1);
+    expect(jwks.keys[0]).toMatchObject({ kid: header.kid, alg, use: "sig" });
+    expect(jwks.keys[0]).not.toHaveProperty("d");
+  });
+  it("expires via injected clock", async () => {
+    const c = clock();
+    const svc = await createJwtService({ ...base, alg, privateKeyPem, accessTokenTtlSeconds: 60 }, c.now);
+    const { token } = await svc.sign("u");
+    c.advance(60 + 31);
+    await expect(svc.verify(token)).rejects.toMatchObject({ code: "TOKEN_EXPIRED" });
+  });
+});
+
+describe("jwt misc", () => {
+  const { privateKeyPem } = generateKeyPairPem("ES256");
+  it("wrong audience, tampering and cross-key tokens are INVALID_TOKEN", async () => {
+    const c = clock();
+    const svc = await createJwtService({ ...base, privateKeyPem }, c.now);
+    const { token } = await svc.sign("u");
+    await expect(svc.verify(token, { audience: "other" })).rejects.toMatchObject({ code: "INVALID_TOKEN" });
+    await expect(svc.verify(token, { audience: ["x", "api"] })).resolves.toBeTruthy();
+    const parts = token.split(".");
+    const tampered = `${parts[0]}.${Buffer.from(JSON.stringify({ sub: "admin" })).toString("base64url")}.${parts[2]}`;
+    await expect(svc.verify(tampered)).rejects.toMatchObject({ code: "INVALID_TOKEN" });
+    await expect(svc.verify("not.a.jwt")).rejects.toMatchObject({ code: "INVALID_TOKEN" });
+    const other = await createJwtService({ ...base, privateKeyPem: generateKeyPairPem("ES256").privateKeyPem }, c.now);
+    await expect(other.verify(token)).rejects.toMatchObject({ code: "INVALID_TOKEN" });
+  });
+  it("custom kid", async () => {
+    const svc = await createJwtService({ ...base, privateKeyPem, kid: "my-key" }, () => new Date());
+    expect((await svc.getJwks()).keys[0]).toMatchObject({ kid: "my-key" });
+  });
+  it("HS256 works, rejects short secrets, has empty JWKS", async () => {
+    const svc = await createJwtService({ ...base, alg: "HS256", secret: "x".repeat(32) }, () => new Date());
+    const { token } = await svc.sign("u");
+    expect(decodeProtectedHeader(token)).toMatchObject({ alg: "HS256", kid: "hs256" });
+    expect((await svc.verify(token)).sub).toBe("u");
+    expect((await svc.getJwks()).keys).toEqual([]);
+    await expect(createJwtService({ ...base, alg: "HS256", secret: "short" }, () => new Date())).rejects.toMatchObject({
+      code: "CONFIG_ERROR",
+    });
+    await expect(createJwtService({ ...base, alg: "HS256" }, () => new Date())).rejects.toMatchObject({ code: "CONFIG_ERROR" });
+  });
+  it("rejects HS256 token presented to ES256 verifier (alg pinning)", async () => {
+    const hs = await createJwtService({ ...base, alg: "HS256", secret: "x".repeat(32) }, () => new Date());
+    const es = await createJwtService({ ...base, privateKeyPem }, () => new Date());
+    const { token } = await hs.sign("u");
+    await expect(es.verify(token)).rejects.toMatchObject({ code: "INVALID_TOKEN" });
+  });
+  it("missing or bad key is CONFIG_ERROR", async () => {
+    await expect(createJwtService({ ...base }, () => new Date())).rejects.toMatchObject({ code: "CONFIG_ERROR" });
+    await expect(createJwtService({ ...base, privateKeyPem: "nope" }, () => new Date())).rejects.toMatchObject({ code: "CONFIG_ERROR" });
+    const rsa = generateKeyPairPem("RS256").privateKeyPem;
+    await expect(createJwtService({ ...base, alg: "ES256", privateKeyPem: rsa }, () => new Date())).rejects.toMatchObject({
+      code: "CONFIG_ERROR",
+    });
+  });
+});
