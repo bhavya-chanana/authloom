@@ -45,9 +45,20 @@ export function createMfa(internals: AuthloomInternals, tenantId: string): Mfa {
   async function matchTotp(userId: string, code: string, now: Date): Promise<MfaFactor | null> {
     const factors = (await adapter.listMfaFactors(userId)).filter((f) => f.confirmedAt && f.type === "totp");
     for (const f of factors) {
-      const step = verifyTotp(base32Decode(await getBox().decrypt(f.secret)), code, now);
+      const box = getBox();
+      const plain = await box.decrypt(f.secret);
+      const step = verifyTotp(base32Decode(plain), code, now);
       if (step === null) continue;
       const advanced = await adapter.advanceMfaFactorStep(f.id, step);
+      if (advanced && box.needsReencrypt(f.secret)) {
+        // Lazy rotation: rewrite a secret stored under an old key once the user proves they hold it.
+        // A failed rewrite must not fail the sign-in; the old value still decrypts.
+        try {
+          return (await adapter.updateMfaFactor(f.id, { secret: await box.encrypt(plain) })) ?? advanced;
+        } catch {
+          return advanced;
+        }
+      }
       return advanced; // null: replay
     }
     return null;

@@ -40,6 +40,25 @@ describe("mfa with rotated secrets and kms", () => {
     await expect(dropped.auth.mfa.verifyCode(u.id, codeFor(dropped, enr.secret))).rejects.toMatchObject({ code: "CONFIG_ERROR" });
   });
 
+  it("re-encrypts a factor with the current secret after a successful code", async () => {
+    const old = setup({ secret: S1, rateLimit: { limiter: false } });
+    const { u, enr } = await enroll(old);
+    const before = (await old.adapter.listMfaFactors(u.id))[0]!.secret;
+    const rotated = setup({ secret: [S2, S1], adapter: old.adapter, rateLimit: { limiter: false } });
+    rotated.clock.advance(old.clock.now().getTime() - rotated.clock.now().getTime());
+    // a wrong code leaves the stored value alone
+    const good = codeFor(rotated, enr.secret);
+    expect(await rotated.auth.mfa.verifyCode(u.id, good === "000000" ? "111111" : "000000")).toBe(false);
+    expect((await old.adapter.listMfaFactors(u.id))[0]!.secret).toBe(before);
+    expect(await rotated.auth.mfa.verifyCode(u.id, good)).toBe(true);
+    const after = (await old.adapter.listMfaFactors(u.id))[0]!.secret;
+    expect(after).not.toBe(before);
+    // now readable with only the new secret
+    const dropped = setup({ secret: S2, adapter: old.adapter, rateLimit: { limiter: false } });
+    dropped.clock.advance(old.clock.now().getTime() - dropped.clock.now().getTime() + 31_000);
+    expect(await dropped.auth.mfa.verifyCode(u.id, codeFor(dropped, enr.secret))).toBe(true);
+  });
+
   it("envelope-encrypts TOTP secrets with kms and verifies codes", async () => {
     const kms = localKms(S2, "kms-1");
     const s = setup({ kms, rateLimit: { limiter: false } }); // no `secret` needed with kms

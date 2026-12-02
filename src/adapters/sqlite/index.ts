@@ -372,7 +372,7 @@ export function sqliteAdapter(opts: SqliteAdapterOptions): DatabaseAdapter {
     listMfaFactors: async (userId) =>
       many(`SELECT * FROM ${T("mfa_factors")} WHERE user_id = ? ORDER BY created_at, id`, [userId], mapMfaFactor),
     updateMfaFactor: async (id, patch) =>
-      update("mfa_factors", id, patch, { confirmedAt: ["confirmed_at", date], label: ["label", plain] }, mapMfaFactor),
+      update("mfa_factors", id, patch, { confirmedAt: ["confirmed_at", date], label: ["label", plain], secret: ["secret", plain] }, mapMfaFactor),
     advanceMfaFactorStep: async (id, step) =>
       one(
         `UPDATE ${T("mfa_factors")} SET last_used_step = ? WHERE id = ? AND (last_used_step IS NULL OR last_used_step < ?) RETURNING *`,

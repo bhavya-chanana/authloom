@@ -331,7 +331,8 @@ export const createOAuth: CreateOAuth = (auth: AuthloomTenant, options) => {
       const plain = await box!.decrypt(acc.refreshToken, aad);
       return box!.needsReencrypt(acc.refreshToken) ? await box!.encrypt(plain, aad) : acc.refreshToken;
     } catch {
-      return null;
+      // Keep the stored value: a KMS outage must not discard the refresh token.
+      return acc.refreshToken;
     }
   }
 

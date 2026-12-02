@@ -404,7 +404,7 @@ export function mongodbAdapter(opts: MongodbAdapterOptions): DatabaseAdapter {
     createMfaFactor: (f) => create(mfaFactors, mfaDoc(f), mapMfaFactor),
     getMfaFactor: (id) => getOne(mfaFactors, { _id: id }, mapMfaFactor),
     listMfaFactors: (userId) => list(mfaFactors, { userId }, mapMfaFactor),
-    updateMfaFactor: (id, patch) => update(mfaFactors, id, patch, ["confirmedAt", "label"], mapMfaFactor),
+    updateMfaFactor: (id, patch) => update(mfaFactors, id, patch, ["confirmedAt", "label", "secret"], mapMfaFactor),
     /** Filter (null or lower step) and $set are one atomic document update, so a replayed step matches nothing. */
     async advanceMfaFactorStep(id, step) {
       const d = await mfaFactors.findOneAndUpdate(
