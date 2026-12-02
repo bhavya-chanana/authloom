@@ -149,7 +149,9 @@ const { client, clientSecret } = await provider.clients.create({
   redirectUris: ["https://billing.example.com/callback"],
 });
 
-app.use("/", authloomExpress(auth, { secret, provider }).router); // or authloomNext(auth, { secret, provider })
+app.use("/", authloomExpress(auth, { secret, provider }).router);
+// Next.js serves under basePath (default "/api/auth"), so the issuer must be origin + basePath,
+// e.g. jwt.issuer "https://auth.example.com/api/auth" with authloomNext(auth, { secret, provider }).
 ```
 
 Discovery is at `{issuer}/.well-known/openid-configuration`; non-default tenants are served under `{issuer}/t/{tenantId}`. The login and consent pages stay yours: after your page signs the user in, send the browser back to `returnTo`.
