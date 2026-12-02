@@ -1,0 +1,38 @@
+import { memoryAdapter } from "../../src/adapters/memory/index.js";
+import { createKeyward, generateKeyPairPem } from "../../src/index.js";
+import type { KeywardConfig, KeywardEvent, SessionResult, SignInResult } from "../../src/index.js";
+
+export const PW = "correct horse battery";
+export const DAY = 86_400_000;
+const pem = generateKeyPairPem().privateKeyPem;
+
+export function setup(over: Partial<KeywardConfig> = {}) {
+  let t = Date.UTC(2026, 0, 1);
+  const clock = { now: () => new Date(t), advance: (ms: number) => (t += ms) };
+  const events: KeywardEvent[] = [];
+  const magic: { tenantId: string; email: string; token: string; hasUser: boolean }[] = [];
+  const mails: { kind: string; tenantId: string; email: string; token: string }[] = [];
+  const adapter = memoryAdapter();
+  const auth = createKeyward({
+    adapter,
+    jwt: { issuer: "https://auth.test", audience: "api", privateKeyPem: pem },
+    now: clock.now,
+    hooks: {
+      onEvent: (e) => void events.push(e),
+      sendVerificationEmail: ({ tenantId, user, token }) => void mails.push({ kind: "verify", tenantId, email: user.email, token }),
+      sendPasswordResetEmail: ({ tenantId, user, token }) => void mails.push({ kind: "reset", tenantId, email: user.email, token }),
+      sendMagicLink: ({ tenantId, email, user, token }) => void magic.push({ tenantId, email, token, hasUser: !!user }),
+    },
+    ...over,
+  });
+  return { auth, adapter, clock, events, mails, magic };
+}
+
+export const code = (p: Promise<unknown>) => p.then(() => "ok", (e: { code?: string }) => e.code);
+
+/** Asserts a sign-in finished with a session (no MFA challenge). */
+export async function ok(p: Promise<SignInResult>): Promise<SessionResult> {
+  const r = await p;
+  if (r.mfaRequired) throw new Error("unexpected MFA challenge");
+  return r;
+}

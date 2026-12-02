@@ -30,6 +30,10 @@
       "import": "./dist/adapters/postgres/index.js",
       "require": "./dist/adapters/postgres/index.cjs"
     },
+    "./adapters/mongodb": {
+      "import": "./dist/adapters/mongodb/index.js",
+      "require": "./dist/adapters/mongodb/index.cjs"
+    },
     "./express": {
       "import": "./dist/express/index.js",
       "require": "./dist/express/index.cjs"
@@ -37,6 +41,14 @@
     "./oauth": {
       "import": "./dist/oauth/index.js",
       "require": "./dist/oauth/index.cjs"
+    },
+    "./provider": {
+      "import": "./dist/provider/index.js",
+      "require": "./dist/provider/index.cjs"
+    },
+    "./next": {
+      "import": "./dist/next/index.js",
+      "require": "./dist/next/index.cjs"
     },
     "./package.json": "./package.json"
   },
@@ -55,13 +67,17 @@
   },
   "peerDependencies": {
     "express": "^4.21.0 || ^5.0.0",
-    "pg": "^8.13.0"
+    "pg": "^8.13.0",
+    "mongodb": "^6.10.0"
   },
   "peerDependenciesMeta": {
     "express": {
       "optional": true
     },
     "pg": {
+      "optional": true
+    },
+    "mongodb": {
       "optional": true
     }
   },

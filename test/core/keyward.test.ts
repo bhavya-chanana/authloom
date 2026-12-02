@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { memoryAdapter } from "../../src/adapters/memory/index.js";
 import { createKeyward, generateKeyPairPem, memoryRateLimiter, hashPassword } from "../../src/index.js";
-import type { Keyward, KeywardConfig, KeywardEvent } from "../../src/index.js";
+import type { Keyward, KeywardConfig, KeywardEvent, SessionResult, SignInResult } from "../../src/index.js";
 
 const PW = "correct horse battery";
 const DAY = 86_400_000;
@@ -24,6 +24,12 @@ function setup(over: Partial<KeywardConfig> = {}) {
     ...over,
   });
   return { auth, adapter, clock, events, mails };
+}
+/** Asserts a sign-in finished with a session (no MFA challenge). */
+async function ok(p: Promise<SignInResult>): Promise<SessionResult> {
+  const r = await p;
+  if (r.mfaRequired) throw new Error("unexpected MFA challenge");
+  return r;
 }
 const code = (p: Promise<unknown>) => p.then(() => "ok", (e: { code?: string }) => e.code);
 
@@ -56,8 +62,8 @@ describe("sign up / in / out", () => {
   });
   it("signs in; wrong password and unknown email give the same error", async () => {
     await s.auth.signUp({ email: "a@b.co", password: PW });
-    const ok = await s.auth.signIn({ email: "A@b.co", password: PW }, { ip: "1.1.1.1", userAgent: "ua" });
-    expect(ok.session).toMatchObject({ ip: "1.1.1.1", userAgent: "ua" });
+    const first = await ok(s.auth.signIn({ email: "A@b.co", password: PW }, { ip: "1.1.1.1", userAgent: "ua" }));
+    expect(first.session).toMatchObject({ ip: "1.1.1.1", userAgent: "ua" });
     const bad = await s.auth.signIn({ email: "a@b.co", password: "wrong-password" }).catch((e) => e);
     const unknown = await s.auth.signIn({ email: "zzz@b.co", password: PW }).catch((e) => e);
     expect(bad.code).toBe("INVALID_CREDENTIALS");
@@ -98,7 +104,7 @@ describe("sign up / in / out", () => {
   });
   it("signOut and signOutEverywhere", async () => {
     const a = await s.auth.signUp({ email: "a@b.co", password: PW });
-    const b = await s.auth.signIn({ email: "a@b.co", password: PW });
+    const b = await ok(s.auth.signIn({ email: "a@b.co", password: PW }));
     await s.auth.signOut(a.sessionToken);
     expect(await s.auth.validateSession(a.sessionToken)).toBeNull();
     expect(await s.auth.validateSession(b.sessionToken)).not.toBeNull();
@@ -252,7 +258,7 @@ describe("password reset", () => {
     expect(await code(s.auth.refresh(tokens.refreshToken))).toBe("INVALID_TOKEN");
     expect(await code(s.auth.signIn({ email: "a@b.co", password: PW }))).toBe("INVALID_CREDENTIALS");
     expect(await code(s.auth.signIn({ email: "a@b.co", password: "brand new password" }))).toBe("ok");
-    expect(s.events).toContainEqual({ type: "user.password_changed", userId: sess.user.id, via: "reset" });
+    expect(s.events).toContainEqual({ type: "user.password_changed", tenantId: "default", userId: sess.user.id, via: "reset" });
   });
   it("newer request invalidates older token; weak password does not burn the token", async () => {
     await s.auth.requestPasswordReset("a@b.co");
@@ -275,7 +281,7 @@ describe("changePassword", () => {
   it("verifies current password, keeps chosen session, revokes the rest", async () => {
     const s = setup();
     const a = await s.auth.signUp({ email: "a@b.co", password: PW });
-    const b = await s.auth.signIn({ email: "a@b.co", password: PW });
+    const b = await ok(s.auth.signIn({ email: "a@b.co", password: PW }));
     const tokens = await s.auth.issueTokens(a.user.id);
     expect(await code(s.auth.changePassword(a.user.id, "wrong", "brand new password"))).toBe("INVALID_CREDENTIALS");
     expect(await code(s.auth.changePassword(a.user.id, PW, "short"))).toBe("WEAK_PASSWORD");
@@ -298,7 +304,7 @@ describe("rate limiting", () => {
     const blocked = await attempt("a@b.co", "7.7.7.7"); // email key exhausted
     expect(blocked.code).toBe("RATE_LIMITED");
     expect(blocked.details.retryAfterSeconds).toBeGreaterThan(0);
-    expect(s.events.some((e) => e.type === "rate_limited" && e.key === "signIn:email:a@b.co")).toBe(true);
+    expect(s.events.some((e) => e.type === "rate_limited" && e.key === "signIn:default:email:a@b.co")).toBe(true);
     expect((await attempt("c@b.co", "9.9.9.9")).code).toBe("INVALID_CREDENTIALS");
     expect((await attempt("d@b.co", "9.9.9.9")).code).toBe("RATE_LIMITED"); // ip exhausted
     s.clock.advance(61_000);

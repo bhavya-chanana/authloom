@@ -4,6 +4,7 @@ import request from "supertest";
 import { beforeEach, describe, expect, it } from "vitest";
 import { memoryAdapter } from "../../src/adapters/memory/index.js";
 import { createKeyward, generateKeyPairPem, KeywardError, memoryRateLimiter } from "../../src/index.js";
+import { vi } from "vitest";
 import type { Keyward, KeywardConfig } from "../../src/index.js";
 import { keywardExpress } from "../../src/express/index.js";
 import type { KeywardExpressOptions } from "../../src/express/index.js";
@@ -31,7 +32,7 @@ function setup(opts: Partial<KeywardExpressOptions> = {}, cfg: Partial<KeywardCo
   app.get("/me", kw.requireAuth(), (req, res) => void res.json(req.keyward));
   app.get("/maybe", kw.optionalAuth(), (req, res) => void res.json({ id: req.keyward?.userId ?? null }));
   app.get("/admin", kw.requirePermission("admin:read"), (_req, res) => void res.json({ ok: true }));
-  app.get("/t/:tid", kw.requirePermission("posts:write", { tenantId: (r) => String(r.params.tid) }), (_req, res) => void res.json({ ok: true }));
+  app.get("/t/:tid", kw.requirePermission("posts:write", { scope: (r) => String(r.params.tid) }), (_req, res) => void res.json({ ok: true }));
   app.post("/boom", (_req, _res, next) => next(new Error("secret internals")));
   app.post("/limited", (_req, _res, next) => next(new KeywardError("RATE_LIMITED", "slow", { retryAfterSeconds: 7 })));
   app.use(kw.errorHandler());
@@ -287,7 +288,7 @@ describe("requireAuth / optionalAuth", () => {
 });
 
 describe("requirePermission", () => {
-  it("403 / 200 with global and tenant-scoped roles", async () => {
+  it("403 / 200 with unscoped and scope-limited roles", async () => {
     const { app, auth } = setup();
     const { cookie, res } = await signedUp(app);
     const uid: string = res.body.user.id;
@@ -300,7 +301,7 @@ describe("requirePermission", () => {
     expect((await request(app).get("/admin").set("Cookie", cookie)).status).toBe(200);
 
     await auth.rbac.createRole("writer", { permissions: ["posts:write"] });
-    await auth.rbac.assignRole(uid, "writer", { tenantId: "t1" });
+    await auth.rbac.assignRole(uid, "writer", { scope: "t1" });
     expect((await request(app).get("/t/t1").set("Cookie", cookie)).status).toBe(200);
     expect((await request(app).get("/t/t2").set("Cookie", cookie)).status).toBe(403);
   });
@@ -329,7 +330,7 @@ describe("errorHandler", () => {
 });
 
 // ---- OAuth ----
-function fakeOAuth(auth: Keyward) {
+function fakeOAuth(auth: Keyward, opts: { mfa?: boolean } = {}) {
   const calls: { provider: string; input: OAuthCallbackInput; ctx: unknown }[] = [];
   const o: OAuth = {
     getProvider(id) {
@@ -341,7 +342,11 @@ function fakeOAuth(auth: Keyward) {
       calls.push({ provider, input, ctx });
       if (input.callbackUrl.toString().includes("error=")) throw new KeywardError("OAUTH_ERROR", "provider said: super secret detail");
       const user = await auth.signUp({ email: "o@b.co", password: PW });
-      return { ...user, isNewUser: true, profile: { id: "1", email: "o@b.co", emailVerified: true, name: null, image: null, raw: {} } };
+      const profile = { id: "1", email: "o@b.co", emailVerified: true, name: null, image: null, raw: {} };
+      if (opts.mfa) {
+        return { mfaRequired: true, mfaToken: "mfa-tok", userId: user.user.id, methods: ["totp", "recovery_code"], expiresAt: new Date(), isNewUser: false, profile };
+      }
+      return { ...user, mfaRequired: false, isNewUser: true, profile };
     },
     linkAccount: () => Promise.reject(new Error("unused")),
     unlinkAccount: () => Promise.resolve(),
@@ -355,9 +360,9 @@ describe("oauth routes", () => {
     const raw = cookieOf(r).find((c) => c.startsWith("keyward.oauth="))!;
     return { r, raw, pair: raw.split(";")[0]! };
   }
-  function mk(extra: Partial<KeywardExpressOptions> = {}) {
+  function mk(extra: Partial<KeywardExpressOptions> = {}, fo: { mfa?: boolean } = {}) {
     const base = setup();
-    const f = fakeOAuth(base.auth);
+    const f = fakeOAuth(base.auth, fo);
     const kw = keywardExpress(base.auth, { secret: SECRET, oauth: f.o, ...extra });
     const app = express();
     app.use("/auth", kw.router);
@@ -435,8 +440,205 @@ describe("oauth routes", () => {
     expect(r.headers.location).toBe("/?error=OAUTH_ERROR");
     expect(r.headers.location).not.toContain("secret");
   });
+  it("an MFA challenge redirects to the success URL with ?mfa= and sets no session cookie", async () => {
+    const { app } = mk({ oauthRedirect: { success: "/dashboard?x=1", failure: "/login" } }, { mfa: true });
+    const { pair } = await begin(app);
+    const r = await request(app).get("/auth/oauth/fake/callback?code=c&state=st8").set("Cookie", pair);
+    expect(r.status).toBe(302);
+    expect(r.headers.location).toBe("/dashboard?x=1&mfa=mfa-tok");
+    expect(cookieOf(r).some((c) => c.startsWith("keyward.session="))).toBe(false);
+    expect(cookieOf(r).some((c) => c.startsWith("keyward.oauth=;") && /Max-Age=0/.test(c))).toBe(true);
+  });
+  it("oauth may be a per-tenant factory", async () => {
+    const base = setup();
+    const seen: Array<string | undefined> = [];
+    const f = fakeOAuth(base.auth);
+    const kw = keywardExpress(base.auth, {
+      secret: SECRET,
+      oauth: (tid) => (seen.push(tid), f.o),
+      tenant: (req) => req.get("x-tenant") || undefined,
+    });
+    const app = express();
+    app.use("/auth", kw.router);
+    await request(app).get("/auth/oauth/fake").set("x-tenant", "acme");
+    await request(app).get("/auth/oauth/fake");
+    expect(seen).toEqual(["acme", undefined]);
+  });
   it("oauth routes absent without oauth option", async () => {
     const { app } = setup();
     expect((await request(app).get("/auth/oauth/fake")).status).toBe(404);
+  });
+});
+
+// ---- MFA, magic links, tenants ----
+describe("MFA and magic-link routes", () => {
+  async function mfaUser(s: ReturnType<typeof setup>) {
+    const r = await request(s.app).post("/auth/sign-up").send({ email: "a@b.co", password: PW });
+    await s.auth.adapter.updateUser(r.body.user.id, { mfaEnabled: true });
+    return r.body.user.id as string;
+  }
+
+  it("sign-in with MFA returns a challenge and no cookie", async () => {
+    const s = setup();
+    const userId = await mfaUser(s);
+    const r = await request(s.app).post("/auth/sign-in").send({ email: "a@b.co", password: PW });
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ mfaRequired: true, methods: ["totp", "recovery_code"] });
+    expect(typeof r.body.mfaToken).toBe("string");
+    expect(typeof r.body.expiresAt).toBe("string");
+    expect(r.body.userId).toBeUndefined();
+    expect(cookieOf(r).some((c) => c.startsWith("keyward.session="))).toBe(false);
+    expect(userId).toBeTruthy();
+  });
+  it("a plain sign-in reports mfaRequired false", async () => {
+    const s = setup();
+    await signedUp(s.app);
+    const r = await request(s.app).post("/auth/sign-in").send({ email: "a@b.co", password: PW });
+    expect(r.body.mfaRequired).toBe(false);
+    expect(r.body.user.email).toBe("a@b.co");
+  });
+  it("POST /mfa/verify passes the proof to mfa.verifySignIn and sets the cookie", async () => {
+    const s = setup();
+    const userId = await mfaUser(s);
+    const spy = vi.spyOn(s.auth.mfa, "verifySignIn").mockImplementation(async () => s.auth.createSession(userId, {}, { amr: ["pwd", "otp"] }));
+    const r = await request(s.app).post("/auth/mfa/verify").send({ mfaToken: "tok", code: "123456" });
+    expect(r.status).toBe(200);
+    expect(r.body.user.id).toBe(userId);
+    expect(sessionPair(r)).toMatch(/^keyward\.session=.+/);
+    expect(spy).toHaveBeenLastCalledWith("tok", { code: "123456" }, expect.objectContaining({}));
+    await request(s.app).post("/auth/mfa/verify").send({ mfaToken: "tok", recoveryCode: "abcd-efgh" });
+    expect(spy).toHaveBeenLastCalledWith("tok", { recoveryCode: "abcd-efgh" }, expect.objectContaining({}));
+    expect((await request(s.app).post("/auth/mfa/verify").send({ mfaToken: "tok" })).status).toBe(400);
+    expect((await request(s.app).post("/auth/mfa/verify").send({ code: "1" })).status).toBe(400);
+    spy.mockRejectedValueOnce(new KeywardError("INVALID_MFA_CODE", "bad code"));
+    const bad = await request(s.app).post("/auth/mfa/verify").send({ mfaToken: "tok", code: "000000" });
+    expect(bad.status).toBe(401);
+    expect(bad.body.error.code).toBe("INVALID_MFA_CODE");
+    expect(cookieOf(bad)).toEqual([]);
+  });
+  it("mfa/verify reports the unimplemented module as a config error for now", async () => {
+    const s = setup();
+    const r = await request(s.app).post("/auth/mfa/verify").send({ mfaToken: "tok", code: "123456" });
+    expect(r.status).toBe(500);
+    expect(r.body.error.code).toBe("CONFIG_ERROR");
+  });
+
+  function magicSetup(cfg: Partial<KeywardConfig> = {}) {
+    const links: { email: string; token: string }[] = [];
+    const s = setup({}, {
+      magicLink: { allowSignUp: true },
+      hooks: { sendMagicLink: ({ email, token }) => void links.push({ email, token }) },
+      ...cfg,
+    });
+    return { ...s, links };
+  }
+  it("magic link request is always 204; verify sets the cookie", async () => {
+    const s = magicSetup({ magicLink: { allowSignUp: false } });
+    await signedUp(s.app);
+    expect((await request(s.app).post("/auth/magic-link/request").send({ email: "ghost@x.co" })).status).toBe(204);
+    expect(s.links).toHaveLength(0);
+    expect((await request(s.app).post("/auth/magic-link/request").send({ email: "a@b.co" })).status).toBe(204);
+    expect((await request(s.app).post("/auth/magic-link/request").send({})).status).toBe(400);
+    const v = await request(s.app).post("/auth/magic-link/verify").send({ token: s.links[0]!.token });
+    expect(v.status).toBe(200);
+    expect(v.body).toMatchObject({ mfaRequired: false, user: { email: "a@b.co" } });
+    expect(sessionPair(v)).toMatch(/^keyward\.session=.+/);
+    expect((await request(s.app).get("/auth/session").set("Cookie", sessionPair(v))).status).toBe(200);
+    expect((await request(s.app).post("/auth/magic-link/verify").send({ token: s.links[0]!.token })).status).toBe(401);
+  });
+  it("magic link sign-up and MFA challenge on verify", async () => {
+    const s = magicSetup();
+    await request(s.app).post("/auth/magic-link/request").send({ email: "new@b.co" });
+    const v = await request(s.app).post("/auth/magic-link/verify").send({ token: s.links[0]!.token });
+    expect(v.body.user.email).toBe("new@b.co");
+    const user = await s.auth.getUserByEmail("new@b.co");
+    await s.auth.adapter.updateUser(user!.id, { mfaEnabled: true });
+    await request(s.app).post("/auth/magic-link/request").send({ email: "new@b.co" });
+    const c = await request(s.app).post("/auth/magic-link/verify").send({ token: s.links[1]!.token });
+    expect(c.status).toBe(200);
+    expect(c.body.mfaRequired).toBe(true);
+    expect(cookieOf(c)).toEqual([]);
+  });
+  it("magic link without the hook is a config error, not a leak", async () => {
+    const s = setup();
+    expect((await request(s.app).post("/auth/magic-link/request").send({ email: "a@b.co" })).status).toBe(500);
+  });
+});
+
+describe("per-request tenants", () => {
+  function tenantApp() {
+    const s = setup({ tenant: (req) => req.get("x-tenant") || undefined });
+    return s;
+  }
+  async function withAcme() {
+    const s = tenantApp();
+    await s.auth.tenants.create({ id: "acme", name: "Acme" });
+    return s;
+  }
+  const as = (t: string) => ({ "x-tenant": t });
+
+  it("routes use the resolved tenant; the same email lives in both", async () => {
+    const s = await withAcme();
+    const a = await request(s.app).post("/auth/sign-up").send({ email: "a@b.co", password: PW });
+    const b = await request(s.app).post("/auth/sign-up").set(as("acme")).send({ email: "a@b.co", password: PW });
+    expect(a.body.user.tenantId).toBe("default");
+    expect(b.body.user.tenantId).toBe("acme");
+    expect(a.body.user.id).not.toBe(b.body.user.id);
+    expect(sessionPair(a)).not.toBe("");
+    expect(sessionPair(b)).not.toBe("");
+  });
+  it("a session cookie only works in its own tenant", async () => {
+    const s = await withAcme();
+    const b = await request(s.app).post("/auth/sign-up").set(as("acme")).send({ email: "a@b.co", password: PW });
+    const cookie = sessionPair(b);
+    expect((await request(s.app).get("/auth/session").set(as("acme")).set("Cookie", cookie)).status).toBe(200);
+    const wrong = await request(s.app).get("/auth/session").set("Cookie", cookie);
+    expect(wrong.status).toBe(401);
+    // the middleware behaves the same way
+    expect((await request(s.app).get("/me").set(as("acme")).set("Cookie", cookie)).status).toBe(200);
+    expect((await request(s.app).get("/me").set("Cookie", cookie)).status).toBe(401);
+  });
+  it("bearer tokens are tenant-bound", async () => {
+    const s = await withAcme();
+    const b = await request(s.app).post("/auth/sign-up").set(as("acme")).send({ email: "a@b.co", password: PW });
+    const tok = await request(s.app).post("/auth/token").set(as("acme")).set("Cookie", sessionPair(b));
+    const bearer = { Authorization: `Bearer ${tok.body.accessToken}` };
+    expect((await request(s.app).get("/me").set(as("acme")).set(bearer)).status).toBe(200);
+    expect((await request(s.app).get("/me").set(bearer)).status).toBe(401);
+    const refresh = (t: string | undefined) => request(s.app).post("/auth/token/refresh").set(t ? as(t) : {}).send({ refreshToken: tok.body.refreshToken });
+    expect((await refresh(undefined)).status).toBe(401);
+    expect((await refresh("acme")).status).toBe(200);
+  });
+  it("requirePermission checks roles in the resolved tenant", async () => {
+    const s = await withAcme();
+    const acme = s.auth.tenant("acme");
+    const b = await request(s.app).post("/auth/sign-up").set(as("acme")).send({ email: "a@b.co", password: PW });
+    await acme.rbac.createRole("admin", { permissions: ["admin:*"] });
+    await acme.rbac.assignRole(b.body.user.id, "admin");
+    const cookie = sessionPair(b);
+    expect((await request(s.app).get("/admin").set(as("acme")).set("Cookie", cookie)).status).toBe(200);
+    expect((await request(s.app).get("/admin").set("Cookie", cookie)).status).toBe(401);
+  });
+  it("an unknown tenant is a 404", async () => {
+    const s = tenantApp();
+    const r = await request(s.app).post("/auth/sign-in").set(as("ghost")).send({ email: "a@b.co", password: PW });
+    expect(r.status).toBe(404);
+    expect(r.body.error.code).toBe("TENANT_NOT_FOUND");
+  });
+});
+
+describe("sliding session cookie", () => {
+  it("re-sets the cookie only when validateSession extended the session", async () => {
+    let t = Date.UTC(2026, 0, 1);
+    const s = setup({}, { now: () => new Date(t), session: { updateAgeSeconds: 60 } });
+    const { cookie } = await signedUp(s.app);
+    const first = await request(s.app).get("/auth/session").set("Cookie", cookie);
+    expect(cookieOf(first)).toEqual([]);
+    t += 61_000;
+    const second = await request(s.app).get("/auth/session").set("Cookie", cookie);
+    expect(sessionPair(second)).toBe(cookie);
+    expect(cookieOf(second)[0]).toMatch(/Max-Age=2592000/);
+    const third = await request(s.app).get("/auth/session").set("Cookie", cookie);
+    expect(cookieOf(third)).toEqual([]);
   });
 });

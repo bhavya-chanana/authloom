@@ -18,11 +18,18 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U keyward"
           --health-interval 5s --health-timeout 5s --health-retries 10
+      mongo:
+        image: mongo:7
+        ports: ["27017:27017"]
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ ping: 1 }).ok'"
+          --health-interval 5s --health-timeout 5s --health-retries 10
     strategy:
       matrix:
         node: [20, 22]
     env:
       DATABASE_URL: postgres://keyward:keyward@localhost:5432/keyward_test
+      MONGODB_URL: mongodb://localhost:27017
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

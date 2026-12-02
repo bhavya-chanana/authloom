@@ -3,6 +3,7 @@ export { memoryRateLimiter } from "./core/rate-limit.js";
 export { generateKeyPairPem } from "./core/jwt.js";
 export { hashPassword, verifyPassword } from "./core/password.js";
 export { normalizeEmail } from "./core/email.js";
+export { isValidTenantId } from "./core/context.js";
 export { KeywardError, isKeywardError, errorStatus } from "./errors.js";
 export { AdapterConflictError } from "./adapter.js";
 export type { DatabaseAdapter } from "./adapter.js";

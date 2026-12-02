@@ -1,15 +1,23 @@
-import type { Pool, QueryResult } from "pg";
-import { AdapterConflictError, type DatabaseAdapter } from "../../adapter.js";
-import type {
-  Account,
-  RefreshToken,
-  Role,
-  Session,
-  User,
-  UserRole,
-  VerificationToken,
-  VerificationTokenType,
-} from "../../types.js";
+import type { Pool, PoolClient, QueryResult } from "pg";
+import type { DatabaseAdapter } from "../../adapter.js";
+import type { Role, UserRole } from "../../types.js";
+import {
+  mapAccount,
+  mapAuthCode,
+  mapClient,
+  mapConsent,
+  mapMfaFactor,
+  mapPasskey,
+  mapRecoveryCode,
+  mapRefresh,
+  mapRole,
+  mapSession,
+  mapTenant,
+  mapUser,
+  mapVerification,
+  rethrow,
+  type Row,
+} from "./mappers.js";
 import { migrations, quoteSchema, runMigrations } from "./migrations.js";
 
 export { migrations, runMigrations };
@@ -21,93 +29,7 @@ export interface PostgresAdapterOptions {
   schema?: string;
 }
 
-type Row = Record<string, unknown>;
-
-const CONSTRAINT_FIELDS: Record<string, string> = {
-  users_email_key: "email",
-  accounts_provider_account_key: "providerAccountId",
-  sessions_token_hash_key: "tokenHash",
-  refresh_tokens_token_hash_key: "tokenHash",
-  verification_tokens_token_hash_key: "tokenHash",
-  roles_name_key: "name",
-};
-
-function rethrow(err: unknown): never {
-  const e = err as { code?: string; constraint?: string };
-  if (e && e.code === "23505") {
-    const c = e.constraint ?? "";
-    const field = CONSTRAINT_FIELDS[c] ?? (c.endsWith("_pkey") ? "id" : undefined);
-    throw new AdapterConflictError(`Unique constraint violated${c ? ` (${c})` : ""}`, field);
-  }
-  throw err;
-}
-
-const date = (v: unknown): Date | null => (v == null ? null : (v as Date));
-const str = (v: unknown): string | null => (v == null ? null : (v as string));
-
-const mapUser = (r: Row): User => ({
-  id: r.id as string,
-  email: r.email as string,
-  emailVerifiedAt: date(r.email_verified_at),
-  passwordHash: str(r.password_hash),
-  name: str(r.name),
-  image: str(r.image),
-  metadata: (r.metadata ?? {}) as User["metadata"],
-  disabledAt: date(r.disabled_at),
-  createdAt: r.created_at as Date,
-  updatedAt: r.updated_at as Date,
-});
-
-const mapAccount = (r: Row): Account => ({
-  id: r.id as string,
-  userId: r.user_id as string,
-  provider: r.provider as string,
-  providerAccountId: r.provider_account_id as string,
-  accessToken: str(r.access_token),
-  refreshToken: str(r.refresh_token),
-  expiresAt: date(r.expires_at),
-  scope: str(r.scope),
-  createdAt: r.created_at as Date,
-});
-
-const mapSession = (r: Row): Session => ({
-  id: r.id as string,
-  userId: r.user_id as string,
-  tokenHash: r.token_hash as string,
-  expiresAt: r.expires_at as Date,
-  lastUsedAt: r.last_used_at as Date,
-  ip: str(r.ip),
-  userAgent: str(r.user_agent),
-  createdAt: r.created_at as Date,
-});
-
-const mapRefresh = (r: Row): RefreshToken => ({
-  id: r.id as string,
-  userId: r.user_id as string,
-  familyId: r.family_id as string,
-  tokenHash: r.token_hash as string,
-  parentId: str(r.parent_id),
-  expiresAt: r.expires_at as Date,
-  usedAt: date(r.used_at),
-  revokedAt: date(r.revoked_at),
-  createdAt: r.created_at as Date,
-});
-
-const mapVerification = (r: Row): VerificationToken => ({
-  id: r.id as string,
-  identifier: r.identifier as string,
-  type: r.type as VerificationTokenType,
-  tokenHash: r.token_hash as string,
-  expiresAt: r.expires_at as Date,
-  createdAt: r.created_at as Date,
-});
-
-const mapRole = (r: Row): Role => ({
-  id: r.id as string,
-  name: r.name as string,
-  description: str(r.description),
-  createdAt: r.created_at as Date,
-});
+const json = (v: unknown): string => JSON.stringify(v ?? {});
 
 export function postgresAdapter(opts: PostgresAdapterOptions): DatabaseAdapter {
   const { pool } = opts;
@@ -115,44 +37,53 @@ export function postgresAdapter(opts: PostgresAdapterOptions): DatabaseAdapter {
   const S = quoteSchema(schema);
   const T = (name: string): string => `${S}.${name}`;
 
-  const q = async (text: string, params: unknown[] = []): Promise<QueryResult<Row>> => {
+  const run = async (c: Pool | PoolClient, text: string, params: unknown[]): Promise<QueryResult<Row>> => {
     try {
-      return await pool.query<Row>(text, params);
+      return await c.query<Row>(text, params);
     } catch (err) {
       return rethrow(err);
     }
   };
+  const q = (text: string, params: unknown[] = []): Promise<QueryResult<Row>> => run(pool, text, params);
 
   const one = async <R>(text: string, params: unknown[], map: (r: Row) => R): Promise<R | null> => {
-    const res = await q(text, params);
-    const row = res.rows[0];
+    const row = (await q(text, params)).rows[0];
     return row ? map(row) : null;
   };
+  const many = async <R>(text: string, params: unknown[], map: (r: Row) => R): Promise<R[]> =>
+    (await q(text, params)).rows.map(map);
+  /** INSERT ... RETURNING for a create: always yields a row. */
+  const insert = async <R>(text: string, params: unknown[], map: (r: Row) => R): Promise<R> =>
+    map((await q(text, params)).rows[0]!);
 
-  const many = async <R>(text: string, params: unknown[], map: (r: Row) => R): Promise<R[]> => {
-    const res = await q(text, params);
-    return res.rows.map(map);
-  };
-
-  /** Build `UPDATE ... SET` from a patch; `cols` maps patch keys to columns. Empty patch returns current row. */
+  /** Build `UPDATE ... SET` from a patch; `cols` maps patch keys to columns. Empty patch returns the current row. */
   const update = async <R>(
     table: string,
     id: string,
     patch: Record<string, unknown>,
     cols: Record<string, string>,
     map: (r: Row) => R,
-    json: string[] = [],
+    jsonKeys: string[] = [],
   ): Promise<R | null> => {
     const sets: string[] = [];
     const params: unknown[] = [id];
     for (const [key, col] of Object.entries(cols)) {
       const v = patch[key];
       if (v === undefined) continue;
-      params.push(json.includes(key) ? JSON.stringify(v) : v);
-      sets.push(`${col} = $${params.length}${json.includes(key) ? "::jsonb" : ""}`);
+      const isJson = jsonKeys.includes(key);
+      params.push(isJson ? JSON.stringify(v) : v);
+      sets.push(`${col} = $${params.length}${isJson ? "::jsonb" : ""}`);
     }
     if (sets.length === 0) return one(`SELECT * FROM ${T(table)} WHERE id = $1`, [id], map);
     return one(`UPDATE ${T(table)} SET ${sets.join(", ")} WHERE id = $1 RETURNING *`, params, map);
+  };
+
+  /** scope filter shared by listUserRoles / listUserPermissions. */
+  const scopeFilter = (scope: string | null | undefined, params: unknown[]): string => {
+    if (scope === undefined) return "";
+    if (scope === null) return "AND ur.scope IS NULL";
+    params.push(scope);
+    return `AND (ur.scope = $${params.length} OR ur.scope IS NULL)`;
   };
 
   return {
@@ -163,16 +94,32 @@ export function postgresAdapter(opts: PostgresAdapterOptions): DatabaseAdapter {
       await pool.end();
     },
 
+    // ── tenants
+    createTenant: (t) =>
+      insert(
+        `INSERT INTO ${T("tenants")} (id, name, metadata, created_at, updated_at) VALUES ($1,$2,$3::jsonb,$4,$5) RETURNING *`,
+        [t.id, t.name, json(t.metadata), t.createdAt, t.updatedAt],
+        mapTenant,
+      ),
+    getTenant: (id) => one(`SELECT * FROM ${T("tenants")} WHERE id = $1`, [id], mapTenant),
+    listTenants: () => many(`SELECT * FROM ${T("tenants")} ORDER BY created_at, id`, [], mapTenant),
+    updateTenant: (id, patch) =>
+      update("tenants", id, patch, { name: "name", metadata: "metadata", updatedAt: "updated_at" }, mapTenant, ["metadata"]),
+    async deleteTenant(id) {
+      await q(`DELETE FROM ${T("tenants")} WHERE id = $1`, [id]);
+    },
+
     // ── users
     createUser: (u) =>
-      one(
-        `INSERT INTO ${T("users")} (id, email, email_verified_at, password_hash, name, image, metadata, disabled_at, created_at, updated_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10) RETURNING *`,
-        [u.id, u.email, u.emailVerifiedAt, u.passwordHash, u.name, u.image, JSON.stringify(u.metadata ?? {}), u.disabledAt, u.createdAt, u.updatedAt],
+      insert(
+        `INSERT INTO ${T("users")} (id, tenant_id, email, email_verified_at, password_hash, name, image, metadata, mfa_enabled, disabled_at, created_at, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12) RETURNING *`,
+        [u.id, u.tenantId, u.email, u.emailVerifiedAt, u.passwordHash, u.name, u.image, json(u.metadata), u.mfaEnabled, u.disabledAt, u.createdAt, u.updatedAt],
         mapUser,
-      ) as Promise<User>,
+      ),
     getUserById: (id) => one(`SELECT * FROM ${T("users")} WHERE id = $1`, [id], mapUser),
-    getUserByEmail: (email) => one(`SELECT * FROM ${T("users")} WHERE email = $1`, [email], mapUser),
+    getUserByEmail: (tenantId, email) =>
+      one(`SELECT * FROM ${T("users")} WHERE tenant_id = $1 AND email = $2`, [tenantId, email], mapUser),
     updateUser: (id, patch) =>
       update(
         "users",
@@ -185,6 +132,7 @@ export function postgresAdapter(opts: PostgresAdapterOptions): DatabaseAdapter {
           name: "name",
           image: "image",
           metadata: "metadata",
+          mfaEnabled: "mfa_enabled",
           disabledAt: "disabled_at",
           updatedAt: "updated_at",
         },
@@ -194,17 +142,28 @@ export function postgresAdapter(opts: PostgresAdapterOptions): DatabaseAdapter {
     async deleteUser(id) {
       await q(`DELETE FROM ${T("users")} WHERE id = $1`, [id]);
     },
+    // Ordered by id so that `after` (id > after) is a stable keyset cursor.
+    listUsers: (tenantId, opts) =>
+      many(
+        `SELECT * FROM ${T("users")} WHERE tenant_id = $1 AND ($2::text IS NULL OR id > $2) ORDER BY id LIMIT $3`,
+        [tenantId, opts?.after ?? null, opts?.limit ?? 100],
+        mapUser,
+      ),
 
     // ── accounts
     createAccount: (a) =>
-      one(
-        `INSERT INTO ${T("accounts")} (id, user_id, provider, provider_account_id, access_token, refresh_token, expires_at, scope, created_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
-        [a.id, a.userId, a.provider, a.providerAccountId, a.accessToken, a.refreshToken, a.expiresAt, a.scope, a.createdAt],
+      insert(
+        `INSERT INTO ${T("accounts")} (id, user_id, tenant_id, provider, provider_account_id, access_token, refresh_token, expires_at, scope, created_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+        [a.id, a.userId, a.tenantId, a.provider, a.providerAccountId, a.accessToken, a.refreshToken, a.expiresAt, a.scope, a.createdAt],
         mapAccount,
-      ) as Promise<Account>,
-    getAccount: (provider, providerAccountId) =>
-      one(`SELECT * FROM ${T("accounts")} WHERE provider = $1 AND provider_account_id = $2`, [provider, providerAccountId], mapAccount),
+      ),
+    getAccount: (tenantId, provider, providerAccountId) =>
+      one(
+        `SELECT * FROM ${T("accounts")} WHERE tenant_id = $1 AND provider = $2 AND provider_account_id = $3`,
+        [tenantId, provider, providerAccountId],
+        mapAccount,
+      ),
     listAccountsByUser: (userId) =>
       many(`SELECT * FROM ${T("accounts")} WHERE user_id = $1 ORDER BY created_at, id`, [userId], mapAccount),
     updateAccount: (id, patch) =>
@@ -228,15 +187,15 @@ export function postgresAdapter(opts: PostgresAdapterOptions): DatabaseAdapter {
 
     // ── sessions
     createSession: (s) =>
-      one(
-        `INSERT INTO ${T("sessions")} (id, user_id, token_hash, expires_at, last_used_at, ip, user_agent, created_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
-        [s.id, s.userId, s.tokenHash, s.expiresAt, s.lastUsedAt, s.ip, s.userAgent, s.createdAt],
+      insert(
+        `INSERT INTO ${T("sessions")} (id, user_id, tenant_id, token_hash, amr, expires_at, last_used_at, ip, user_agent, created_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+        [s.id, s.userId, s.tenantId, s.tokenHash, s.amr, s.expiresAt, s.lastUsedAt, s.ip, s.userAgent, s.createdAt],
         mapSession,
-      ) as Promise<Session>,
+      ),
     getSessionByTokenHash: (h) => one(`SELECT * FROM ${T("sessions")} WHERE token_hash = $1`, [h], mapSession),
     updateSession: (id, patch) =>
-      update("sessions", id, patch, { expiresAt: "expires_at", lastUsedAt: "last_used_at" }, mapSession),
+      update("sessions", id, patch, { expiresAt: "expires_at", lastUsedAt: "last_used_at", amr: "amr" }, mapSession),
     async deleteSession(id) {
       await q(`DELETE FROM ${T("sessions")} WHERE id = $1`, [id]);
     },
@@ -247,18 +206,17 @@ export function postgresAdapter(opts: PostgresAdapterOptions): DatabaseAdapter {
     listSessionsByUser: (userId) =>
       many(`SELECT * FROM ${T("sessions")} WHERE user_id = $1 ORDER BY created_at, id`, [userId], mapSession),
     async deleteExpiredSessions(now) {
-      const res = await q(`DELETE FROM ${T("sessions")} WHERE expires_at <= $1`, [now]);
-      return res.rowCount ?? 0;
+      return (await q(`DELETE FROM ${T("sessions")} WHERE expires_at <= $1`, [now])).rowCount ?? 0;
     },
 
     // ── refresh tokens
     createRefreshToken: (t) =>
-      one(
-        `INSERT INTO ${T("refresh_tokens")} (id, user_id, family_id, token_hash, parent_id, expires_at, used_at, revoked_at, created_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
-        [t.id, t.userId, t.familyId, t.tokenHash, t.parentId, t.expiresAt, t.usedAt, t.revokedAt, t.createdAt],
+      insert(
+        `INSERT INTO ${T("refresh_tokens")} (id, user_id, tenant_id, client_id, scope, amr, family_id, token_hash, parent_id, expires_at, used_at, revoked_at, created_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
+        [t.id, t.userId, t.tenantId, t.clientId, t.scope, t.amr, t.familyId, t.tokenHash, t.parentId, t.expiresAt, t.usedAt, t.revokedAt, t.createdAt],
         mapRefresh,
-      ) as Promise<RefreshToken>,
+      ),
     getRefreshTokenByHash: (h) => one(`SELECT * FROM ${T("refresh_tokens")} WHERE token_hash = $1`, [h], mapRefresh),
     markRefreshTokenUsed: (id, usedAt) =>
       one(
@@ -269,34 +227,43 @@ export function postgresAdapter(opts: PostgresAdapterOptions): DatabaseAdapter {
     async revokeRefreshTokenFamily(familyId, revokedAt) {
       await q(`UPDATE ${T("refresh_tokens")} SET revoked_at = $2 WHERE family_id = $1 AND revoked_at IS NULL`, [familyId, revokedAt]);
     },
-    async revokeRefreshTokensByUser(userId, revokedAt) {
-      await q(`UPDATE ${T("refresh_tokens")} SET revoked_at = $2 WHERE user_id = $1 AND revoked_at IS NULL`, [userId, revokedAt]);
+    async revokeRefreshTokensByUser(userId, revokedAt, opts) {
+      const params: unknown[] = [userId, revokedAt];
+      let filter = "";
+      if (opts?.clientId !== undefined) {
+        params.push(opts.clientId);
+        filter = "AND client_id = $3";
+      }
+      await q(`UPDATE ${T("refresh_tokens")} SET revoked_at = $2 WHERE user_id = $1 AND revoked_at IS NULL ${filter}`, params);
     },
 
     // ── verification tokens
     createVerificationToken: (t) =>
-      one(
-        `INSERT INTO ${T("verification_tokens")} (id, identifier, type, token_hash, expires_at, created_at)
-         VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
-        [t.id, t.identifier, t.type, t.tokenHash, t.expiresAt, t.createdAt],
+      insert(
+        `INSERT INTO ${T("verification_tokens")} (id, tenant_id, identifier, type, token_hash, data, expires_at, created_at)
+         VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8) RETURNING *`,
+        [t.id, t.tenantId, t.identifier, t.type, t.tokenHash, t.data === null ? null : JSON.stringify(t.data), t.expiresAt, t.createdAt],
         mapVerification,
-      ) as Promise<VerificationToken>,
+      ),
+    getVerificationToken: (tokenHash, type) =>
+      one(`SELECT * FROM ${T("verification_tokens")} WHERE token_hash = $1 AND type = $2`, [tokenHash, type], mapVerification),
     consumeVerificationToken: (tokenHash, type) =>
       one(`DELETE FROM ${T("verification_tokens")} WHERE token_hash = $1 AND type = $2 RETURNING *`, [tokenHash, type], mapVerification),
-    async deleteVerificationTokens(identifier, type) {
-      await q(`DELETE FROM ${T("verification_tokens")} WHERE identifier = $1 AND type = $2`, [identifier, type]);
+    async deleteVerificationTokens(tenantId, identifier, type) {
+      await q(`DELETE FROM ${T("verification_tokens")} WHERE tenant_id = $1 AND identifier = $2 AND type = $3`, [tenantId, identifier, type]);
     },
 
     // ── RBAC
     createRole: (r) =>
-      one(
-        `INSERT INTO ${T("roles")} (id, name, description, created_at) VALUES ($1,$2,$3,$4) RETURNING *`,
-        [r.id, r.name, r.description, r.createdAt],
+      insert(
+        `INSERT INTO ${T("roles")} (id, tenant_id, name, description, created_at) VALUES ($1,$2,$3,$4,$5) RETURNING *`,
+        [r.id, r.tenantId, r.name, r.description, r.createdAt],
         mapRole,
-      ) as Promise<Role>,
-    getRoleByName: (name) => one(`SELECT * FROM ${T("roles")} WHERE name = $1`, [name], mapRole),
+      ),
+    getRoleByName: (tenantId, name) =>
+      one(`SELECT * FROM ${T("roles")} WHERE tenant_id = $1 AND name = $2`, [tenantId, name], mapRole),
     getRoleById: (id) => one(`SELECT * FROM ${T("roles")} WHERE id = $1`, [id], mapRole),
-    listRoles: () => many(`SELECT * FROM ${T("roles")} ORDER BY created_at, id`, [], mapRole),
+    listRoles: (tenantId) => many(`SELECT * FROM ${T("roles")} WHERE tenant_id = $1 ORDER BY created_at, id`, [tenantId], mapRole),
     async deleteRole(id) {
       await q(`DELETE FROM ${T("roles")} WHERE id = $1`, [id]);
     },
@@ -310,48 +277,35 @@ export function postgresAdapter(opts: PostgresAdapterOptions): DatabaseAdapter {
       many(`SELECT permission FROM ${T("role_permissions")} WHERE role_id = $1 ORDER BY permission`, [roleId], (r) => r.permission as string),
     async assignRole(a) {
       await q(
-        `INSERT INTO ${T("user_roles")} (user_id, role_id, tenant_id, created_at) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`,
-        [a.userId, a.roleId, a.tenantId, a.createdAt],
+        `INSERT INTO ${T("user_roles")} (user_id, role_id, scope, created_at) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`,
+        [a.userId, a.roleId, a.scope, a.createdAt],
       );
     },
-    async removeRole(userId, roleId, tenantId) {
-      await q(
-        `DELETE FROM ${T("user_roles")} WHERE user_id = $1 AND role_id = $2 AND tenant_id IS NOT DISTINCT FROM $3`,
-        [userId, roleId, tenantId],
-      );
+    async removeRole(userId, roleId, scope) {
+      await q(`DELETE FROM ${T("user_roles")} WHERE user_id = $1 AND role_id = $2 AND scope IS NOT DISTINCT FROM $3`, [userId, roleId, scope]);
     },
-    async listUserRoles(userId, tenantId) {
+    async listUserRoles(userId, scope) {
       const params: unknown[] = [userId];
-      let filter = "";
-      if (tenantId === null) filter = "AND ur.tenant_id IS NULL";
-      else if (tenantId !== undefined) {
-        params.push(tenantId);
-        filter = "AND (ur.tenant_id = $2 OR ur.tenant_id IS NULL)";
-      }
+      const filter = scopeFilter(scope, params);
       return many(
-        `SELECT ur.user_id, ur.role_id, ur.tenant_id, ur.created_at AS ur_created_at,
-                r.id AS r_id, r.name AS r_name, r.description AS r_description, r.created_at AS r_created_at
+        `SELECT ur.user_id, ur.role_id, ur.scope, ur.created_at AS ur_created_at,
+                r.id AS r_id, r.tenant_id AS r_tenant_id, r.name AS r_name, r.description AS r_description, r.created_at AS r_created_at
            FROM ${T("user_roles")} ur JOIN ${T("roles")} r ON r.id = ur.role_id
           WHERE ur.user_id = $1 ${filter}
-          ORDER BY ur.created_at, ur.role_id, ur.tenant_id NULLS FIRST`,
+          ORDER BY ur.created_at, ur.role_id, ur.scope NULLS FIRST`,
         params,
         (r): UserRole & { role: Role } => ({
           userId: r.user_id as string,
           roleId: r.role_id as string,
-          tenantId: str(r.tenant_id),
+          scope: (r.scope ?? null) as string | null,
           createdAt: r.ur_created_at as Date,
-          role: mapRole({ id: r.r_id, name: r.r_name, description: r.r_description, created_at: r.r_created_at }),
+          role: mapRole({ id: r.r_id, tenant_id: r.r_tenant_id, name: r.r_name, description: r.r_description, created_at: r.r_created_at }),
         }),
       );
     },
-    async listUserPermissions(userId, tenantId) {
+    async listUserPermissions(userId, scope) {
       const params: unknown[] = [userId];
-      let filter = "";
-      if (tenantId === null) filter = "AND ur.tenant_id IS NULL";
-      else if (tenantId !== undefined) {
-        params.push(tenantId);
-        filter = "AND (ur.tenant_id = $2 OR ur.tenant_id IS NULL)";
-      }
+      const filter = scopeFilter(scope, params);
       return many(
         `SELECT DISTINCT rp.permission FROM ${T("user_roles")} ur
            JOIN ${T("role_permissions")} rp ON rp.role_id = ur.role_id
@@ -359,6 +313,141 @@ export function postgresAdapter(opts: PostgresAdapterOptions): DatabaseAdapter {
         params,
         (r) => r.permission as string,
       );
+    },
+
+    // ── MFA
+    createMfaFactor: (f) =>
+      insert(
+        `INSERT INTO ${T("mfa_factors")} (id, user_id, type, secret, label, confirmed_at, last_used_step, created_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
+        [f.id, f.userId, f.type, f.secret, f.label, f.confirmedAt, f.lastUsedStep, f.createdAt],
+        mapMfaFactor,
+      ),
+    getMfaFactor: (id) => one(`SELECT * FROM ${T("mfa_factors")} WHERE id = $1`, [id], mapMfaFactor),
+    listMfaFactors: (userId) =>
+      many(`SELECT * FROM ${T("mfa_factors")} WHERE user_id = $1 ORDER BY created_at, id`, [userId], mapMfaFactor),
+    updateMfaFactor: (id, patch) => update("mfa_factors", id, patch, { confirmedAt: "confirmed_at", label: "label" }, mapMfaFactor),
+    advanceMfaFactorStep: (id, step) =>
+      one(
+        `UPDATE ${T("mfa_factors")} SET last_used_step = $2 WHERE id = $1 AND (last_used_step IS NULL OR last_used_step < $2) RETURNING *`,
+        [id, step],
+        mapMfaFactor,
+      ),
+    async deleteMfaFactor(id) {
+      await q(`DELETE FROM ${T("mfa_factors")} WHERE id = $1`, [id]);
+    },
+    async replaceRecoveryCodes(userId, codes) {
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        await run(client, `DELETE FROM ${T("recovery_codes")} WHERE user_id = $1`, [userId]);
+        for (const c of codes) {
+          await run(
+            client,
+            `INSERT INTO ${T("recovery_codes")} (id, user_id, code_hash, used_at, created_at) VALUES ($1,$2,$3,$4,$5)`,
+            [c.id, userId, c.codeHash, c.usedAt, c.createdAt],
+          );
+        }
+        await client.query("COMMIT");
+      } catch (err) {
+        await client.query("ROLLBACK").catch(() => undefined);
+        throw err;
+      } finally {
+        client.release();
+      }
+    },
+    useRecoveryCode: (userId, codeHash, usedAt) =>
+      one(
+        `UPDATE ${T("recovery_codes")} SET used_at = $3 WHERE user_id = $1 AND code_hash = $2 AND used_at IS NULL RETURNING *`,
+        [userId, codeHash, usedAt],
+        mapRecoveryCode,
+      ),
+    listRecoveryCodes: (userId) =>
+      many(`SELECT * FROM ${T("recovery_codes")} WHERE user_id = $1 ORDER BY created_at, id`, [userId], mapRecoveryCode),
+
+    // ── passkeys
+    createPasskey: (p) =>
+      insert(
+        `INSERT INTO ${T("passkeys")} (id, user_id, tenant_id, public_key, counter, transports, device_type, backed_up, name, created_at, last_used_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
+        [p.id, p.userId, p.tenantId, p.publicKey, p.counter, p.transports, p.deviceType, p.backedUp, p.name, p.createdAt, p.lastUsedAt],
+        mapPasskey,
+      ),
+    getPasskey: (id) => one(`SELECT * FROM ${T("passkeys")} WHERE id = $1`, [id], mapPasskey),
+    listPasskeysByUser: (userId) =>
+      many(`SELECT * FROM ${T("passkeys")} WHERE user_id = $1 ORDER BY created_at, id`, [userId], mapPasskey),
+    updatePasskey: (id, patch) =>
+      update("passkeys", id, patch, { counter: "counter", lastUsedAt: "last_used_at", name: "name", backedUp: "backed_up" }, mapPasskey),
+    async deletePasskey(id) {
+      await q(`DELETE FROM ${T("passkeys")} WHERE id = $1`, [id]);
+    },
+
+    // ── OAuth/OIDC provider
+    createClient: (c) =>
+      insert(
+        `INSERT INTO ${T("oauth_clients")} (id, tenant_id, name, secret_hash, redirect_uris, post_logout_redirect_uris, grant_types, scopes, token_endpoint_auth_method, first_party, metadata, created_at, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12,$13) RETURNING *`,
+        [c.id, c.tenantId, c.name, c.secretHash, c.redirectUris, c.postLogoutRedirectUris, c.grantTypes, c.scopes, c.tokenEndpointAuthMethod, c.firstParty, json(c.metadata), c.createdAt, c.updatedAt],
+        mapClient,
+      ),
+    getClient: (id) => one(`SELECT * FROM ${T("oauth_clients")} WHERE id = $1`, [id], mapClient),
+    listClients: (tenantId) =>
+      many(`SELECT * FROM ${T("oauth_clients")} WHERE tenant_id = $1 ORDER BY created_at, id`, [tenantId], mapClient),
+    updateClient: (id, patch) =>
+      update(
+        "oauth_clients",
+        id,
+        patch,
+        {
+          name: "name",
+          secretHash: "secret_hash",
+          redirectUris: "redirect_uris",
+          postLogoutRedirectUris: "post_logout_redirect_uris",
+          grantTypes: "grant_types",
+          scopes: "scopes",
+          tokenEndpointAuthMethod: "token_endpoint_auth_method",
+          firstParty: "first_party",
+          metadata: "metadata",
+          updatedAt: "updated_at",
+        },
+        mapClient,
+        ["metadata"],
+      ),
+    async deleteClient(id) {
+      await q(`DELETE FROM ${T("oauth_clients")} WHERE id = $1`, [id]);
+    },
+    createAuthorizationCode: (c) =>
+      insert(
+        `INSERT INTO ${T("authorization_codes")} (code_hash, client_id, user_id, tenant_id, redirect_uri, scope, code_challenge, code_challenge_method, nonce, auth_time, amr, expires_at, used_at, family_id, created_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING *`,
+        [c.codeHash, c.clientId, c.userId, c.tenantId, c.redirectUri, c.scope, c.codeChallenge, c.codeChallengeMethod, c.nonce, c.authTime, c.amr, c.expiresAt, c.usedAt, c.familyId, c.createdAt],
+        mapAuthCode,
+      ),
+    getAuthorizationCode: (codeHash) =>
+      one(`SELECT * FROM ${T("authorization_codes")} WHERE code_hash = $1`, [codeHash], mapAuthCode),
+    markAuthorizationCodeUsed: (codeHash, usedAt, familyId) =>
+      one(
+        `UPDATE ${T("authorization_codes")} SET used_at = $2, family_id = $3 WHERE code_hash = $1 AND used_at IS NULL RETURNING *`,
+        [codeHash, usedAt, familyId],
+        mapAuthCode,
+      ),
+    async deleteExpiredAuthorizationCodes(now) {
+      return (await q(`DELETE FROM ${T("authorization_codes")} WHERE expires_at <= $1`, [now])).rowCount ?? 0;
+    },
+    upsertConsent: (c) =>
+      insert(
+        `INSERT INTO ${T("consents")} (user_id, client_id, scopes, created_at, updated_at) VALUES ($1,$2,$3,$4,$5)
+         ON CONFLICT (user_id, client_id) DO UPDATE SET scopes = EXCLUDED.scopes, updated_at = EXCLUDED.updated_at
+         RETURNING *`,
+        [c.userId, c.clientId, c.scopes, c.createdAt, c.updatedAt],
+        mapConsent,
+      ),
+    getConsent: (userId, clientId) =>
+      one(`SELECT * FROM ${T("consents")} WHERE user_id = $1 AND client_id = $2`, [userId, clientId], mapConsent),
+    listConsentsByUser: (userId) =>
+      many(`SELECT * FROM ${T("consents")} WHERE user_id = $1 ORDER BY created_at, client_id`, [userId], mapConsent),
+    async deleteConsent(userId, clientId) {
+      await q(`DELETE FROM ${T("consents")} WHERE user_id = $1 AND client_id = $2`, [userId, clientId]);
     },
   };
 }

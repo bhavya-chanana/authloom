@@ -1,18 +1,24 @@
 import { createPrivateKey, createPublicKey, generateKeyPairSync, type KeyObject } from "node:crypto";
 import { calculateJwkThumbprint, exportJWK, importPKCS8, jwtVerify, SignJWT, errors, type JWK } from "jose";
 import type { AccessTokenClaims, JwtConfig } from "../config.js";
+import type { AuthMethod } from "../types.js";
 import { KeywardError } from "../errors.js";
 import { generateId } from "./crypto.js";
 
 type Alg = NonNullable<JwtConfig["alg"]>;
 
 export interface JwtService {
-  sign(sub: string, extraClaims?: Record<string, unknown>): Promise<{ token: string; expiresIn: number }>;
-  verify(token: string, opts?: { audience?: string | string[] }): Promise<AccessTokenClaims>;
+  /** `opts.issuer` overrides the configured issuer (per-tenant issuers); `tid` and `amr` become claims. */
+  sign(
+    sub: string,
+    extraClaims?: Record<string, unknown>,
+    opts?: { issuer?: string; tid?: string; amr?: AuthMethod[] },
+  ): Promise<{ token: string; expiresIn: number }>;
+  verify(token: string, opts?: { audience?: string | string[]; issuer?: string }): Promise<AccessTokenClaims>;
   getJwks(): Promise<{ keys: Record<string, unknown>[] }>;
 }
 
-const RESERVED = new Set(["iss", "aud", "sub", "iat", "exp", "jti", "nbf"]);
+const RESERVED = new Set(["iss", "aud", "sub", "iat", "exp", "jti", "nbf", "tid", "amr"]);
 
 export function generateKeyPairPem(alg: "ES256" | "EdDSA" | "RS256" = "ES256"): { privateKeyPem: string; publicKeyPem: string } {
   const opts = { privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } } as const;
@@ -58,13 +64,15 @@ export async function createJwtService(cfg: JwtConfig, now: () => Date): Promise
   }
 
   return {
-    async sign(sub, extraClaims = {}) {
+    async sign(sub, extraClaims = {}, opts = {}) {
       const claims: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(extraClaims)) if (!RESERVED.has(k)) claims[k] = v;
+      if (opts.tid !== undefined) claims.tid = opts.tid;
+      if (opts.amr !== undefined) claims.amr = opts.amr;
       const iat = Math.floor(now().getTime() / 1000);
       const token = await new SignJWT(claims)
         .setProtectedHeader({ alg, kid, typ: "JWT" })
-        .setIssuer(cfg.issuer)
+        .setIssuer(opts.issuer ?? cfg.issuer)
         .setAudience(cfg.audience)
         .setSubject(sub)
         .setIssuedAt(iat)
@@ -76,7 +84,7 @@ export async function createJwtService(cfg: JwtConfig, now: () => Date): Promise
     async verify(token, opts) {
       try {
         const { payload } = await jwtVerify(token, verifyKey, {
-          issuer: cfg.issuer,
+          issuer: opts?.issuer ?? cfg.issuer,
           audience: opts?.audience ?? cfg.audience,
           algorithms: [alg],
           clockTolerance: tolerance,

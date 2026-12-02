@@ -1,6 +1,7 @@
 import * as o from "oauth4webapi";
 import { AdapterConflictError } from "../adapter.js";
-import type { Keyward } from "../config.js";
+import type { KeywardTenant } from "../config.js";
+import { getInternals } from "../core/context.js";
 import { generateId } from "../core/crypto.js";
 import { normalizeEmail, isValidEmail } from "../core/email.js";
 import { KeywardError } from "../errors.js";
@@ -31,8 +32,11 @@ interface Exchange {
 const truthy = (v: unknown): boolean => v === true || v === "true" || v === 1 || v === "1";
 const str = (v: unknown): string | null => (typeof v === "string" && v.length > 0 ? v : null);
 
-export const createOAuth: CreateOAuth = (auth: Keyward, options) => {
-  const adapter = auth.adapter;
+export const createOAuth: CreateOAuth = (auth: KeywardTenant, options) => {
+  const internals = getInternals(auth);
+  const adapter = internals.adapter;
+  const tenantId = auth.tenantId;
+  const now = internals.now;
   const fetchImpl = options.fetch;
   const allowInsecure = options.allowInsecureRequests === true;
   const linking = options.accountLinking ?? "verified-email";
@@ -251,7 +255,7 @@ export const createOAuth: CreateOAuth = (auth: Keyward, options) => {
         accessToken: result.access_token,
         refreshToken: result.refresh_token ?? null,
         idToken: result.id_token ?? null,
-        expiresAt: typeof result.expires_in === "number" ? new Date(Date.now() + result.expires_in * 1000) : null,
+        expiresAt: typeof result.expires_in === "number" ? new Date(now().getTime() + result.expires_in * 1000) : null,
         scope: result.scope ?? null,
       };
 
@@ -282,11 +286,12 @@ export const createOAuth: CreateOAuth = (auth: Keyward, options) => {
   const tokenFields = (t: OAuthTokens) => ({ accessToken: t.accessToken, refreshToken: t.refreshToken, expiresAt: t.expiresAt, scope: t.scope });
 
   async function createAccountRow(userId: string, p: OAuthProvider, x: Exchange): Promise<Account> {
-    const t = new Date();
+    const t = now();
     try {
       return await adapter.createAccount({
         id: generateId(t.getTime()),
         userId,
+        tenantId,
         provider: p.id,
         providerAccountId: x.profile.id,
         accessToken: null,
@@ -312,25 +317,26 @@ export const createOAuth: CreateOAuth = (auth: Keyward, options) => {
 
   async function handleCallback(providerId: string, input: OAuthCallbackInput, ctx?: RequestContext): Promise<OAuthCallbackResult> {
     const p = getProvider(providerId);
+    await internals.ensureTenant(tenantId);
     const x = await exchange(p, input);
     const { profile } = x;
 
     // a) known identity
-    const existing = await adapter.getAccount(p.id, profile.id);
+    const existing = await adapter.getAccount(tenantId, p.id, profile.id);
     if (existing) {
       const user = await adapter.getUserById(existing.userId);
-      if (!user) throw new KeywardError("USER_NOT_FOUND", "User not found");
+      if (!user || user.tenantId !== tenantId) throw new KeywardError("USER_NOT_FOUND", "User not found");
       if (user.disabledAt) throw new KeywardError("USER_DISABLED", "Account disabled");
       await refreshStoredTokens(existing, x);
-      const session = await auth.createSession(user.id, ctx);
-      return { ...session, isNewUser: false, profile };
+      const r = await auth.completeSignIn(user.id, ["oauth"], ctx);
+      return { ...r, isNewUser: false, profile };
     }
 
     // b/c) new identity: needs a usable email
     const email = profile.email ? normalizeEmail(profile.email) : null;
     if (!email || !isValidEmail(email)) throw new KeywardError("OAUTH_ERROR", "email required: the provider returned no usable email address");
 
-    const byEmail = await adapter.getUserByEmail(email);
+    const byEmail = await adapter.getUserByEmail(tenantId, email);
     if (byEmail) {
       if (linking === "never" || !profile.emailVerified) {
         throw new KeywardError("ACCOUNT_LINK_DENIED", "An account with this email already exists; sign in and link this provider from settings");
@@ -339,26 +345,31 @@ export const createOAuth: CreateOAuth = (auth: Keyward, options) => {
       if (!byEmail.emailVerifiedAt) {
         // Pre-hijack defence: someone may have registered this address with a password before its owner
         // proved control of it. The provider has now verified the address, so mark it verified, but drop the
-        // unverified password and every existing credential so the registrant loses access.
-        await adapter.updateUser(byEmail.id, { emailVerifiedAt: new Date(), passwordHash: null, updatedAt: new Date() });
+        // unverified password, MFA factors, passkeys and every existing credential so the registrant loses access.
+        await adapter.updateUser(byEmail.id, { emailVerifiedAt: now(), passwordHash: null, mfaEnabled: false, updatedAt: now() });
+        for (const f of await adapter.listMfaFactors(byEmail.id)) await adapter.deleteMfaFactor(f.id);
+        await adapter.replaceRecoveryCodes(byEmail.id, []);
+        for (const k of await adapter.listPasskeysByUser(byEmail.id)) await adapter.deletePasskey(k.id);
         await auth.signOutEverywhere(byEmail.id);
       }
       await createAccountRow(byEmail.id, p, x);
-      const session = await auth.createSession(byEmail.id, ctx);
-      return { ...session, isNewUser: false, profile };
+      const r = await auth.completeSignIn(byEmail.id, ["oauth"], ctx);
+      return { ...r, isNewUser: false, profile };
     }
 
-    const t = new Date();
+    const t = now();
     let user: User;
     try {
       user = await adapter.createUser({
         id: generateId(t.getTime()),
+        tenantId,
         email,
         emailVerifiedAt: profile.emailVerified ? t : null,
         passwordHash: null,
         name: profile.name,
         image: profile.image,
         metadata: {},
+        mfaEnabled: false,
         disabledAt: null,
         createdAt: t,
         updatedAt: t,
@@ -368,16 +379,18 @@ export const createOAuth: CreateOAuth = (auth: Keyward, options) => {
       throw err;
     }
     await createAccountRow(user.id, p, x);
-    const session = await auth.createSession(user.id, ctx);
-    return { ...session, isNewUser: true, profile };
+    await internals.emit({ type: "user.signed_up", tenantId, userId: user.id, method: "oauth", ctx: ctx ?? {} });
+    const r = await auth.completeSignIn(user.id, ["oauth"], ctx);
+    return { ...r, isNewUser: true, profile };
   }
 
   async function linkAccount(userId: string, providerId: string, input: OAuthCallbackInput): Promise<OAuthProfile> {
     const p = getProvider(providerId);
+    await internals.ensureTenant(tenantId);
     const user = await adapter.getUserById(userId);
-    if (!user) throw new KeywardError("USER_NOT_FOUND", "User not found");
+    if (!user || user.tenantId !== tenantId) throw new KeywardError("USER_NOT_FOUND", "User not found");
     const x = await exchange(p, input);
-    const existing = await adapter.getAccount(p.id, x.profile.id);
+    const existing = await adapter.getAccount(tenantId, p.id, x.profile.id);
     if (existing) {
       if (existing.userId !== userId) throw new KeywardError("ACCOUNT_LINK_DENIED", "This identity is linked to another user");
       await refreshStoredTokens(existing, x);
@@ -391,8 +404,9 @@ export const createOAuth: CreateOAuth = (auth: Keyward, options) => {
 
   async function unlinkAccount(userId: string, providerId: string): Promise<void> {
     const p = getProvider(providerId);
+    await internals.ensureTenant(tenantId);
     const user = await adapter.getUserById(userId);
-    if (!user) throw new KeywardError("USER_NOT_FOUND", "User not found");
+    if (!user || user.tenantId !== tenantId) throw new KeywardError("USER_NOT_FOUND", "User not found");
     const accounts = await adapter.listAccountsByUser(userId);
     const targets = accounts.filter((a) => a.provider === p.id);
     if (targets.length === 0) return;

@@ -1,11 +1,37 @@
 import { AdapterConflictError, type DatabaseAdapter } from "../../adapter.js";
-import type { Account, RefreshToken, Role, Session, User, UserRole, VerificationToken } from "../../types.js";
+import type {
+  Account,
+  AuthorizationCode,
+  Consent,
+  MfaFactor,
+  OAuthClient,
+  Passkey,
+  RecoveryCode,
+  RefreshToken,
+  Role,
+  Session,
+  Tenant,
+  User,
+  UserRole,
+  VerificationToken,
+} from "../../types.js";
 
 const clone = <T>(v: T): T => structuredClone(v);
 const cloneOrNull = <T>(v: T | undefined | null): T | null => (v ? clone(v) : null);
+/** Drops keys whose value is undefined so a partial patch never erases fields. */
+const defined = <T extends object>(patch: T): Partial<T> =>
+  Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)) as Partial<T>;
+
+/** createdAt ascending, then id. */
+function byCreated<T extends { createdAt: Date }>(key: (v: T) => string): (a: T, b: T) => number {
+  return (a, b) => a.createdAt.getTime() - b.createdAt.getTime() || (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0);
+}
+const sortedCopies = <T extends { createdAt: Date }>(items: Iterable<T>, key: (v: T) => string): T[] =>
+  [...items].sort(byCreated(key)).map(clone);
 
 /** In-memory adapter for tests and development. Not persistent. */
 export function memoryAdapter(): DatabaseAdapter {
+  const tenants = new Map<string, Tenant>();
   const users = new Map<string, User>();
   const accounts = new Map<string, Account>();
   const sessions = new Map<string, Session>();
@@ -14,18 +40,52 @@ export function memoryAdapter(): DatabaseAdapter {
   const roles = new Map<string, Role>();
   const rolePerms = new Map<string, Set<string>>();
   let userRoles: UserRole[] = [];
+  const factors = new Map<string, MfaFactor>();
+  const recovery = new Map<string, RecoveryCode>();
+  const passkeys = new Map<string, Passkey>();
+  const clients = new Map<string, OAuthClient>();
+  const codes = new Map<string, AuthorizationCode>(); // keyed by codeHash
+  const consents = new Map<string, Consent>(); // keyed by `${userId}\0${clientId}`
 
   const find = <T>(m: Map<string, T>, pred: (v: T) => boolean): T | undefined => {
     for (const v of m.values()) if (pred(v)) return v;
     return undefined;
   };
+  const removeWhere = <T>(m: Map<string, T>, pred: (v: T) => boolean): void => {
+    for (const [k, v] of m) if (pred(v)) m.delete(k);
+  };
+  const consentKey = (userId: string, clientId: string) => `${userId}\0${clientId}`;
 
-  function assignmentsFor(userId: string, tenantId?: string | null): UserRole[] {
+  function deleteRoleCascade(id: string): void {
+    roles.delete(id);
+    rolePerms.delete(id);
+    userRoles = userRoles.filter((a) => a.roleId !== id);
+  }
+  function deleteClientCascade(id: string): void {
+    clients.delete(id);
+    removeWhere(codes, (c) => c.clientId === id);
+    removeWhere(consents, (c) => c.clientId === id);
+    removeWhere(refresh, (t) => t.clientId === id);
+  }
+  function deleteUserCascade(id: string): void {
+    users.delete(id);
+    removeWhere(accounts, (a) => a.userId === id);
+    removeWhere(sessions, (s) => s.userId === id);
+    removeWhere(refresh, (t) => t.userId === id);
+    userRoles = userRoles.filter((a) => a.userId !== id);
+    removeWhere(factors, (f) => f.userId === id);
+    removeWhere(recovery, (r) => r.userId === id);
+    removeWhere(passkeys, (p) => p.userId === id);
+    removeWhere(codes, (c) => c.userId === id);
+    removeWhere(consents, (c) => c.userId === id);
+  }
+
+  function scopedAssignments(userId: string, scope?: string | null): UserRole[] {
     return userRoles.filter((a) => {
       if (a.userId !== userId) return false;
-      if (tenantId === undefined) return true;
-      if (tenantId === null) return a.tenantId === null;
-      return a.tenantId === null || a.tenantId === tenantId;
+      if (scope === undefined) return true;
+      if (scope === null) return a.scope === null;
+      return a.scope === null || a.scope === scope;
     });
   }
 
@@ -33,55 +93,101 @@ export function memoryAdapter(): DatabaseAdapter {
     async migrate() {},
     async close() {},
 
+    // ── tenants ──
+    async createTenant(tenant) {
+      if (tenants.has(tenant.id)) throw new AdapterConflictError("Tenant id exists", "id");
+      tenants.set(tenant.id, clone(tenant));
+      return clone(tenant);
+    },
+    async getTenant(id) {
+      return cloneOrNull(tenants.get(id));
+    },
+    async listTenants() {
+      return sortedCopies(tenants.values(), (t) => t.id);
+    },
+    async updateTenant(id, patch) {
+      const t = tenants.get(id);
+      if (!t) return null;
+      const next = { ...t, ...clone(defined(patch)), id: t.id, createdAt: t.createdAt };
+      tenants.set(id, next);
+      return clone(next);
+    },
+    async deleteTenant(id) {
+      if (!tenants.delete(id)) return;
+      for (const u of [...users.values()]) if (u.tenantId === id) deleteUserCascade(u.id);
+      for (const r of [...roles.values()]) if (r.tenantId === id) deleteRoleCascade(r.id);
+      for (const c of [...clients.values()]) if (c.tenantId === id) deleteClientCascade(c.id);
+      removeWhere(verifications, (v) => v.tenantId === id);
+      // Belt and braces: records that point at the tenant but not at one of its users.
+      removeWhere(accounts, (a) => a.tenantId === id);
+      removeWhere(sessions, (s) => s.tenantId === id);
+      removeWhere(refresh, (t) => t.tenantId === id);
+      removeWhere(passkeys, (p) => p.tenantId === id);
+      removeWhere(codes, (c) => c.tenantId === id);
+    },
+
+    // ── users ──
     async createUser(user) {
       if (users.has(user.id)) throw new AdapterConflictError("User id exists", "id");
-      if (find(users, (u) => u.email === user.email)) throw new AdapterConflictError("Email already exists", "email");
+      if (find(users, (u) => u.tenantId === user.tenantId && u.email === user.email)) {
+        throw new AdapterConflictError("Email already exists", "email");
+      }
       users.set(user.id, clone(user));
       return clone(user);
     },
     async getUserById(id) {
       return cloneOrNull(users.get(id));
     },
-    async getUserByEmail(email) {
-      return cloneOrNull(find(users, (u) => u.email === email));
+    async getUserByEmail(tenantId, email) {
+      return cloneOrNull(find(users, (u) => u.tenantId === tenantId && u.email === email));
     },
     async updateUser(id, patch) {
       const u = users.get(id);
       if (!u) return null;
-      if (patch.email !== undefined && patch.email !== u.email && find(users, (x) => x.email === patch.email)) {
+      const p = defined(patch);
+      if (p.email !== undefined && p.email !== u.email && find(users, (x) => x.tenantId === u.tenantId && x.email === p.email)) {
         throw new AdapterConflictError("Email already exists", "email");
       }
-      const next = { ...u, ...clone(patch), id: u.id, createdAt: u.createdAt } as User;
+      const next = { ...u, ...clone(p), id: u.id, tenantId: u.tenantId, createdAt: u.createdAt } as User;
       users.set(id, next);
       return clone(next);
     },
     async deleteUser(id) {
-      if (!users.delete(id)) return;
-      for (const [k, s] of sessions) if (s.userId === id) sessions.delete(k);
-      for (const [k, t] of refresh) if (t.userId === id) refresh.delete(k);
-      for (const [k, a] of accounts) if (a.userId === id) accounts.delete(k);
-      for (const [k, v] of verifications) if (v.identifier === id) verifications.delete(k);
-      userRoles = userRoles.filter((a) => a.userId !== id);
+      if (users.has(id)) deleteUserCascade(id);
+    },
+    async listUsers(tenantId, opts) {
+      let list = [...users.values()].filter((u) => u.tenantId === tenantId).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      if (opts?.after !== undefined) list = list.filter((u) => u.id > opts.after!);
+      list = list.slice(0, Math.max(0, opts?.limit ?? 100));
+      return list.map(clone);
     },
 
+    // ── accounts ──
     async createAccount(account) {
       if (accounts.has(account.id)) throw new AdapterConflictError("Account id exists", "id");
-      if (find(accounts, (a) => a.provider === account.provider && a.providerAccountId === account.providerAccountId)) {
+      if (
+        find(
+          accounts,
+          (a) => a.tenantId === account.tenantId && a.provider === account.provider && a.providerAccountId === account.providerAccountId,
+        )
+      ) {
         throw new AdapterConflictError("Account already exists", "providerAccountId");
       }
       accounts.set(account.id, clone(account));
       return clone(account);
     },
-    async getAccount(provider, providerAccountId) {
-      return cloneOrNull(find(accounts, (a) => a.provider === provider && a.providerAccountId === providerAccountId));
+    async getAccount(tenantId, provider, providerAccountId) {
+      return cloneOrNull(
+        find(accounts, (a) => a.tenantId === tenantId && a.provider === provider && a.providerAccountId === providerAccountId),
+      );
     },
     async listAccountsByUser(userId) {
-      return [...accounts.values()].filter((a) => a.userId === userId).map(clone);
+      return sortedCopies([...accounts.values()].filter((a) => a.userId === userId), (a) => a.id);
     },
     async updateAccount(id, patch) {
       const a = accounts.get(id);
       if (!a) return null;
-      const next = { ...a, ...clone(patch), id: a.id, userId: a.userId, createdAt: a.createdAt } as Account;
+      const next = { ...a, ...clone(defined(patch)), id: a.id, userId: a.userId, tenantId: a.tenantId, createdAt: a.createdAt } as Account;
       accounts.set(id, next);
       return clone(next);
     },
@@ -89,6 +195,7 @@ export function memoryAdapter(): DatabaseAdapter {
       accounts.delete(id);
     },
 
+    // ── sessions ──
     async createSession(session) {
       if (sessions.has(session.id)) throw new AdapterConflictError("Session id exists", "id");
       if (find(sessions, (s) => s.tokenHash === session.tokenHash)) throw new AdapterConflictError("Session token exists", "tokenHash");
@@ -101,7 +208,7 @@ export function memoryAdapter(): DatabaseAdapter {
     async updateSession(id, patch) {
       const s = sessions.get(id);
       if (!s) return null;
-      const next = { ...s, ...clone(patch) };
+      const next = { ...s, ...clone(defined(patch)) };
       sessions.set(id, next);
       return clone(next);
     },
@@ -109,10 +216,10 @@ export function memoryAdapter(): DatabaseAdapter {
       sessions.delete(id);
     },
     async deleteSessionsByUser(userId, exceptSessionId) {
-      for (const [k, s] of sessions) if (s.userId === userId && k !== exceptSessionId) sessions.delete(k);
+      removeWhere(sessions, (s) => s.userId === userId && s.id !== exceptSessionId);
     },
     async listSessionsByUser(userId) {
-      return [...sessions.values()].filter((s) => s.userId === userId).map(clone);
+      return sortedCopies([...sessions.values()].filter((s) => s.userId === userId), (s) => s.id);
     },
     async deleteExpiredSessions(now) {
       let n = 0;
@@ -125,6 +232,7 @@ export function memoryAdapter(): DatabaseAdapter {
       return n;
     },
 
+    // ── refresh tokens ──
     async createRefreshToken(token) {
       if (refresh.has(token.id)) throw new AdapterConflictError("Refresh token id exists", "id");
       if (find(refresh, (t) => t.tokenHash === token.tokenHash)) throw new AdapterConflictError("Refresh token exists", "tokenHash");
@@ -143,15 +251,23 @@ export function memoryAdapter(): DatabaseAdapter {
     async revokeRefreshTokenFamily(familyId, revokedAt) {
       for (const t of refresh.values()) if (t.familyId === familyId && !t.revokedAt) t.revokedAt = clone(revokedAt);
     },
-    async revokeRefreshTokensByUser(userId, revokedAt) {
-      for (const t of refresh.values()) if (t.userId === userId && !t.revokedAt) t.revokedAt = clone(revokedAt);
+    async revokeRefreshTokensByUser(userId, revokedAt, opts) {
+      for (const t of refresh.values()) {
+        if (t.userId !== userId || t.revokedAt) continue;
+        if (opts?.clientId !== undefined && t.clientId !== opts.clientId) continue;
+        t.revokedAt = clone(revokedAt);
+      }
     },
 
+    // ── verification tokens ──
     async createVerificationToken(token) {
       if (verifications.has(token.id)) throw new AdapterConflictError("Verification token id exists", "id");
       if (find(verifications, (t) => t.tokenHash === token.tokenHash)) throw new AdapterConflictError("Verification token exists", "tokenHash");
       verifications.set(token.id, clone(token));
       return clone(token);
+    },
+    async getVerificationToken(tokenHash, type) {
+      return cloneOrNull(find(verifications, (v) => v.tokenHash === tokenHash && v.type === type));
     },
     async consumeVerificationToken(tokenHash, type) {
       const t = find(verifications, (v) => v.tokenHash === tokenHash && v.type === type);
@@ -159,29 +275,28 @@ export function memoryAdapter(): DatabaseAdapter {
       verifications.delete(t.id);
       return clone(t);
     },
-    async deleteVerificationTokens(identifier, type) {
-      for (const [k, v] of verifications) if (v.identifier === identifier && v.type === type) verifications.delete(k);
+    async deleteVerificationTokens(tenantId, identifier, type) {
+      removeWhere(verifications, (v) => v.tenantId === tenantId && v.identifier === identifier && v.type === type);
     },
 
+    // ── RBAC ──
     async createRole(role) {
       if (roles.has(role.id)) throw new AdapterConflictError("Role id exists", "id");
-      if (find(roles, (r) => r.name === role.name)) throw new AdapterConflictError("Role name exists", "name");
+      if (find(roles, (r) => r.tenantId === role.tenantId && r.name === role.name)) throw new AdapterConflictError("Role name exists", "name");
       roles.set(role.id, clone(role));
       return clone(role);
     },
-    async getRoleByName(name) {
-      return cloneOrNull(find(roles, (r) => r.name === name));
+    async getRoleByName(tenantId, name) {
+      return cloneOrNull(find(roles, (r) => r.tenantId === tenantId && r.name === name));
     },
     async getRoleById(id) {
       return cloneOrNull(roles.get(id));
     },
-    async listRoles() {
-      return [...roles.values()].map(clone);
+    async listRoles(tenantId) {
+      return sortedCopies([...roles.values()].filter((r) => r.tenantId === tenantId), (r) => r.id);
     },
     async deleteRole(id) {
-      roles.delete(id);
-      rolePerms.delete(id);
-      userRoles = userRoles.filter((a) => a.roleId !== id);
+      if (roles.has(id)) deleteRoleCascade(id);
     },
     async addPermissionToRole(roleId, permission) {
       if (!roles.has(roleId)) return;
@@ -193,29 +308,161 @@ export function memoryAdapter(): DatabaseAdapter {
       rolePerms.get(roleId)?.delete(permission);
     },
     async listRolePermissions(roleId) {
-      return [...(rolePerms.get(roleId) ?? [])];
+      return [...(rolePerms.get(roleId) ?? [])].sort();
     },
     async assignRole(assignment) {
       const exists = userRoles.some(
-        (a) => a.userId === assignment.userId && a.roleId === assignment.roleId && a.tenantId === assignment.tenantId,
+        (a) => a.userId === assignment.userId && a.roleId === assignment.roleId && a.scope === assignment.scope,
       );
       if (!exists) userRoles.push(clone(assignment));
     },
-    async removeRole(userId, roleId, tenantId) {
-      userRoles = userRoles.filter((a) => !(a.userId === userId && a.roleId === roleId && a.tenantId === tenantId));
+    async removeRole(userId, roleId, scope) {
+      userRoles = userRoles.filter((a) => !(a.userId === userId && a.roleId === roleId && a.scope === scope));
     },
-    async listUserRoles(userId, tenantId) {
+    async listUserRoles(userId, scope) {
       const out: Array<UserRole & { role: Role }> = [];
-      for (const a of assignmentsFor(userId, tenantId)) {
+      for (const a of scopedAssignments(userId, scope)) {
         const role = roles.get(a.roleId);
         if (role) out.push({ ...clone(a), role: clone(role) });
       }
-      return out;
+      return out.sort(byCreated((x) => `${x.roleId}\0${x.scope ?? ""}`));
     },
-    async listUserPermissions(userId, tenantId) {
+    async listUserPermissions(userId, scope) {
       const set = new Set<string>();
-      for (const a of assignmentsFor(userId, tenantId)) for (const p of rolePerms.get(a.roleId) ?? []) set.add(p);
-      return [...set];
+      for (const a of scopedAssignments(userId, scope)) {
+        if (!roles.has(a.roleId)) continue;
+        for (const p of rolePerms.get(a.roleId) ?? []) set.add(p);
+      }
+      return [...set].sort();
+    },
+
+    // ── MFA ──
+    async createMfaFactor(factor) {
+      if (factors.has(factor.id)) throw new AdapterConflictError("MFA factor id exists", "id");
+      factors.set(factor.id, clone(factor));
+      return clone(factor);
+    },
+    async getMfaFactor(id) {
+      return cloneOrNull(factors.get(id));
+    },
+    async listMfaFactors(userId) {
+      return sortedCopies([...factors.values()].filter((f) => f.userId === userId), (f) => f.id);
+    },
+    async updateMfaFactor(id, patch) {
+      const f = factors.get(id);
+      if (!f) return null;
+      const next = { ...f, ...clone(defined(patch)) };
+      factors.set(id, next);
+      return clone(next);
+    },
+    async advanceMfaFactorStep(id, step) {
+      const f = factors.get(id);
+      if (!f || (f.lastUsedStep !== null && f.lastUsedStep >= step)) return null;
+      f.lastUsedStep = step;
+      return clone(f);
+    },
+    async deleteMfaFactor(id) {
+      factors.delete(id);
+    },
+    async replaceRecoveryCodes(userId, newCodes) {
+      removeWhere(recovery, (r) => r.userId === userId);
+      for (const c of newCodes) recovery.set(c.id, clone({ ...c, userId }));
+    },
+    async useRecoveryCode(userId, codeHash, usedAt) {
+      const r = find(recovery, (x) => x.userId === userId && x.codeHash === codeHash && !x.usedAt);
+      if (!r) return null;
+      r.usedAt = clone(usedAt);
+      return clone(r);
+    },
+    async listRecoveryCodes(userId) {
+      return sortedCopies([...recovery.values()].filter((r) => r.userId === userId), (r) => r.id);
+    },
+
+    // ── passkeys ──
+    async createPasskey(passkey) {
+      if (passkeys.has(passkey.id)) throw new AdapterConflictError("Passkey id exists", "id");
+      passkeys.set(passkey.id, clone(passkey));
+      return clone(passkey);
+    },
+    async getPasskey(id) {
+      return cloneOrNull(passkeys.get(id));
+    },
+    async listPasskeysByUser(userId) {
+      return sortedCopies([...passkeys.values()].filter((p) => p.userId === userId), (p) => p.id);
+    },
+    async updatePasskey(id, patch) {
+      const p = passkeys.get(id);
+      if (!p) return null;
+      const next = { ...p, ...clone(defined(patch)) };
+      passkeys.set(id, next);
+      return clone(next);
+    },
+    async deletePasskey(id) {
+      passkeys.delete(id);
+    },
+
+    // ── OAuth/OIDC provider ──
+    async createClient(client) {
+      if (clients.has(client.id)) throw new AdapterConflictError("Client id exists", "id");
+      clients.set(client.id, clone(client));
+      return clone(client);
+    },
+    async getClient(id) {
+      return cloneOrNull(clients.get(id));
+    },
+    async listClients(tenantId) {
+      return sortedCopies([...clients.values()].filter((c) => c.tenantId === tenantId), (c) => c.id);
+    },
+    async updateClient(id, patch) {
+      const c = clients.get(id);
+      if (!c) return null;
+      const next = { ...c, ...clone(defined(patch)), id: c.id, tenantId: c.tenantId, createdAt: c.createdAt } as OAuthClient;
+      clients.set(id, next);
+      return clone(next);
+    },
+    async deleteClient(id) {
+      if (clients.has(id)) deleteClientCascade(id);
+    },
+    async createAuthorizationCode(code) {
+      if (codes.has(code.codeHash)) throw new AdapterConflictError("Authorization code exists", "codeHash");
+      codes.set(code.codeHash, clone(code));
+      return clone(code);
+    },
+    async getAuthorizationCode(codeHash) {
+      return cloneOrNull(codes.get(codeHash));
+    },
+    async markAuthorizationCodeUsed(codeHash, usedAt, familyId) {
+      const c = codes.get(codeHash);
+      if (!c || c.usedAt) return null;
+      c.usedAt = clone(usedAt);
+      c.familyId = familyId;
+      return clone(c);
+    },
+    async deleteExpiredAuthorizationCodes(now) {
+      let n = 0;
+      for (const [k, c] of codes) {
+        if (c.expiresAt.getTime() <= now.getTime()) {
+          codes.delete(k);
+          n++;
+        }
+      }
+      return n;
+    },
+    async upsertConsent(consent) {
+      const key = consentKey(consent.userId, consent.clientId);
+      const prev = consents.get(key);
+      const next = clone(prev ? { ...consent, createdAt: prev.createdAt } : consent);
+      consents.set(key, next);
+      return clone(next);
+    },
+    async getConsent(userId, clientId) {
+      return cloneOrNull(consents.get(consentKey(userId, clientId)));
+    },
+    async listConsentsByUser(userId) {
+      return sortedCopies([...consents.values()].filter((c) => c.userId === userId), (c) => c.clientId);
+    },
+    async deleteConsent(userId, clientId) {
+      consents.delete(consentKey(userId, clientId));
     },
   };
 }

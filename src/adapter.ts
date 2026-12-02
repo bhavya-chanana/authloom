@@ -32,7 +32,8 @@ import type {
  * - Deleting a parent cascades: tenant → everything in it; user → accounts, sessions, refresh
  *   tokens, role assignments, MFA factors, recovery codes, passkeys, authorization codes, consents;
  *   role → its permissions and assignments; client → its authorization codes, consents and refresh tokens.
- * - List methods return a deterministic order (createdAt ascending, then id).
+ * - List methods return a deterministic order (createdAt ascending, then id), except listUsers,
+ *   which orders by id ascending so `after` works as a keyset cursor (ids are UUIDv7).
  */
 export interface DatabaseAdapter {
   /** Optional: create tables / indexes / run migrations. */
@@ -165,7 +166,7 @@ export interface DatabaseAdapter {
   markAuthorizationCodeUsed(codeHash: string, usedAt: Date, familyId: string | null): Promise<AuthorizationCode | null>;
   /** Housekeeping: delete codes with expiresAt <= now. Returns number deleted. */
   deleteExpiredAuthorizationCodes(now: Date): Promise<number>;
-  /** Insert or replace the consent for (userId, clientId). */
+  /** Insert or replace the consent for (userId, clientId). On replace, scopes and updatedAt change and createdAt is kept. */
   upsertConsent(consent: Consent): Promise<Consent>;
   getConsent(userId: string, clientId: string): Promise<Consent | null>;
   listConsentsByUser(userId: string): Promise<Consent[]>;

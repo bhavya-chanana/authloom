@@ -1,27 +1,53 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AdapterConflictError, type DatabaseAdapter } from "../../src/adapter.js";
-import type { Account, RefreshToken, Role, Session, User, UserRole, VerificationToken } from "../../src/types.js";
+import type {
+  Account,
+  AuthorizationCode,
+  Consent,
+  MfaFactor,
+  OAuthClient,
+  Passkey,
+  RecoveryCode,
+  RefreshToken,
+  Role,
+  Session,
+  Tenant,
+  User,
+  UserRole,
+  VerificationToken,
+} from "../../src/types.js";
 
 const id = (): string => randomUUID();
 const at = (ms: number): Date => new Date(1_700_000_000_000 + ms);
 
-const mkUser = (o: Partial<User> = {}): User => ({
+const mkTenant = (o: Partial<Tenant> = {}): Tenant => ({
+  id: `t-${id()}`,
+  name: "Tenant",
+  metadata: {},
+  createdAt: at(0),
+  updatedAt: at(0),
+  ...o,
+});
+const mkUser = (tenantId: string, o: Partial<User> = {}): User => ({
   id: id(),
+  tenantId,
   email: `${id()}@example.com`,
   emailVerifiedAt: null,
   passwordHash: null,
   name: null,
   image: null,
   metadata: {},
+  mfaEnabled: false,
   disabledAt: null,
   createdAt: at(0),
   updatedAt: at(0),
   ...o,
 });
-const mkAccount = (userId: string, o: Partial<Account> = {}): Account => ({
+const mkAccount = (u: User, o: Partial<Account> = {}): Account => ({
   id: id(),
-  userId,
+  userId: u.id,
+  tenantId: u.tenantId,
   provider: "google",
   providerAccountId: id(),
   accessToken: null,
@@ -31,10 +57,12 @@ const mkAccount = (userId: string, o: Partial<Account> = {}): Account => ({
   createdAt: at(0),
   ...o,
 });
-const mkSession = (userId: string, o: Partial<Session> = {}): Session => ({
+const mkSession = (u: User, o: Partial<Session> = {}): Session => ({
   id: id(),
-  userId,
+  userId: u.id,
+  tenantId: u.tenantId,
   tokenHash: id(),
+  amr: ["pwd"],
   expiresAt: at(100_000),
   lastUsedAt: at(0),
   ip: null,
@@ -42,9 +70,13 @@ const mkSession = (userId: string, o: Partial<Session> = {}): Session => ({
   createdAt: at(0),
   ...o,
 });
-const mkRefresh = (userId: string, o: Partial<RefreshToken> = {}): RefreshToken => ({
+const mkRefresh = (u: User, o: Partial<RefreshToken> = {}): RefreshToken => ({
   id: id(),
-  userId,
+  userId: u.id,
+  tenantId: u.tenantId,
+  clientId: null,
+  scope: null,
+  amr: ["pwd"],
   familyId: id(),
   tokenHash: id(),
   parentId: null,
@@ -54,21 +86,105 @@ const mkRefresh = (userId: string, o: Partial<RefreshToken> = {}): RefreshToken 
   createdAt: at(0),
   ...o,
 });
-const mkVerification = (identifier: string, o: Partial<VerificationToken> = {}): VerificationToken => ({
+const mkVerification = (tenantId: string, identifier: string, o: Partial<VerificationToken> = {}): VerificationToken => ({
   id: id(),
+  tenantId,
   identifier,
   type: "email_verification",
   tokenHash: id(),
+  data: null,
   expiresAt: at(100_000),
   createdAt: at(0),
   ...o,
 });
-const mkRole = (o: Partial<Role> = {}): Role => ({ id: id(), name: `role-${id()}`, description: null, createdAt: at(0), ...o });
-const mkAssign = (userId: string, roleId: string, tenantId: string | null = null, o: Partial<UserRole> = {}): UserRole => ({
+const mkRole = (tenantId: string, o: Partial<Role> = {}): Role => ({
+  id: id(),
+  tenantId,
+  name: `role-${id()}`,
+  description: null,
+  createdAt: at(0),
+  ...o,
+});
+const mkAssign = (userId: string, roleId: string, scope: string | null = null, o: Partial<UserRole> = {}): UserRole => ({
   userId,
   roleId,
-  tenantId,
+  scope,
   createdAt: at(0),
+  ...o,
+});
+const mkFactor = (userId: string, o: Partial<MfaFactor> = {}): MfaFactor => ({
+  id: id(),
+  userId,
+  type: "totp",
+  secret: "enc:secret",
+  label: null,
+  confirmedAt: null,
+  lastUsedStep: null,
+  createdAt: at(0),
+  ...o,
+});
+const mkRecovery = (userId: string, o: Partial<RecoveryCode> = {}): RecoveryCode => ({
+  id: id(),
+  userId,
+  codeHash: id(),
+  usedAt: null,
+  createdAt: at(0),
+  ...o,
+});
+const mkPasskey = (u: User, o: Partial<Passkey> = {}): Passkey => ({
+  id: `pk-${id()}`,
+  userId: u.id,
+  tenantId: u.tenantId,
+  publicKey: "cHVibGlj",
+  counter: 0,
+  transports: ["internal"],
+  deviceType: "multiDevice",
+  backedUp: true,
+  name: null,
+  createdAt: at(0),
+  lastUsedAt: null,
+  ...o,
+});
+const mkClient = (tenantId: string, o: Partial<OAuthClient> = {}): OAuthClient => ({
+  id: `c-${id()}`,
+  tenantId,
+  name: "App",
+  secretHash: null,
+  redirectUris: ["https://app.example/cb"],
+  postLogoutRedirectUris: [],
+  grantTypes: ["authorization_code", "refresh_token"],
+  scopes: ["openid", "profile"],
+  tokenEndpointAuthMethod: "none",
+  firstParty: false,
+  metadata: {},
+  createdAt: at(0),
+  updatedAt: at(0),
+  ...o,
+});
+const mkCode = (u: User, clientId: string, o: Partial<AuthorizationCode> = {}): AuthorizationCode => ({
+  codeHash: id(),
+  clientId,
+  userId: u.id,
+  tenantId: u.tenantId,
+  redirectUri: "https://app.example/cb",
+  scope: "openid profile",
+  codeChallenge: "challenge",
+  codeChallengeMethod: "S256",
+  nonce: null,
+  authTime: at(0),
+  amr: ["pwd"],
+  expiresAt: at(60_000),
+  usedAt: null,
+  familyId: null,
+  createdAt: at(0),
+  ...o,
+});
+const mkConsent = (userId: string, clientId: string, o: Partial<Consent> = {}): Consent => ({
+  userId,
+  clientId,
+  scopes: ["openid"],
+  createdAt: at(0),
+  updatedAt: at(0),
   ...o,
 });
 
@@ -88,51 +204,134 @@ export function runAdapterConformance(
   describe(`adapter conformance: ${name}`, () => {
     let a: DatabaseAdapter;
     let cleanup: () => Promise<void>;
+    let t: Tenant;
 
     beforeEach(async () => {
       ({ adapter: a, cleanup } = await setup());
+      t = await a.createTenant(mkTenant());
     });
     afterEach(async () => {
       await cleanup();
     });
 
+    const user = async (o: Partial<User> = {}, tenant: Tenant = t): Promise<User> => a.createUser(mkUser(tenant.id, o));
+    const client = async (o: Partial<OAuthClient> = {}, tenant: Tenant = t): Promise<OAuthClient> =>
+      a.createClient(mkClient(tenant.id, o));
+
+    describe("tenants", () => {
+      it("round-trips every field", async () => {
+        const x = mkTenant({ name: "Acme", metadata: { a: 1, b: [true, null, "x"], c: { d: "e" } }, createdAt: at(1), updatedAt: at(2) });
+        expect(await a.createTenant(x)).toEqual(x);
+        expect(await a.getTenant(x.id)).toEqual(x);
+        expect((await a.getTenant(x.id))!.createdAt).toBeInstanceOf(Date);
+      });
+      it("returns null for missing and conflicts on duplicate id", async () => {
+        expect(await a.getTenant("nope")).toBeNull();
+        await expectConflict(a.createTenant(mkTenant({ id: t.id })), "id");
+      });
+      it("lists in createdAt, id order", async () => {
+        const t2 = await a.createTenant(mkTenant({ id: "bbb", createdAt: at(-10) }));
+        const t3 = await a.createTenant(mkTenant({ id: "aaa", createdAt: at(-10) }));
+        expect((await a.listTenants()).map((x) => x.id)).toEqual([t3.id, t2.id, t.id]);
+      });
+      it("updates name, metadata and updatedAt; missing is a no-op", async () => {
+        const got = await a.updateTenant(t.id, { name: "New", metadata: { k: "v" }, updatedAt: at(50) });
+        expect(got).toMatchObject({ name: "New", metadata: { k: "v" } });
+        expect(got!.updatedAt.getTime()).toBe(at(50).getTime());
+        expect(await a.updateTenant(t.id, {})).toMatchObject({ name: "New" });
+        expect(await a.updateTenant("nope", { name: "x" })).toBeNull();
+      });
+      it("returns copies", async () => {
+        const x = mkTenant({ metadata: { k: "v" } });
+        const created = await a.createTenant(x);
+        created.metadata.k = "mutated";
+        x.metadata.k = "mutated-input";
+        expect((await a.getTenant(x.id))!.metadata).toEqual({ k: "v" });
+      });
+      it("delete cascades to everything in the tenant and leaves other tenants alone", async () => {
+        const other = await a.createTenant(mkTenant());
+        const ou = await user({}, other);
+        const u = await user();
+        await a.createAccount(mkAccount(u));
+        const s = await a.createSession(mkSession(u));
+        const r = await a.createRefreshToken(mkRefresh(u));
+        const v = await a.createVerificationToken(mkVerification(t.id, u.id));
+        const role = await a.createRole(mkRole(t.id));
+        await a.addPermissionToRole(role.id, "x:y");
+        await a.assignRole(mkAssign(u.id, role.id));
+        const f = await a.createMfaFactor(mkFactor(u.id));
+        await a.replaceRecoveryCodes(u.id, [mkRecovery(u.id)]);
+        const p = await a.createPasskey(mkPasskey(u));
+        const c = await client();
+        const code = await a.createAuthorizationCode(mkCode(u, c.id));
+        await a.upsertConsent(mkConsent(u.id, c.id));
+
+        await a.deleteTenant(t.id);
+
+        expect(await a.getTenant(t.id)).toBeNull();
+        expect(await a.getUserById(u.id)).toBeNull();
+        expect(await a.getUserByEmail(t.id, u.email)).toBeNull();
+        expect(await a.listAccountsByUser(u.id)).toEqual([]);
+        expect(await a.getSessionByTokenHash(s.tokenHash)).toBeNull();
+        expect(await a.getRefreshTokenByHash(r.tokenHash)).toBeNull();
+        expect(await a.getVerificationToken(v.tokenHash, v.type)).toBeNull();
+        expect(await a.getRoleById(role.id)).toBeNull();
+        expect(await a.listRolePermissions(role.id)).toEqual([]);
+        expect(await a.listUserRoles(u.id)).toEqual([]);
+        expect(await a.getMfaFactor(f.id)).toBeNull();
+        expect(await a.listRecoveryCodes(u.id)).toEqual([]);
+        expect(await a.getPasskey(p.id)).toBeNull();
+        expect(await a.getClient(c.id)).toBeNull();
+        expect(await a.getAuthorizationCode(code.codeHash)).toBeNull();
+        expect(await a.getConsent(u.id, c.id)).toBeNull();
+        expect(await a.listClients(t.id)).toEqual([]);
+        expect(await a.listRoles(t.id)).toEqual([]);
+
+        expect(await a.getUserById(ou.id)).not.toBeNull();
+        expect(await a.getTenant(other.id)).not.toBeNull();
+      });
+      it("delete of a missing tenant is a no-op", async () => {
+        await a.deleteTenant("nope");
+      });
+    });
+
     describe("users", () => {
       it("round-trips every field", async () => {
-        const u = mkUser({
+        const u = mkUser(t.id, {
           emailVerifiedAt: at(5),
           passwordHash: "$argon2id$x",
           name: "Ann",
           image: "http://i/x.png",
           metadata: { a: 1, b: [true, null, "x"], c: { d: "e" } },
+          mfaEnabled: true,
           disabledAt: at(9),
           createdAt: at(1),
           updatedAt: at(2),
         });
-        const created = await a.createUser(u);
-        expect(created).toEqual(u);
-        for (const got of [await a.getUserById(u.id), await a.getUserByEmail(u.email)]) {
+        expect(await a.createUser(u)).toEqual(u);
+        for (const got of [await a.getUserById(u.id), await a.getUserByEmail(t.id, u.email)]) {
           expect(got).toEqual(u);
-          expect(got!.createdAt.getTime()).toBe(at(1).getTime());
           expect(got!.createdAt).toBeInstanceOf(Date);
+          expect(got!.createdAt.getTime()).toBe(at(1).getTime());
         }
       });
-      it("preserves null fields", async () => {
-        const u = mkUser();
-        await a.createUser(u);
+      it("preserves null fields and defaults", async () => {
+        const u = await user();
         const got = (await a.getUserById(u.id))!;
         expect(got.emailVerifiedAt).toBeNull();
         expect(got.passwordHash).toBeNull();
         expect(got.name).toBeNull();
         expect(got.image).toBeNull();
         expect(got.disabledAt).toBeNull();
+        expect(got.mfaEnabled).toBe(false);
         expect(got.metadata).toEqual({});
       });
       it("returns null for missing", async () => {
         expect(await a.getUserById(id())).toBeNull();
-        expect(await a.getUserByEmail("nobody@example.com")).toBeNull();
+        expect(await a.getUserByEmail(t.id, "nobody@example.com")).toBeNull();
       });
       it("returns copies", async () => {
-        const u = mkUser({ metadata: { k: "v" } });
+        const u = mkUser(t.id, { metadata: { k: "v" } });
         const created = await a.createUser(u);
         created.metadata.k = "mutated";
         created.name = "mutated";
@@ -142,558 +341,736 @@ export function runAdapterConformance(
         expect(got.name).toBeNull();
         got.metadata.k = "again";
         expect((await a.getUserById(u.id))!.metadata).toEqual({ k: "v" });
-        expect(got).not.toBe(await a.getUserById(u.id));
       });
-      it("rejects duplicate email and id", async () => {
-        const u = mkUser();
-        await a.createUser(u);
-        await expectConflict(a.createUser(mkUser({ email: u.email })), "email");
-        await expectConflict(a.createUser({ ...u, email: "other@example.com" }));
+      it("allows the same email in two tenants, rejects a duplicate within one", async () => {
+        const t2 = await a.createTenant(mkTenant());
+        const first = await user({ email: "same@example.com" });
+        const second = await user({ email: "same@example.com" }, t2);
+        expect(first.id).not.toBe(second.id);
+        await expectConflict(a.createUser(mkUser(t.id, { email: "same@example.com" })), "email");
+        await expectConflict(a.createUser(mkUser(t2.id, { email: "same@example.com" })), "email");
       });
-      it("updates fields, keeps others, and returns the updated row", async () => {
-        const u = mkUser({ name: "A", metadata: { x: 1 } });
-        await a.createUser(u);
-        const upd = await a.updateUser(u.id, {
+      it("getUserByEmail is isolated per tenant", async () => {
+        const t2 = await a.createTenant(mkTenant());
+        const u = await user({ email: "iso@example.com" });
+        expect((await a.getUserByEmail(t.id, "iso@example.com"))!.id).toBe(u.id);
+        expect(await a.getUserByEmail(t2.id, "iso@example.com")).toBeNull();
+      });
+      it("conflicts on duplicate id", async () => {
+        const u = await user();
+        await expectConflict(a.createUser(mkUser(t.id, { id: u.id })), "id");
+      });
+      it("updates only the patched fields", async () => {
+        const u = await user({ name: "A", image: "i" });
+        const got = await a.updateUser(u.id, {
           name: "B",
-          passwordHash: "h",
           emailVerifiedAt: at(7),
-          metadata: { y: [1, 2] },
-          updatedAt: at(8),
-          disabledAt: at(9),
-        });
-        expect(upd).toEqual({
-          ...u,
-          name: "B",
           passwordHash: "h",
-          emailVerifiedAt: at(7),
-          metadata: { y: [1, 2] },
+          mfaEnabled: true,
+          metadata: { x: 1 },
           updatedAt: at(8),
-          disabledAt: at(9),
         });
-        expect(await a.getUserById(u.id)).toEqual(upd);
-        const cleared = await a.updateUser(u.id, { name: null, disabledAt: null });
+        expect(got).toMatchObject({ name: "B", image: "i", passwordHash: "h", mfaEnabled: true, metadata: { x: 1 }, email: u.email, tenantId: t.id });
+        expect(got!.emailVerifiedAt!.getTime()).toBe(at(7).getTime());
+        const cleared = await a.updateUser(u.id, { name: null, disabledAt: at(9) });
         expect(cleared!.name).toBeNull();
-        expect(cleared!.disabledAt).toBeNull();
-        expect(cleared!.passwordHash).toBe("h");
+        expect(cleared!.disabledAt!.getTime()).toBe(at(9).getTime());
+        expect(await a.updateUser(u.id, {})).toMatchObject({ name: null });
       });
-      it("empty patch returns current row; missing id returns null", async () => {
-        const u = mkUser();
-        await a.createUser(u);
-        expect(await a.updateUser(u.id, {})).toEqual(u);
-        expect(await a.updateUser(id(), { name: "x" })).toBeNull();
-        expect(await a.updateUser(id(), {})).toBeNull();
-      });
-      it("update to a taken email conflicts", async () => {
-        const u1 = mkUser();
-        const u2 = mkUser();
-        await a.createUser(u1);
-        await a.createUser(u2);
+      it("rejects an update that duplicates an email in the tenant", async () => {
+        const u1 = await user();
+        const u2 = await user();
         await expectConflict(a.updateUser(u2.id, { email: u1.email }), "email");
       });
-      it("delete is a no-op for missing ids", async () => {
-        await expect(a.deleteUser(id())).resolves.toBeUndefined();
+      it("update/delete of missing ids are no-ops", async () => {
+        expect(await a.updateUser(id(), { name: "x" })).toBeNull();
+        await a.deleteUser(id());
       });
-      it("deletes the user", async () => {
-        const u = mkUser();
-        await a.createUser(u);
+      it("lists users of a tenant with keyset pagination", async () => {
+        const t2 = await a.createTenant(mkTenant());
+        const created: User[] = [];
+        for (let i = 0; i < 5; i++) created.push(await user({ createdAt: at(i) }));
+        await user({}, t2);
+        const ids = created.map((u) => u.id).sort();
+        expect((await a.listUsers(t.id)).map((u) => u.id)).toEqual(ids);
+        const page1 = await a.listUsers(t.id, { limit: 2 });
+        expect(page1.map((u) => u.id)).toEqual(ids.slice(0, 2));
+        const page2 = await a.listUsers(t.id, { limit: 2, after: page1[1]!.id });
+        expect(page2.map((u) => u.id)).toEqual(ids.slice(2, 4));
+        const page3 = await a.listUsers(t.id, { limit: 2, after: page2[1]!.id });
+        expect(page3.map((u) => u.id)).toEqual(ids.slice(4));
+        expect(await a.listUsers(t.id, { after: ids[4]! })).toEqual([]);
+        expect(await a.listUsers("nope")).toEqual([]);
+      });
+      it("delete cascades to every user-owned record", async () => {
+        const u = await user();
+        const keep = await user();
+        const c = await client();
+        await a.createAccount(mkAccount(u));
+        const s = await a.createSession(mkSession(u));
+        const r = await a.createRefreshToken(mkRefresh(u, { clientId: c.id }));
+        const role = await a.createRole(mkRole(t.id));
+        await a.assignRole(mkAssign(u.id, role.id));
+        await a.assignRole(mkAssign(keep.id, role.id));
+        const f = await a.createMfaFactor(mkFactor(u.id));
+        await a.replaceRecoveryCodes(u.id, [mkRecovery(u.id)]);
+        const p = await a.createPasskey(mkPasskey(u));
+        const code = await a.createAuthorizationCode(mkCode(u, c.id));
+        await a.upsertConsent(mkConsent(u.id, c.id));
+        const ka = await a.createAccount(mkAccount(keep));
+
         await a.deleteUser(u.id);
+
         expect(await a.getUserById(u.id)).toBeNull();
-        expect(await a.getUserByEmail(u.email)).toBeNull();
+        expect(await a.listAccountsByUser(u.id)).toEqual([]);
+        expect(await a.getSessionByTokenHash(s.tokenHash)).toBeNull();
+        expect(await a.getRefreshTokenByHash(r.tokenHash)).toBeNull();
+        expect(await a.listUserRoles(u.id)).toEqual([]);
+        expect(await a.getMfaFactor(f.id)).toBeNull();
+        expect(await a.listRecoveryCodes(u.id)).toEqual([]);
+        expect(await a.getPasskey(p.id)).toBeNull();
+        expect(await a.getAuthorizationCode(code.codeHash)).toBeNull();
+        expect(await a.listConsentsByUser(u.id)).toEqual([]);
+        // untouched
+        expect(await a.getRoleById(role.id)).not.toBeNull();
+        expect(await a.listUserRoles(keep.id)).toHaveLength(1);
+        expect(await a.listAccountsByUser(keep.id)).toEqual([ka]);
+        expect(await a.getClient(c.id)).not.toBeNull();
       });
     });
 
     describe("accounts", () => {
-      it("round-trips and looks up", async () => {
-        const u = mkUser();
-        await a.createUser(u);
-        const acc = mkAccount(u.id, { accessToken: "at", refreshToken: "rt", expiresAt: at(50), scope: "openid email", createdAt: at(3) });
+      it("round-trips and looks up per tenant", async () => {
+        const u = await user();
+        const acc = mkAccount(u, { accessToken: "at", refreshToken: "rt", expiresAt: at(77), scope: "a b", createdAt: at(3) });
         expect(await a.createAccount(acc)).toEqual(acc);
-        expect(await a.getAccount(acc.provider, acc.providerAccountId)).toEqual(acc);
+        expect(await a.getAccount(t.id, acc.provider, acc.providerAccountId)).toEqual(acc);
         expect(await a.listAccountsByUser(u.id)).toEqual([acc]);
+        expect(await a.getAccount(t.id, "github", acc.providerAccountId)).toBeNull();
       });
-      it("null handling and missing", async () => {
-        const u = mkUser();
-        await a.createUser(u);
-        const acc = mkAccount(u.id);
-        await a.createAccount(acc);
-        const got = (await a.getAccount(acc.provider, acc.providerAccountId))!;
-        expect(got.accessToken).toBeNull();
-        expect(got.expiresAt).toBeNull();
-        expect(got.scope).toBeNull();
-        expect(await a.getAccount("google", id())).toBeNull();
-        expect(await a.getAccount("github", acc.providerAccountId)).toBeNull();
-        expect(await a.listAccountsByUser(id())).toEqual([]);
+      it("is unique per (tenant, provider, providerAccountId) but allowed across tenants", async () => {
+        const t2 = await a.createTenant(mkTenant());
+        const u = await user();
+        const u2 = await user({}, t2);
+        const acc = await a.createAccount(mkAccount(u, { providerAccountId: "shared" }));
+        await expectConflict(a.createAccount(mkAccount(u, { providerAccountId: "shared" })), "providerAccountId");
+        const acc2 = await a.createAccount(mkAccount(u2, { providerAccountId: "shared" }));
+        expect((await a.getAccount(t.id, "google", "shared"))!.id).toBe(acc.id);
+        expect((await a.getAccount(t2.id, "google", "shared"))!.id).toBe(acc2.id);
       });
-      it("unique (provider, providerAccountId); same id across providers is fine", async () => {
-        const u = mkUser();
-        await a.createUser(u);
-        const acc = mkAccount(u.id);
-        await a.createAccount(acc);
-        await expectConflict(a.createAccount(mkAccount(u.id, { provider: acc.provider, providerAccountId: acc.providerAccountId })), "providerAccountId");
-        await expect(a.createAccount(mkAccount(u.id, { provider: "github", providerAccountId: acc.providerAccountId }))).resolves.toBeTruthy();
+      it("conflicts on duplicate id", async () => {
+        const u = await user();
+        const acc = await a.createAccount(mkAccount(u));
+        await expectConflict(a.createAccount(mkAccount(u, { id: acc.id })), "id");
       });
-      it("updates, empty patch, missing", async () => {
-        const u = mkUser();
-        await a.createUser(u);
-        const acc = mkAccount(u.id);
-        await a.createAccount(acc);
-        const upd = await a.updateAccount(acc.id, { accessToken: "n", expiresAt: at(77), scope: "s" });
-        expect(upd).toEqual({ ...acc, accessToken: "n", expiresAt: at(77), scope: "s" });
-        expect(await a.updateAccount(acc.id, {})).toEqual(upd);
-        expect(await a.updateAccount(id(), { scope: "x" })).toBeNull();
-        const cleared = await a.updateAccount(acc.id, { accessToken: null });
-        expect(cleared!.accessToken).toBeNull();
-      });
-      it("deletes; missing is no-op", async () => {
-        const u = mkUser();
-        await a.createUser(u);
-        const acc = mkAccount(u.id);
-        await a.createAccount(acc);
-        await a.deleteAccount(acc.id);
-        expect(await a.getAccount(acc.provider, acc.providerAccountId)).toBeNull();
-        await expect(a.deleteAccount(id())).resolves.toBeUndefined();
+      it("updates, deletes, lists in order, no-ops on missing", async () => {
+        const u = await user();
+        const a2 = await a.createAccount(mkAccount(u, { createdAt: at(2) }));
+        const a1 = await a.createAccount(mkAccount(u, { createdAt: at(1) }));
+        expect((await a.listAccountsByUser(u.id)).map((x) => x.id)).toEqual([a1.id, a2.id]);
+        const got = await a.updateAccount(a1.id, { accessToken: "new", expiresAt: at(9), scope: null });
+        expect(got).toMatchObject({ accessToken: "new", userId: u.id, tenantId: t.id });
+        expect(got!.expiresAt!.getTime()).toBe(at(9).getTime());
+        expect(await a.updateAccount(id(), { accessToken: "x" })).toBeNull();
+        await a.deleteAccount(a1.id);
+        await a.deleteAccount(a1.id);
+        expect((await a.listAccountsByUser(u.id)).map((x) => x.id)).toEqual([a2.id]);
       });
     });
 
     describe("sessions", () => {
-      it("round-trips with copies", async () => {
-        const u = mkUser();
-        await a.createUser(u);
-        const s = mkSession(u.id, { ip: "1.2.3.4", userAgent: "UA", createdAt: at(4), lastUsedAt: at(5), expiresAt: at(600) });
+      it("round-trips every field including amr", async () => {
+        const u = await user();
+        const s = mkSession(u, { amr: ["pwd", "otp"], ip: "1.2.3.4", userAgent: "UA", lastUsedAt: at(4), createdAt: at(1) });
         expect(await a.createSession(s)).toEqual(s);
-        const got = (await a.getSessionByTokenHash(s.tokenHash))!;
-        expect(got).toEqual(s);
-        expect(got.expiresAt.getTime()).toBe(at(600).getTime());
-        got.ip = "mutated";
-        expect((await a.getSessionByTokenHash(s.tokenHash))!.ip).toBe("1.2.3.4");
-      });
-      it("null ip/userAgent and missing lookup", async () => {
-        const u = mkUser();
-        await a.createUser(u);
-        const s = mkSession(u.id);
-        await a.createSession(s);
-        const got = (await a.getSessionByTokenHash(s.tokenHash))!;
-        expect(got.ip).toBeNull();
-        expect(got.userAgent).toBeNull();
+        expect(await a.getSessionByTokenHash(s.tokenHash)).toEqual(s);
         expect(await a.getSessionByTokenHash("nope")).toBeNull();
       });
-      it("unique tokenHash", async () => {
-        const u = mkUser();
-        await a.createUser(u);
-        const s = mkSession(u.id);
-        await a.createSession(s);
-        await expectConflict(a.createSession(mkSession(u.id, { tokenHash: s.tokenHash })), "tokenHash");
+      it("preserves an empty amr", async () => {
+        const u = await user();
+        const s = await a.createSession(mkSession(u, { amr: [] }));
+        expect((await a.getSessionByTokenHash(s.tokenHash))!.amr).toEqual([]);
       });
-      it("updates expiresAt/lastUsedAt, empty patch, missing", async () => {
-        const u = mkUser();
-        await a.createUser(u);
-        const s = mkSession(u.id);
-        await a.createSession(s);
-        const upd = await a.updateSession(s.id, { expiresAt: at(900), lastUsedAt: at(10) });
-        expect(upd).toEqual({ ...s, expiresAt: at(900), lastUsedAt: at(10) });
-        expect(await a.updateSession(s.id, {})).toEqual(upd);
+      it("conflicts on duplicate token hash and id", async () => {
+        const u = await user();
+        const s = await a.createSession(mkSession(u));
+        await expectConflict(a.createSession(mkSession(u, { tokenHash: s.tokenHash })), "tokenHash");
+        await expectConflict(a.createSession(mkSession(u, { id: s.id })), "id");
+      });
+      it("updates expiresAt, lastUsedAt and amr", async () => {
+        const u = await user();
+        const s = await a.createSession(mkSession(u));
+        const got = await a.updateSession(s.id, { expiresAt: at(500), lastUsedAt: at(10), amr: ["pwd", "otp"] });
+        expect(got!.expiresAt.getTime()).toBe(at(500).getTime());
+        expect(got!.lastUsedAt.getTime()).toBe(at(10).getTime());
+        expect(got!.amr).toEqual(["pwd", "otp"]);
         expect(await a.updateSession(id(), { lastUsedAt: at(1) })).toBeNull();
       });
-      it("deleteSession; missing is no-op", async () => {
-        const u = mkUser();
-        await a.createUser(u);
-        const s = mkSession(u.id);
-        await a.createSession(s);
-        await a.deleteSession(s.id);
-        expect(await a.getSessionByTokenHash(s.tokenHash)).toBeNull();
-        await expect(a.deleteSession(id())).resolves.toBeUndefined();
+      it("deleteSessionsByUser optionally keeps one", async () => {
+        const u = await user();
+        const other = await user();
+        const s1 = await a.createSession(mkSession(u, { createdAt: at(1) }));
+        const s2 = await a.createSession(mkSession(u, { createdAt: at(2) }));
+        const os = await a.createSession(mkSession(other));
+        expect((await a.listSessionsByUser(u.id)).map((x) => x.id)).toEqual([s1.id, s2.id]);
+        await a.deleteSessionsByUser(u.id, s2.id);
+        expect((await a.listSessionsByUser(u.id)).map((x) => x.id)).toEqual([s2.id]);
+        await a.deleteSessionsByUser(u.id);
+        expect(await a.listSessionsByUser(u.id)).toEqual([]);
+        expect(await a.getSessionByTokenHash(os.tokenHash)).not.toBeNull();
       });
-      it("listSessionsByUser is scoped to the user", async () => {
-        const u1 = mkUser();
-        const u2 = mkUser();
-        await a.createUser(u1);
-        await a.createUser(u2);
-        const s1 = mkSession(u1.id);
-        const s2 = mkSession(u1.id);
-        const s3 = mkSession(u2.id);
-        for (const s of [s1, s2, s3]) await a.createSession(s);
-        const ids = (await a.listSessionsByUser(u1.id)).map((s) => s.id).sort();
-        expect(ids).toEqual([s1.id, s2.id].sort());
-        expect(await a.listSessionsByUser(id())).toEqual([]);
-      });
-      it("deleteSessionsByUser removes all, or all except one", async () => {
-        const u1 = mkUser();
-        const u2 = mkUser();
-        await a.createUser(u1);
-        await a.createUser(u2);
-        const s = [mkSession(u1.id), mkSession(u1.id), mkSession(u1.id)] as [Session, Session, Session];
-        const other = mkSession(u2.id);
-        for (const x of [...s, other]) await a.createSession(x);
-        await a.deleteSessionsByUser(u1.id, s[1].id);
-        expect((await a.listSessionsByUser(u1.id)).map((x) => x.id)).toEqual([s[1].id]);
-        expect(await a.listSessionsByUser(u2.id)).toHaveLength(1);
-        await a.deleteSessionsByUser(u1.id);
-        expect(await a.listSessionsByUser(u1.id)).toEqual([]);
-        expect(await a.listSessionsByUser(u2.id)).toHaveLength(1);
-        await expect(a.deleteSessionsByUser(id())).resolves.toBeUndefined();
-      });
-      it("deleteExpiredSessions deletes expiresAt <= now and returns the count", async () => {
-        const u = mkUser();
-        await a.createUser(u);
-        const past = mkSession(u.id, { expiresAt: at(-1000) });
-        const boundary = mkSession(u.id, { expiresAt: at(0) });
-        const future = mkSession(u.id, { expiresAt: at(1000) });
-        for (const s of [past, boundary, future]) await a.createSession(s);
-        expect(await a.deleteExpiredSessions(at(0))).toBe(2);
-        expect((await a.listSessionsByUser(u.id)).map((s) => s.id)).toEqual([future.id]);
-        expect(await a.deleteExpiredSessions(at(0))).toBe(0);
+      it("deleteSession is a no-op when missing; deleteExpiredSessions returns the count", async () => {
+        const u = await user();
+        await a.deleteSession(id());
+        await a.createSession(mkSession(u, { expiresAt: at(10) }));
+        await a.createSession(mkSession(u, { expiresAt: at(20) }));
+        const live = await a.createSession(mkSession(u, { expiresAt: at(30) }));
+        expect(await a.deleteExpiredSessions(at(20))).toBe(2);
+        expect((await a.listSessionsByUser(u.id)).map((s) => s.id)).toEqual([live.id]);
+        expect(await a.deleteExpiredSessions(at(20))).toBe(0);
       });
     });
 
     describe("refresh tokens", () => {
-      it("round-trips and lookups", async () => {
-        const u = mkUser();
-        await a.createUser(u);
-        const parent = mkRefresh(u.id, { usedAt: at(2), createdAt: at(1) });
-        const t = mkRefresh(u.id, { familyId: parent.familyId, parentId: parent.id, revokedAt: at(3), usedAt: at(4) });
-        await a.createRefreshToken(parent);
-        expect(await a.createRefreshToken(t)).toEqual(t);
-        expect(await a.getRefreshTokenByHash(t.tokenHash)).toEqual(t);
-        expect(await a.getRefreshTokenByHash(parent.tokenHash)).toEqual(parent);
+      it("round-trips every field", async () => {
+        const u = await user();
+        const c = await client();
+        const r = mkRefresh(u, { clientId: c.id, scope: "openid profile", amr: ["pwd", "otp"], parentId: id(), createdAt: at(2) });
+        expect(await a.createRefreshToken(r)).toEqual(r);
+        expect(await a.getRefreshTokenByHash(r.tokenHash)).toEqual(r);
+        const plain = await a.createRefreshToken(mkRefresh(u));
+        expect(plain.clientId).toBeNull();
+        expect(plain.scope).toBeNull();
         expect(await a.getRefreshTokenByHash("nope")).toBeNull();
       });
-      it("null usedAt/revokedAt/parentId preserved", async () => {
-        const u = mkUser();
-        await a.createUser(u);
-        const t = mkRefresh(u.id);
-        await a.createRefreshToken(t);
-        const got = (await a.getRefreshTokenByHash(t.tokenHash))!;
-        expect(got.usedAt).toBeNull();
-        expect(got.revokedAt).toBeNull();
-        expect(got.parentId).toBeNull();
+      it("conflicts on duplicate hash and id", async () => {
+        const u = await user();
+        const r = await a.createRefreshToken(mkRefresh(u));
+        await expectConflict(a.createRefreshToken(mkRefresh(u, { tokenHash: r.tokenHash })), "tokenHash");
+        await expectConflict(a.createRefreshToken(mkRefresh(u, { id: r.id })), "id");
       });
-      it("unique tokenHash", async () => {
-        const u = mkUser();
-        await a.createUser(u);
-        const t = mkRefresh(u.id);
-        await a.createRefreshToken(t);
-        await expectConflict(a.createRefreshToken(mkRefresh(u.id, { tokenHash: t.tokenHash })), "tokenHash");
+      it("markRefreshTokenUsed is atomic: exactly one of 10 concurrent calls wins", async () => {
+        const u = await user();
+        const r = await a.createRefreshToken(mkRefresh(u));
+        const results = await Promise.all(Array.from({ length: 10 }, () => a.markRefreshTokenUsed(r.id, at(5))));
+        expect(results.filter((x) => x !== null)).toHaveLength(1);
+        const got = (await a.getRefreshTokenByHash(r.tokenHash))!;
+        expect(got.usedAt!.getTime()).toBe(at(5).getTime());
+        expect(await a.markRefreshTokenUsed(r.id, at(6))).toBeNull();
       });
-      it("markRefreshTokenUsed succeeds once, then returns null", async () => {
-        const u = mkUser();
-        await a.createUser(u);
-        const t = mkRefresh(u.id);
-        await a.createRefreshToken(t);
-        const first = await a.markRefreshTokenUsed(t.id, at(20));
-        expect(first).toEqual({ ...t, usedAt: at(20) });
-        expect(await a.markRefreshTokenUsed(t.id, at(30))).toBeNull();
-        expect((await a.getRefreshTokenByHash(t.tokenHash))!.usedAt).toEqual(at(20));
-      });
-      it("markRefreshTokenUsed returns null for revoked and missing tokens", async () => {
-        const u = mkUser();
-        await a.createUser(u);
-        const t = mkRefresh(u.id, { revokedAt: at(1) });
-        await a.createRefreshToken(t);
-        expect(await a.markRefreshTokenUsed(t.id, at(2))).toBeNull();
-        expect((await a.getRefreshTokenByHash(t.tokenHash))!.usedAt).toBeNull();
+      it("markRefreshTokenUsed refuses revoked and missing tokens", async () => {
+        const u = await user();
+        const r = await a.createRefreshToken(mkRefresh(u, { revokedAt: at(1) }));
+        expect(await a.markRefreshTokenUsed(r.id, at(2))).toBeNull();
         expect(await a.markRefreshTokenUsed(id(), at(2))).toBeNull();
       });
-      it("10 concurrent markRefreshTokenUsed calls: exactly one wins", async () => {
-        const u = mkUser();
-        await a.createUser(u);
-        const t = mkRefresh(u.id);
-        await a.createRefreshToken(t);
-        const results = await Promise.all(Array.from({ length: 10 }, (_, i) => a.markRefreshTokenUsed(t.id, at(100 + i))));
-        expect(results.filter((r) => r !== null)).toHaveLength(1);
-      });
-      it("revokeRefreshTokenFamily only touches non-revoked tokens of that family", async () => {
-        const u = mkUser();
-        await a.createUser(u);
+      it("revokes a family without touching others, keeping earlier revocation times", async () => {
+        const u = await user();
         const fam = id();
-        const t1 = mkRefresh(u.id, { familyId: fam });
-        const t2 = mkRefresh(u.id, { familyId: fam, revokedAt: at(5) });
-        const t3 = mkRefresh(u.id, { familyId: fam, usedAt: at(4) });
-        const other = mkRefresh(u.id);
-        for (const t of [t1, t2, t3, other]) await a.createRefreshToken(t);
-        await a.revokeRefreshTokenFamily(fam, at(50));
-        expect((await a.getRefreshTokenByHash(t1.tokenHash))!.revokedAt).toEqual(at(50));
-        expect((await a.getRefreshTokenByHash(t2.tokenHash))!.revokedAt).toEqual(at(5));
-        const g3 = (await a.getRefreshTokenByHash(t3.tokenHash))!;
-        expect(g3.revokedAt).toEqual(at(50));
-        expect(g3.usedAt).toEqual(at(4));
-        expect((await a.getRefreshTokenByHash(other.tokenHash))!.revokedAt).toBeNull();
-        await expect(a.revokeRefreshTokenFamily(id(), at(1))).resolves.toBeUndefined();
+        const r1 = await a.createRefreshToken(mkRefresh(u, { familyId: fam, revokedAt: at(1) }));
+        const r2 = await a.createRefreshToken(mkRefresh(u, { familyId: fam }));
+        const o = await a.createRefreshToken(mkRefresh(u));
+        await a.revokeRefreshTokenFamily(fam, at(9));
+        expect((await a.getRefreshTokenByHash(r1.tokenHash))!.revokedAt!.getTime()).toBe(at(1).getTime());
+        expect((await a.getRefreshTokenByHash(r2.tokenHash))!.revokedAt!.getTime()).toBe(at(9).getTime());
+        expect((await a.getRefreshTokenByHash(o.tokenHash))!.revokedAt).toBeNull();
       });
-      it("revokeRefreshTokensByUser only touches non-revoked tokens of that user", async () => {
-        const u1 = mkUser();
-        const u2 = mkUser();
-        await a.createUser(u1);
-        await a.createUser(u2);
-        const t1 = mkRefresh(u1.id);
-        const t2 = mkRefresh(u1.id, { revokedAt: at(5) });
-        const t3 = mkRefresh(u2.id);
-        for (const t of [t1, t2, t3]) await a.createRefreshToken(t);
-        await a.revokeRefreshTokensByUser(u1.id, at(60));
-        expect((await a.getRefreshTokenByHash(t1.tokenHash))!.revokedAt).toEqual(at(60));
-        expect((await a.getRefreshTokenByHash(t2.tokenHash))!.revokedAt).toEqual(at(5));
-        expect((await a.getRefreshTokenByHash(t3.tokenHash))!.revokedAt).toBeNull();
+      it("revokeRefreshTokensByUser revokes all of a user's tokens; with clientId only that client's", async () => {
+        const u = await user();
+        const other = await user();
+        const c1 = await client();
+        const c2 = await client();
+        const tFirst = await a.createRefreshToken(mkRefresh(u));
+        const t1 = await a.createRefreshToken(mkRefresh(u, { clientId: c1.id }));
+        const t2 = await a.createRefreshToken(mkRefresh(u, { clientId: c2.id }));
+        const to = await a.createRefreshToken(mkRefresh(other, { clientId: c1.id }));
+        const revoked = async (x: RefreshToken): Promise<boolean> => (await a.getRefreshTokenByHash(x.tokenHash))!.revokedAt !== null;
+
+        await a.revokeRefreshTokensByUser(u.id, at(5), { clientId: c1.id });
+        expect([await revoked(tFirst), await revoked(t1), await revoked(t2), await revoked(to)]).toEqual([false, true, false, false]);
+
+        await a.revokeRefreshTokensByUser(u.id, at(6));
+        expect([await revoked(tFirst), await revoked(t1), await revoked(t2), await revoked(to)]).toEqual([true, true, true, false]);
+        expect((await a.getRefreshTokenByHash(t1.tokenHash))!.revokedAt!.getTime()).toBe(at(5).getTime());
       });
     });
 
     describe("verification tokens", () => {
-      it("round-trips via consume and returns a copy of the stored data", async () => {
-        const t = mkVerification("user-1", { type: "password_reset", expiresAt: at(777), createdAt: at(3) });
-        expect(await a.createVerificationToken(t)).toEqual(t);
-        const got = await a.consumeVerificationToken(t.tokenHash, "password_reset");
-        expect(got).toEqual(t);
-        expect(got!.expiresAt.getTime()).toBe(at(777).getTime());
+      it("round-trips data and null data", async () => {
+        const u = await user();
+        const withData = mkVerification(t.id, u.id, {
+          type: "webauthn_challenge",
+          data: { challenge: "abc", n: 1, nested: { list: [1, "a", null] } },
+        });
+        const without = mkVerification(t.id, u.id);
+        expect(await a.createVerificationToken(withData)).toEqual(withData);
+        expect(await a.createVerificationToken(without)).toEqual(without);
+        expect(await a.getVerificationToken(withData.tokenHash, "webauthn_challenge")).toEqual(withData);
+        expect((await a.getVerificationToken(without.tokenHash, "email_verification"))!.data).toBeNull();
       });
-      it("is single-use", async () => {
-        const t = mkVerification("u");
-        await a.createVerificationToken(t);
-        expect(await a.consumeVerificationToken(t.tokenHash, t.type)).not.toBeNull();
-        expect(await a.consumeVerificationToken(t.tokenHash, t.type)).toBeNull();
+      it("getVerificationToken does not consume and respects type", async () => {
+        const u = await user();
+        const v = await a.createVerificationToken(mkVerification(t.id, u.id, { type: "mfa_pending" }));
+        expect(await a.getVerificationToken(v.tokenHash, "mfa_pending")).toEqual(v);
+        expect(await a.getVerificationToken(v.tokenHash, "mfa_pending")).toEqual(v);
+        expect(await a.getVerificationToken(v.tokenHash, "password_reset")).toBeNull();
+        expect(await a.getVerificationToken("nope", "mfa_pending")).toBeNull();
       });
-      it("returns expired tokens too (core checks expiry)", async () => {
-        const t = mkVerification("u", { expiresAt: at(-5000) });
-        await a.createVerificationToken(t);
-        expect(await a.consumeVerificationToken(t.tokenHash, t.type)).toEqual(t);
+      it("conflicts on duplicate hash", async () => {
+        const v = await a.createVerificationToken(mkVerification(t.id, "x"));
+        await expectConflict(a.createVerificationToken(mkVerification(t.id, "y", { tokenHash: v.tokenHash })), "tokenHash");
       });
-      it("type mismatch returns null and does not consume", async () => {
-        const t = mkVerification("u", { type: "email_verification" });
-        await a.createVerificationToken(t);
-        expect(await a.consumeVerificationToken(t.tokenHash, "password_reset")).toBeNull();
-        expect(await a.consumeVerificationToken(t.tokenHash, "email_verification")).toEqual(t);
+      it("consume returns the token once, even when expired, and only for the right type", async () => {
+        const v = await a.createVerificationToken(mkVerification(t.id, "x", { expiresAt: at(-1000), type: "password_reset", data: { k: 1 } }));
+        expect(await a.consumeVerificationToken(v.tokenHash, "email_verification")).toBeNull();
+        expect(await a.consumeVerificationToken(v.tokenHash, "password_reset")).toEqual(v);
+        expect(await a.consumeVerificationToken(v.tokenHash, "password_reset")).toBeNull();
+        expect(await a.getVerificationToken(v.tokenHash, "password_reset")).toBeNull();
       });
-      it("missing returns null", async () => {
-        expect(await a.consumeVerificationToken("nope", "email_verification")).toBeNull();
+      it("consume is atomic: exactly one of 10 concurrent calls wins", async () => {
+        const v = await a.createVerificationToken(mkVerification(t.id, "x"));
+        const results = await Promise.all(Array.from({ length: 10 }, () => a.consumeVerificationToken(v.tokenHash, v.type)));
+        expect(results.filter((x) => x !== null)).toHaveLength(1);
       });
-      it("concurrent consume: exactly one wins", async () => {
-        const t = mkVerification("u");
-        await a.createVerificationToken(t);
-        const results = await Promise.all(Array.from({ length: 10 }, () => a.consumeVerificationToken(t.tokenHash, t.type)));
-        expect(results.filter((r) => r !== null)).toHaveLength(1);
-      });
-      it("unique tokenHash", async () => {
-        const t = mkVerification("u");
-        await a.createVerificationToken(t);
-        await expectConflict(a.createVerificationToken(mkVerification("u2", { tokenHash: t.tokenHash })), "tokenHash");
-      });
-      it("deleteVerificationTokens scopes by identifier and type", async () => {
-        const a1 = mkVerification("u1", { type: "password_reset" });
-        const a2 = mkVerification("u1", { type: "password_reset" });
-        const a3 = mkVerification("u1", { type: "email_verification" });
-        const b1 = mkVerification("u2", { type: "password_reset" });
-        for (const t of [a1, a2, a3, b1]) await a.createVerificationToken(t);
-        await a.deleteVerificationTokens("u1", "password_reset");
-        expect(await a.consumeVerificationToken(a1.tokenHash, "password_reset")).toBeNull();
-        expect(await a.consumeVerificationToken(a2.tokenHash, "password_reset")).toBeNull();
-        expect(await a.consumeVerificationToken(a3.tokenHash, "email_verification")).not.toBeNull();
-        expect(await a.consumeVerificationToken(b1.tokenHash, "password_reset")).not.toBeNull();
-        await expect(a.deleteVerificationTokens("none", "password_reset")).resolves.toBeUndefined();
+      it("deleteVerificationTokens is scoped to tenant, identifier and type", async () => {
+        const t2 = await a.createTenant(mkTenant());
+        const keepType = await a.createVerificationToken(mkVerification(t.id, "same", { type: "password_reset" }));
+        const keepId = await a.createVerificationToken(mkVerification(t.id, "different"));
+        const keepTenant = await a.createVerificationToken(mkVerification(t2.id, "same"));
+        const gone1 = await a.createVerificationToken(mkVerification(t.id, "same"));
+        const gone2 = await a.createVerificationToken(mkVerification(t.id, "same"));
+        await a.deleteVerificationTokens(t.id, "same", "email_verification");
+        expect(await a.getVerificationToken(gone1.tokenHash, gone1.type)).toBeNull();
+        expect(await a.getVerificationToken(gone2.tokenHash, gone2.type)).toBeNull();
+        expect(await a.getVerificationToken(keepType.tokenHash, keepType.type)).not.toBeNull();
+        expect(await a.getVerificationToken(keepId.tokenHash, keepId.type)).not.toBeNull();
+        expect(await a.getVerificationToken(keepTenant.tokenHash, keepTenant.type)).not.toBeNull();
       });
     });
 
-    describe("roles and permissions", () => {
-      it("round-trips and looks up by id and name", async () => {
-        const r = mkRole({ description: "Editors", createdAt: at(8) });
+    describe("roles and RBAC", () => {
+      it("round-trips, looks up by id and per-tenant name", async () => {
+        const t2 = await a.createTenant(mkTenant());
+        const r = mkRole(t.id, { name: "admin", description: "Admins", createdAt: at(3) });
         expect(await a.createRole(r)).toEqual(r);
         expect(await a.getRoleById(r.id)).toEqual(r);
-        expect(await a.getRoleByName(r.name)).toEqual(r);
+        expect(await a.getRoleByName(t.id, "admin")).toEqual(r);
+        expect(await a.getRoleByName(t2.id, "admin")).toBeNull();
         expect(await a.getRoleById(id())).toBeNull();
-        expect(await a.getRoleByName("nope")).toBeNull();
-        const plain = mkRole();
-        await a.createRole(plain);
-        expect((await a.getRoleById(plain.id))!.description).toBeNull();
+        expect((await a.createRole(mkRole(t.id))).description).toBeNull();
       });
-      it("returns copies", async () => {
-        const r = mkRole();
-        const created = await a.createRole(r);
-        created.name = "mutated";
-        expect((await a.getRoleById(r.id))!.name).toBe(r.name);
+      it("name is unique per tenant, not globally", async () => {
+        const t2 = await a.createTenant(mkTenant());
+        await a.createRole(mkRole(t.id, { name: "admin" }));
+        await expectConflict(a.createRole(mkRole(t.id, { name: "admin" })), "name");
+        const other = await a.createRole(mkRole(t2.id, { name: "admin" }));
+        expect((await a.getRoleByName(t2.id, "admin"))!.id).toBe(other.id);
       });
-      it("unique name and id", async () => {
-        const r = mkRole();
-        await a.createRole(r);
-        await expectConflict(a.createRole(mkRole({ name: r.name })), "name");
-        await expectConflict(a.createRole({ ...r, name: "different" }));
+      it("conflicts on duplicate id", async () => {
+        const r = await a.createRole(mkRole(t.id));
+        await expectConflict(a.createRole(mkRole(t.id, { id: r.id })), "id");
       });
-      it("listRoles", async () => {
-        expect(await a.listRoles()).toEqual([]);
-        const r1 = mkRole();
-        const r2 = mkRole();
-        await a.createRole(r1);
-        await a.createRole(r2);
-        expect((await a.listRoles()).map((r) => r.id).sort()).toEqual([r1.id, r2.id].sort());
+      it("lists roles of a tenant ordered by createdAt then id", async () => {
+        const t2 = await a.createTenant(mkTenant());
+        const r2 = await a.createRole(mkRole(t.id, { createdAt: at(2) }));
+        const r1 = await a.createRole(mkRole(t.id, { createdAt: at(1) }));
+        await a.createRole(mkRole(t2.id));
+        expect((await a.listRoles(t.id)).map((r) => r.id)).toEqual([r1.id, r2.id]);
       });
-      it("permissions are idempotent to add and remove", async () => {
-        const r = mkRole();
-        await a.createRole(r);
-        await a.addPermissionToRole(r.id, "posts:read");
-        await a.addPermissionToRole(r.id, "posts:read");
-        await a.addPermissionToRole(r.id, "posts:write");
-        expect((await a.listRolePermissions(r.id)).sort()).toEqual(["posts:read", "posts:write"]);
-        await a.removePermissionFromRole(r.id, "posts:read");
-        await a.removePermissionFromRole(r.id, "posts:read");
-        await a.removePermissionFromRole(r.id, "never:had");
-        expect(await a.listRolePermissions(r.id)).toEqual(["posts:write"]);
+      it("permissions are idempotent and sorted", async () => {
+        const r = await a.createRole(mkRole(t.id));
+        await a.addPermissionToRole(r.id, "b");
+        await a.addPermissionToRole(r.id, "a");
+        await a.addPermissionToRole(r.id, "a");
+        expect(await a.listRolePermissions(r.id)).toEqual(["a", "b"]);
+        await a.removePermissionFromRole(r.id, "a");
+        await a.removePermissionFromRole(r.id, "a");
+        expect(await a.listRolePermissions(r.id)).toEqual(["b"]);
         expect(await a.listRolePermissions(id())).toEqual([]);
       });
-      it("deleteRole cascades permissions and assignments; missing is a no-op", async () => {
-        const u = mkUser();
-        await a.createUser(u);
-        const r = mkRole();
-        const keep = mkRole();
-        await a.createRole(r);
-        await a.createRole(keep);
+      it("assignRole is idempotent per (user, role, scope); removeRole targets one scope", async () => {
+        const u = await user();
+        const r = await a.createRole(mkRole(t.id));
+        await a.assignRole(mkAssign(u.id, r.id));
+        await a.assignRole(mkAssign(u.id, r.id));
+        await a.assignRole(mkAssign(u.id, r.id, "ws1"));
+        await a.assignRole(mkAssign(u.id, r.id, "ws1"));
+        expect(await a.listUserRoles(u.id)).toHaveLength(2);
+        await a.removeRole(u.id, r.id, "ws1");
+        let roles = await a.listUserRoles(u.id);
+        expect(roles).toHaveLength(1);
+        expect(roles[0]!.scope).toBeNull();
+        await a.removeRole(u.id, r.id, "ws1");
+        await a.removeRole(u.id, r.id, null);
+        roles = await a.listUserRoles(u.id);
+        expect(roles).toEqual([]);
+      });
+      it("listUserRoles scope semantics: undefined all, string scope plus unscoped, null unscoped only", async () => {
+        const u = await user();
+        const rGlobal = await a.createRole(mkRole(t.id, { createdAt: at(1) }));
+        const rWs1 = await a.createRole(mkRole(t.id, { createdAt: at(2) }));
+        const rWs2 = await a.createRole(mkRole(t.id, { createdAt: at(3) }));
+        await a.assignRole(mkAssign(u.id, rGlobal.id, null, { createdAt: at(1) }));
+        await a.assignRole(mkAssign(u.id, rWs1.id, "ws1", { createdAt: at(2) }));
+        await a.assignRole(mkAssign(u.id, rWs2.id, "ws2", { createdAt: at(3) }));
+        const names = (rows: Array<UserRole & { role: Role }>): string[] => rows.map((x) => x.roleId);
+
+        const all = await a.listUserRoles(u.id);
+        expect(names(all)).toEqual([rGlobal.id, rWs1.id, rWs2.id]);
+        expect(all[0]).toEqual({ ...mkAssign(u.id, rGlobal.id, null, { createdAt: at(1) }), role: rGlobal });
+        expect(names(await a.listUserRoles(u.id, "ws1"))).toEqual([rGlobal.id, rWs1.id]);
+        expect(names(await a.listUserRoles(u.id, "ws2"))).toEqual([rGlobal.id, rWs2.id]);
+        expect(names(await a.listUserRoles(u.id, "other"))).toEqual([rGlobal.id]);
+        expect(names(await a.listUserRoles(u.id, null))).toEqual([rGlobal.id]);
+      });
+      it("listUserPermissions is the union over the same scope semantics, deduplicated", async () => {
+        const u = await user();
+        const rGlobal = await a.createRole(mkRole(t.id));
+        const rWs1 = await a.createRole(mkRole(t.id));
+        await a.addPermissionToRole(rGlobal.id, "read");
+        await a.addPermissionToRole(rGlobal.id, "shared");
+        await a.addPermissionToRole(rWs1.id, "write");
+        await a.addPermissionToRole(rWs1.id, "shared");
+        await a.assignRole(mkAssign(u.id, rGlobal.id));
+        await a.assignRole(mkAssign(u.id, rWs1.id, "ws1"));
+        expect(await a.listUserPermissions(u.id)).toEqual(["read", "shared", "write"]);
+        expect(await a.listUserPermissions(u.id, "ws1")).toEqual(["read", "shared", "write"]);
+        expect(await a.listUserPermissions(u.id, "ws2")).toEqual(["read", "shared"]);
+        expect(await a.listUserPermissions(u.id, null)).toEqual(["read", "shared"]);
+        expect(await a.listUserPermissions(id())).toEqual([]);
+      });
+      it("deleting a role removes its permissions and assignments only", async () => {
+        const u = await user();
+        const r = await a.createRole(mkRole(t.id));
+        const keep = await a.createRole(mkRole(t.id));
         await a.addPermissionToRole(r.id, "x");
         await a.addPermissionToRole(keep.id, "y");
         await a.assignRole(mkAssign(u.id, r.id));
-        await a.assignRole(mkAssign(u.id, r.id, "t1"));
         await a.assignRole(mkAssign(u.id, keep.id));
+        await a.deleteRole(r.id);
         await a.deleteRole(r.id);
         expect(await a.getRoleById(r.id)).toBeNull();
         expect(await a.listRolePermissions(r.id)).toEqual([]);
-        const roles = await a.listUserRoles(u.id);
-        expect(roles.map((x) => x.roleId)).toEqual([keep.id]);
+        expect((await a.listUserRoles(u.id)).map((x) => x.roleId)).toEqual([keep.id]);
         expect(await a.listUserPermissions(u.id)).toEqual(["y"]);
-        await expect(a.deleteRole(id())).resolves.toBeUndefined();
-        // name can be reused after deletion
-        await expect(a.createRole(mkRole({ name: r.name }))).resolves.toBeTruthy();
       });
     });
 
-    describe("user role assignments", () => {
-      async function seed(): Promise<{ u: User; admin: Role; editor: Role; viewer: Role }> {
-        const u = mkUser();
-        await a.createUser(u);
-        const admin = mkRole({ name: `admin-${id()}` });
-        const editor = mkRole({ name: `editor-${id()}` });
-        const viewer = mkRole({ name: `viewer-${id()}` });
-        for (const r of [admin, editor, viewer]) await a.createRole(r);
-        await a.addPermissionToRole(admin.id, "all");
-        await a.addPermissionToRole(admin.id, "shared");
-        await a.addPermissionToRole(editor.id, "write");
-        await a.addPermissionToRole(editor.id, "shared");
-        await a.addPermissionToRole(viewer.id, "read");
-        return { u, admin, editor, viewer };
-      }
-
-      it("assignRole is idempotent for global and tenant assignments", async () => {
-        const { u, admin } = await seed();
-        await a.assignRole(mkAssign(u.id, admin.id, null, { createdAt: at(1) }));
-        await a.assignRole(mkAssign(u.id, admin.id, null, { createdAt: at(2) }));
-        await a.assignRole(mkAssign(u.id, admin.id, "t1"));
-        await a.assignRole(mkAssign(u.id, admin.id, "t1"));
-        const all = await a.listUserRoles(u.id);
-        expect(all).toHaveLength(2);
-        const global = all.find((x) => x.tenantId === null)!;
-        expect(global.createdAt).toEqual(at(1));
-        expect(global.role).toEqual(admin);
-        expect(global.userId).toBe(u.id);
-        expect(global.roleId).toBe(admin.id);
+    describe("MFA factors", () => {
+      it("round-trips and lists in order", async () => {
+        const u = await user();
+        const f2 = mkFactor(u.id, { label: "phone", confirmedAt: at(4), lastUsedStep: 123_456_789, createdAt: at(2) });
+        const f1 = mkFactor(u.id, { createdAt: at(1) });
+        expect(await a.createMfaFactor(f2)).toEqual(f2);
+        await a.createMfaFactor(f1);
+        expect(await a.getMfaFactor(f2.id)).toEqual(f2);
+        expect(typeof (await a.getMfaFactor(f2.id))!.lastUsedStep).toBe("number");
+        expect(await a.getMfaFactor(f1.id)).toEqual(f1);
+        expect((await a.listMfaFactors(u.id)).map((f) => f.id)).toEqual([f1.id, f2.id]);
+        expect(await a.getMfaFactor(id())).toBeNull();
+        await expectConflict(a.createMfaFactor(mkFactor(u.id, { id: f1.id })), "id");
       });
-      it("removeRole is exact on tenant, idempotent, no-op on missing", async () => {
-        const { u, admin } = await seed();
-        await a.assignRole(mkAssign(u.id, admin.id, null));
-        await a.assignRole(mkAssign(u.id, admin.id, "t1"));
-        await a.removeRole(u.id, admin.id, "t1");
-        await a.removeRole(u.id, admin.id, "t1");
-        expect((await a.listUserRoles(u.id)).map((x) => x.tenantId)).toEqual([null]);
-        await a.removeRole(u.id, admin.id, "t-missing");
-        expect(await a.listUserRoles(u.id)).toHaveLength(1);
-        await a.removeRole(u.id, admin.id, null);
-        expect(await a.listUserRoles(u.id)).toEqual([]);
-        await expect(a.removeRole(id(), id(), null)).resolves.toBeUndefined();
+      it("updates confirmedAt and label; missing is a no-op", async () => {
+        const u = await user();
+        const f = await a.createMfaFactor(mkFactor(u.id));
+        const got = await a.updateMfaFactor(f.id, { confirmedAt: at(8), label: "L" });
+        expect(got!.label).toBe("L");
+        expect(got!.confirmedAt!.getTime()).toBe(at(8).getTime());
+        expect((await a.updateMfaFactor(f.id, { label: null }))!.label).toBeNull();
+        expect(await a.updateMfaFactor(id(), { label: "x" })).toBeNull();
       });
-      it("listUserRoles tenant semantics", async () => {
-        const { u, admin, editor, viewer } = await seed();
-        await a.assignRole(mkAssign(u.id, admin.id, null));
-        await a.assignRole(mkAssign(u.id, editor.id, "t1"));
-        await a.assignRole(mkAssign(u.id, viewer.id, "t2"));
-        const key = (x: UserRole): string => `${x.roleId}|${x.tenantId}`;
-        const k = (r: Role, t: string | null): string => `${r.id}|${t}`;
-        expect((await a.listUserRoles(u.id)).map(key).sort()).toEqual([k(admin, null), k(editor, "t1"), k(viewer, "t2")].sort());
-        expect((await a.listUserRoles(u.id, undefined)).map(key).sort()).toEqual([k(admin, null), k(editor, "t1"), k(viewer, "t2")].sort());
-        expect((await a.listUserRoles(u.id, "t1")).map(key).sort()).toEqual([k(admin, null), k(editor, "t1")].sort());
-        expect((await a.listUserRoles(u.id, "t2")).map(key).sort()).toEqual([k(admin, null), k(viewer, "t2")].sort());
-        expect((await a.listUserRoles(u.id, "unknown")).map(key)).toEqual([k(admin, null)]);
-        expect((await a.listUserRoles(u.id, null)).map(key)).toEqual([k(admin, null)]);
-        expect(await a.listUserRoles(id())).toEqual([]);
+      it("advanceMfaFactorStep accepts increasing steps and rejects replays", async () => {
+        const u = await user();
+        const f = await a.createMfaFactor(mkFactor(u.id));
+        expect((await a.advanceMfaFactorStep(f.id, 100))!.lastUsedStep).toBe(100);
+        expect(await a.advanceMfaFactorStep(f.id, 100)).toBeNull();
+        expect(await a.advanceMfaFactorStep(f.id, 99)).toBeNull();
+        expect((await a.advanceMfaFactorStep(f.id, 101))!.lastUsedStep).toBe(101);
+        expect((await a.getMfaFactor(f.id))!.lastUsedStep).toBe(101);
+        expect(await a.advanceMfaFactorStep(id(), 1)).toBeNull();
       });
-      it("listUserRoles returns copies", async () => {
-        const { u, admin } = await seed();
-        await a.assignRole(mkAssign(u.id, admin.id));
-        const [first] = await a.listUserRoles(u.id);
-        first!.role.name = "mutated";
-        first!.tenantId = "mutated";
-        const [again] = await a.listUserRoles(u.id);
-        expect(again!.role.name).toBe(admin.name);
-        expect(again!.tenantId).toBeNull();
+      it("advanceMfaFactorStep is atomic: exactly one of 10 concurrent calls with the same step wins", async () => {
+        const u = await user();
+        const f = await a.createMfaFactor(mkFactor(u.id));
+        const results = await Promise.all(Array.from({ length: 10 }, () => a.advanceMfaFactorStep(f.id, 55_000_000)));
+        expect(results.filter((x) => x !== null)).toHaveLength(1);
+        expect((await a.getMfaFactor(f.id))!.lastUsedStep).toBe(55_000_000);
       });
-      it("listUserPermissions is a de-duplicated union with tenant semantics", async () => {
-        const { u, admin, editor, viewer } = await seed();
-        await a.assignRole(mkAssign(u.id, admin.id, null));
-        await a.assignRole(mkAssign(u.id, editor.id, "t1"));
-        await a.assignRole(mkAssign(u.id, viewer.id, "t2"));
-        expect((await a.listUserPermissions(u.id)).sort()).toEqual(["all", "read", "shared", "write"]);
-        expect((await a.listUserPermissions(u.id, "t1")).sort()).toEqual(["all", "shared", "write"]);
-        expect((await a.listUserPermissions(u.id, "t2")).sort()).toEqual(["all", "read", "shared"]);
-        expect((await a.listUserPermissions(u.id, "other")).sort()).toEqual(["all", "shared"]);
-        expect((await a.listUserPermissions(u.id, null)).sort()).toEqual(["all", "shared"]);
-        expect(await a.listUserPermissions(id())).toEqual([]);
-      });
-      it("permissions are empty for roles without permissions and update live", async () => {
-        const { u, viewer } = await seed();
-        const bare = mkRole();
-        await a.createRole(bare);
-        await a.assignRole(mkAssign(u.id, bare.id));
-        expect(await a.listUserPermissions(u.id)).toEqual([]);
-        await a.assignRole(mkAssign(u.id, viewer.id));
-        expect(await a.listUserPermissions(u.id)).toEqual(["read"]);
-        await a.removePermissionFromRole(viewer.id, "read");
-        expect(await a.listUserPermissions(u.id)).toEqual([]);
+      it("deleteMfaFactor removes only that factor; missing is a no-op", async () => {
+        const u = await user();
+        const f1 = await a.createMfaFactor(mkFactor(u.id));
+        const f2 = await a.createMfaFactor(mkFactor(u.id));
+        await a.deleteMfaFactor(f1.id);
+        await a.deleteMfaFactor(f1.id);
+        expect((await a.listMfaFactors(u.id)).map((f) => f.id)).toEqual([f2.id]);
       });
     });
 
-    describe("cascades", () => {
-      it("deleteUser removes sessions, refresh tokens, accounts and role assignments only for that user", async () => {
-        const u = mkUser();
-        const other = mkUser();
-        await a.createUser(u);
-        await a.createUser(other);
-        const role = mkRole();
-        await a.createRole(role);
-        await a.addPermissionToRole(role.id, "p");
+    describe("recovery codes", () => {
+      it("replaceRecoveryCodes replaces the user's whole set and nobody else's", async () => {
+        const u = await user();
+        const other = await user();
+        const oc = mkRecovery(other.id);
+        await a.replaceRecoveryCodes(other.id, [oc]);
+        const first = [mkRecovery(u.id, { createdAt: at(1) }), mkRecovery(u.id, { createdAt: at(2), usedAt: at(5) })];
+        await a.replaceRecoveryCodes(u.id, first);
+        expect(await a.listRecoveryCodes(u.id)).toEqual(first);
+        const second = [mkRecovery(u.id, { createdAt: at(3) })];
+        await a.replaceRecoveryCodes(u.id, second);
+        expect(await a.listRecoveryCodes(u.id)).toEqual(second);
+        await a.replaceRecoveryCodes(u.id, []);
+        expect(await a.listRecoveryCodes(u.id)).toEqual([]);
+        expect(await a.listRecoveryCodes(other.id)).toEqual([oc]);
+      });
+      it("useRecoveryCode marks a code used once and rejects unknown codes", async () => {
+        const u = await user();
+        const other = await user();
+        const c = mkRecovery(u.id);
+        await a.replaceRecoveryCodes(u.id, [c]);
+        expect(await a.useRecoveryCode(other.id, c.codeHash, at(1))).toBeNull();
+        expect(await a.useRecoveryCode(u.id, "nope", at(1))).toBeNull();
+        const used = await a.useRecoveryCode(u.id, c.codeHash, at(7));
+        expect(used).toMatchObject({ id: c.id, codeHash: c.codeHash });
+        expect(used!.usedAt!.getTime()).toBe(at(7).getTime());
+        expect(await a.useRecoveryCode(u.id, c.codeHash, at(8))).toBeNull();
+        expect((await a.listRecoveryCodes(u.id))[0]!.usedAt!.getTime()).toBe(at(7).getTime());
+      });
+      it("useRecoveryCode is atomic: exactly one of 10 concurrent calls wins", async () => {
+        const u = await user();
+        const c = mkRecovery(u.id);
+        await a.replaceRecoveryCodes(u.id, [c]);
+        const results = await Promise.all(Array.from({ length: 10 }, () => a.useRecoveryCode(u.id, c.codeHash, at(1))));
+        expect(results.filter((x) => x !== null)).toHaveLength(1);
+      });
+      it("the same code hash may exist for two users", async () => {
+        const u1 = await user();
+        const u2 = await user();
+        await a.replaceRecoveryCodes(u1.id, [mkRecovery(u1.id, { codeHash: "same" })]);
+        await a.replaceRecoveryCodes(u2.id, [mkRecovery(u2.id, { codeHash: "same" })]);
+        expect(await a.useRecoveryCode(u1.id, "same", at(1))).not.toBeNull();
+        expect(await a.useRecoveryCode(u2.id, "same", at(1))).not.toBeNull();
+      });
+    });
 
-        const acc = mkAccount(u.id);
-        const ses = mkSession(u.id);
-        const rt = mkRefresh(u.id);
-        await a.createAccount(acc);
-        await a.createSession(ses);
-        await a.createRefreshToken(rt);
-        await a.assignRole(mkAssign(u.id, role.id));
-        await a.assignRole(mkAssign(u.id, role.id, "t1"));
+    describe("passkeys", () => {
+      it("round-trips every field and lists in order", async () => {
+        const u = await user();
+        const p2 = mkPasskey(u, {
+          counter: 4_000_000_000,
+          transports: ["usb", "nfc"],
+          deviceType: "singleDevice",
+          backedUp: false,
+          name: "Key",
+          createdAt: at(2),
+          lastUsedAt: at(9),
+        });
+        const p1 = mkPasskey(u, { transports: [], createdAt: at(1) });
+        expect(await a.createPasskey(p2)).toEqual(p2);
+        await a.createPasskey(p1);
+        expect(await a.getPasskey(p2.id)).toEqual(p2);
+        expect(typeof (await a.getPasskey(p2.id))!.counter).toBe("number");
+        expect(await a.getPasskey(p1.id)).toEqual(p1);
+        expect((await a.listPasskeysByUser(u.id)).map((p) => p.id)).toEqual([p1.id, p2.id]);
+        expect(await a.getPasskey("nope")).toBeNull();
+      });
+      it("conflicts on duplicate credential id, even across tenants", async () => {
+        const t2 = await a.createTenant(mkTenant());
+        const u = await user();
+        const u2 = await user({}, t2);
+        const p = await a.createPasskey(mkPasskey(u));
+        await expectConflict(a.createPasskey(mkPasskey(u2, { id: p.id })), "id");
+      });
+      it("updates counter, lastUsedAt, name, backedUp; missing is a no-op", async () => {
+        const u = await user();
+        const p = await a.createPasskey(mkPasskey(u, { backedUp: false }));
+        const got = await a.updatePasskey(p.id, { counter: 5, lastUsedAt: at(6), name: "Renamed", backedUp: true });
+        expect(got).toMatchObject({ counter: 5, name: "Renamed", backedUp: true, publicKey: p.publicKey });
+        expect(got!.lastUsedAt!.getTime()).toBe(at(6).getTime());
+        expect(await a.updatePasskey("nope", { counter: 1 })).toBeNull();
+      });
+      it("deletePasskey removes only that passkey; missing is a no-op", async () => {
+        const u = await user();
+        const p1 = await a.createPasskey(mkPasskey(u));
+        const p2 = await a.createPasskey(mkPasskey(u));
+        await a.deletePasskey(p1.id);
+        await a.deletePasskey(p1.id);
+        expect((await a.listPasskeysByUser(u.id)).map((p) => p.id)).toEqual([p2.id]);
+      });
+    });
 
-        const oAcc = mkAccount(other.id);
-        const oSes = mkSession(other.id);
-        const oRt = mkRefresh(other.id);
-        await a.createAccount(oAcc);
-        await a.createSession(oSes);
-        await a.createRefreshToken(oRt);
-        await a.assignRole(mkAssign(other.id, role.id));
+    describe("OAuth clients", () => {
+      it("round-trips every field", async () => {
+        const c = mkClient(t.id, {
+          name: "Web",
+          secretHash: "hash",
+          redirectUris: ["https://a/cb", "https://b/cb"],
+          postLogoutRedirectUris: ["https://a/out"],
+          grantTypes: ["authorization_code", "client_credentials"],
+          scopes: ["openid", "email", "offline_access"],
+          tokenEndpointAuthMethod: "client_secret_basic",
+          firstParty: true,
+          metadata: { logo: "x", n: [1, 2] },
+          createdAt: at(1),
+          updatedAt: at(2),
+        });
+        expect(await a.createClient(c)).toEqual(c);
+        expect(await a.getClient(c.id)).toEqual(c);
+        expect(await a.getClient("nope")).toBeNull();
+        const empty = await a.createClient(mkClient(t.id, { redirectUris: [], scopes: [], grantTypes: [] }));
+        expect(await a.getClient(empty.id)).toMatchObject({ redirectUris: [], scopes: [], grantTypes: [], secretHash: null });
+      });
+      it("conflicts on duplicate id and returns copies", async () => {
+        const c = await client();
+        await expectConflict(a.createClient(mkClient(t.id, { id: c.id })), "id");
+        c.redirectUris.push("mutated");
+        c.metadata.k = "mutated";
+        const got = (await a.getClient(c.id))!;
+        expect(got.redirectUris).toEqual(["https://app.example/cb"]);
+        expect(got.metadata).toEqual({});
+      });
+      it("lists per tenant in createdAt, id order", async () => {
+        const t2 = await a.createTenant(mkTenant());
+        const c2 = await client({ createdAt: at(2) });
+        const c1 = await client({ createdAt: at(1) });
+        await client({}, t2);
+        expect((await a.listClients(t.id)).map((c) => c.id)).toEqual([c1.id, c2.id]);
+      });
+      it("updates fields; missing is a no-op", async () => {
+        const c = await client();
+        const got = await a.updateClient(c.id, {
+          name: "Renamed",
+          redirectUris: ["https://z/cb"],
+          scopes: ["openid"],
+          secretHash: "h",
+          firstParty: true,
+          metadata: { a: 1 },
+          updatedAt: at(9),
+        });
+        expect(got).toMatchObject({ name: "Renamed", redirectUris: ["https://z/cb"], scopes: ["openid"], secretHash: "h", firstParty: true, metadata: { a: 1 }, tenantId: t.id });
+        expect(got!.updatedAt.getTime()).toBe(at(9).getTime());
+        expect(await a.updateClient("nope", { name: "x" })).toBeNull();
+      });
+      it("delete cascades to codes, consents and refresh tokens of that client only", async () => {
+        const u = await user();
+        const c = await client();
+        const keep = await client();
+        const rc = await a.createRefreshToken(mkRefresh(u, { clientId: c.id }));
+        const rk = await a.createRefreshToken(mkRefresh(u, { clientId: keep.id }));
+        const rp = await a.createRefreshToken(mkRefresh(u));
+        const codeC = await a.createAuthorizationCode(mkCode(u, c.id));
+        const codeK = await a.createAuthorizationCode(mkCode(u, keep.id));
+        await a.upsertConsent(mkConsent(u.id, c.id));
+        await a.upsertConsent(mkConsent(u.id, keep.id));
 
-        await a.deleteUser(u.id);
+        await a.deleteClient(c.id);
+        await a.deleteClient(c.id);
 
-        expect(await a.getUserById(u.id)).toBeNull();
-        expect(await a.getAccount(acc.provider, acc.providerAccountId)).toBeNull();
-        expect(await a.listAccountsByUser(u.id)).toEqual([]);
-        expect(await a.getSessionByTokenHash(ses.tokenHash)).toBeNull();
-        expect(await a.getRefreshTokenByHash(rt.tokenHash)).toBeNull();
-        expect(await a.listUserRoles(u.id)).toEqual([]);
+        expect(await a.getClient(c.id)).toBeNull();
+        expect(await a.getRefreshTokenByHash(rc.tokenHash)).toBeNull();
+        expect(await a.getAuthorizationCode(codeC.codeHash)).toBeNull();
+        expect(await a.getConsent(u.id, c.id)).toBeNull();
+        expect(await a.getRefreshTokenByHash(rk.tokenHash)).not.toBeNull();
+        expect(await a.getRefreshTokenByHash(rp.tokenHash)).not.toBeNull();
+        expect(await a.getAuthorizationCode(codeK.codeHash)).not.toBeNull();
+        expect((await a.listConsentsByUser(u.id)).map((x) => x.clientId)).toEqual([keep.id]);
+        expect(await a.getUserById(u.id)).not.toBeNull();
+      });
+    });
 
-        expect(await a.getUserById(other.id)).not.toBeNull();
-        expect(await a.getAccount(oAcc.provider, oAcc.providerAccountId)).not.toBeNull();
-        expect(await a.getSessionByTokenHash(oSes.tokenHash)).not.toBeNull();
-        expect(await a.getRefreshTokenByHash(oRt.tokenHash)).not.toBeNull();
-        expect(await a.listUserRoles(other.id)).toHaveLength(1);
-        expect(await a.getRoleById(role.id)).not.toBeNull();
-        expect(await a.listRolePermissions(role.id)).toEqual(["p"]);
+    describe("authorization codes", () => {
+      it("round-trips every field", async () => {
+        const u = await user();
+        const c = await client();
+        const code = mkCode(u, c.id, {
+          nonce: "n-1",
+          amr: ["pwd", "otp"],
+          authTime: at(3),
+          usedAt: at(4),
+          familyId: id(),
+          createdAt: at(2),
+        });
+        expect(await a.createAuthorizationCode(code)).toEqual(code);
+        expect(await a.getAuthorizationCode(code.codeHash)).toEqual(code);
+        const plain = await a.createAuthorizationCode(mkCode(u, c.id));
+        expect(plain).toMatchObject({ nonce: null, usedAt: null, familyId: null });
+        expect(await a.getAuthorizationCode("nope")).toBeNull();
+      });
+      it("conflicts on duplicate code hash", async () => {
+        const u = await user();
+        const c = await client();
+        const code = await a.createAuthorizationCode(mkCode(u, c.id));
+        await expectConflict(a.createAuthorizationCode(mkCode(u, c.id, { codeHash: code.codeHash })), "codeHash");
+      });
+      it("markAuthorizationCodeUsed records usedAt and familyId once", async () => {
+        const u = await user();
+        const c = await client();
+        const code = await a.createAuthorizationCode(mkCode(u, c.id));
+        const fam = id();
+        const used = await a.markAuthorizationCodeUsed(code.codeHash, at(5), fam);
+        expect(used).toMatchObject({ codeHash: code.codeHash, familyId: fam });
+        expect(used!.usedAt!.getTime()).toBe(at(5).getTime());
+        expect(await a.markAuthorizationCodeUsed(code.codeHash, at(6), id())).toBeNull();
+        expect(await a.markAuthorizationCodeUsed("nope", at(6), null)).toBeNull();
+        const stored = (await a.getAuthorizationCode(code.codeHash))!;
+        expect(stored.familyId).toBe(fam);
+        expect(stored.usedAt!.getTime()).toBe(at(5).getTime());
+      });
+      it("markAuthorizationCodeUsed is atomic: exactly one of 10 concurrent calls wins", async () => {
+        const u = await user();
+        const c = await client();
+        const code = await a.createAuthorizationCode(mkCode(u, c.id));
+        const results = await Promise.all(Array.from({ length: 10 }, () => a.markAuthorizationCodeUsed(code.codeHash, at(1), id())));
+        expect(results.filter((x) => x !== null)).toHaveLength(1);
+      });
+      it("deleteExpiredAuthorizationCodes removes expired codes and returns the count", async () => {
+        const u = await user();
+        const c = await client();
+        await a.createAuthorizationCode(mkCode(u, c.id, { expiresAt: at(10) }));
+        await a.createAuthorizationCode(mkCode(u, c.id, { expiresAt: at(20) }));
+        const live = await a.createAuthorizationCode(mkCode(u, c.id, { expiresAt: at(30) }));
+        expect(await a.deleteExpiredAuthorizationCodes(at(20))).toBe(2);
+        expect(await a.getAuthorizationCode(live.codeHash)).not.toBeNull();
+        expect(await a.deleteExpiredAuthorizationCodes(at(20))).toBe(0);
+      });
+    });
+
+    describe("consents", () => {
+      it("upsert inserts, then replaces scopes and updatedAt", async () => {
+        const u = await user();
+        const c = await client();
+        const first = mkConsent(u.id, c.id, { scopes: ["openid", "email"], createdAt: at(1), updatedAt: at(1) });
+        expect(await a.upsertConsent(first)).toEqual(first);
+        expect(await a.getConsent(u.id, c.id)).toEqual(first);
+        const second = await a.upsertConsent(mkConsent(u.id, c.id, { scopes: ["openid"], createdAt: at(5), updatedAt: at(5) }));
+        expect(second.scopes).toEqual(["openid"]);
+        expect(second.updatedAt.getTime()).toBe(at(5).getTime());
+        expect(await a.listConsentsByUser(u.id)).toHaveLength(1);
+        expect((await a.getConsent(u.id, c.id))!.scopes).toEqual(["openid"]);
+      });
+      it("concurrent upserts leave exactly one row", async () => {
+        const u = await user();
+        const c = await client();
+        await Promise.all(Array.from({ length: 10 }, (_, i) => a.upsertConsent(mkConsent(u.id, c.id, { scopes: [`s${i}`] }))));
+        expect(await a.listConsentsByUser(u.id)).toHaveLength(1);
+      });
+      it("lists a user's consents in createdAt order, deletes one, missing is a no-op", async () => {
+        const u = await user();
+        const c1 = await client();
+        const c2 = await client();
+        await a.upsertConsent(mkConsent(u.id, c2.id, { createdAt: at(2) }));
+        await a.upsertConsent(mkConsent(u.id, c1.id, { createdAt: at(1) }));
+        expect((await a.listConsentsByUser(u.id)).map((x) => x.clientId)).toEqual([c1.id, c2.id]);
+        expect(await a.getConsent(u.id, id())).toBeNull();
+        await a.deleteConsent(u.id, c1.id);
+        await a.deleteConsent(u.id, c1.id);
+        expect((await a.listConsentsByUser(u.id)).map((x) => x.clientId)).toEqual([c2.id]);
+      });
+      it("returns copies", async () => {
+        const u = await user();
+        const c = await client();
+        const saved = await a.upsertConsent(mkConsent(u.id, c.id, { scopes: ["a"] }));
+        saved.scopes.push("mutated");
+        expect((await a.getConsent(u.id, c.id))!.scopes).toEqual(["a"]);
       });
     });
   });

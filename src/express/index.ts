@@ -12,11 +12,26 @@
  *   origin. Requests WITHOUT an Origin header are allowed (non-browser clients such as curl or
  *   server-to-server calls send none). Browsers always send Origin on cross-site POSTs, and the
  *   session cookie is SameSite=Lax by default, so this is defence in depth, not the only layer.
+ *
+ * Multi-tenancy
+ * - `tenant: (req) => string | undefined` picks the tenant per request (subdomain, header, path...).
+ *   Returning an id uses `auth.tenant(id)`; returning undefined uses the default tenant. Sessions,
+ *   access tokens and magic links are tenant-bound, so a cookie from another tenant simply fails
+ *   validation (and is cleared). Keep the cookie host-only (no `cookie.domain`) when tenants live on
+ *   different subdomains, otherwise each tenant would clear the other's cookie.
+ * - `oauth` may be a function `(tenantId) => OAuth` so every tenant gets an OAuth client bound to it.
+ *
+ * MFA
+ * - POST /sign-in, POST /magic-link/verify answer 200 `{ mfaRequired: true, mfaToken, methods, expiresAt }`
+ *   (and set no cookie) when the user has MFA on. Finish with POST /mfa/verify `{ mfaToken, code }` or
+ *   `{ mfaToken, recoveryCode }`, which sets the cookie.
+ * - OAuth callbacks that hit MFA redirect to `oauthRedirect.success` with `?mfa=<mfaToken>` and no cookie;
+ *   your page then collects the code and calls POST /mfa/verify.
  */
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { json, Router } from "express";
 import type { Request, RequestHandler, Response, ErrorRequestHandler } from "express";
-import type { AccessTokenClaims, Keyward } from "../config.js";
+import type { AccessTokenClaims, Keyward, KeywardTenant, SignInResult } from "../config.js";
 import { KeywardError, errorStatus, isKeywardError } from "../errors.js";
 import type { OAuth } from "../oauth/types.js";
 import type { PublicUser, RequestContext, Session } from "../types.js";
@@ -40,7 +55,10 @@ declare global {
 export interface KeywardExpressOptions {
   /** HMAC secret for the OAuth state cookie. At least 32 characters. */
   secret: string;
-  oauth?: OAuth;
+  /** An OAuth client, or a factory returning one per tenant id (undefined = default tenant). */
+  oauth?: OAuth | ((tenantId: string | undefined) => OAuth);
+  /** Resolve the tenant for a request. Undefined means the default tenant. */
+  tenant?: (req: Request) => string | undefined;
   cookie?: {
     name?: string;
     secure?: boolean;
@@ -59,7 +77,7 @@ export interface KeywardExpress {
   optionalAuth: () => RequestHandler;
   requirePermission: (
     permission: string,
-    opts?: { tenantId?: (req: Request) => string | null | undefined },
+    opts?: { scope?: (req: Request) => string | null | undefined },
   ) => RequestHandler;
   errorHandler: () => ErrorRequestHandler;
 }
@@ -162,10 +180,18 @@ export function keywardExpress(auth: Keyward, options: KeywardExpressOptions): K
   const cookieName =
     options.cookie?.name ?? (hostPrefixOk ? "__Host-keyward.session" : secure ? "__Secure-keyward.session" : "keyward.session");
   const allowedOrigins = new Set((options.allowedOrigins ?? []).map((o) => o.replace(/\/$/, "")));
-  const oauth = options.oauth;
+  const oauthOpt = options.oauth;
   const successUrl = options.oauthRedirect?.success ?? "/";
   const failureUrl = options.oauthRedirect?.failure ?? "/?error=oauth";
   const tokensEnabled = options.routes?.tokens ?? true;
+
+  /** The tenant-scoped API for this request. */
+  const tenantOf = (req: Request): string | undefined => options.tenant?.(req) || undefined;
+  const authFor = (req: Request): KeywardTenant => {
+    const id = tenantOf(req);
+    return id ? auth.tenant(id) : auth;
+  };
+  const oauthFor = (req: Request): OAuth => (typeof oauthOpt === "function" ? oauthOpt(tenantOf(req)) : oauthOpt!);
 
   const base = (maxAge: number): CookieAttrs => ({ maxAge, secure, sameSite, path, ...(domain ? { domain } : {}) });
 
@@ -201,13 +227,12 @@ export function keywardExpress(auth: Keyward, options: KeywardExpressOptions): K
   async function cookieAuth(req: Request, res: Response): Promise<Request["keyward"] | null> {
     const token = parseCookies(req.headers.cookie)[cookieName];
     if (!token) return null;
-    const prior = await auth.adapter.getSessionByTokenHash(createHash("sha256").update(token).digest("hex"));
-    const r = await auth.validateSession(token);
+    const r = await authFor(req).validateSession(token);
     if (!r) {
       clearSessionCookie(res);
       return null;
     }
-    if (prior && r.session.expiresAt.getTime() !== prior.expiresAt.getTime()) setSessionCookie(res, token, r.session);
+    if (r.extended) setSessionCookie(res, token, r.session);
     return { userId: r.user.id, user: r.user, session: r.session };
   }
 
@@ -215,7 +240,7 @@ export function keywardExpress(auth: Keyward, options: KeywardExpressOptions): K
     const bt = bearerToken(req);
     if (bt) {
       try {
-        const claims = await auth.verifyAccessToken(bt);
+        const claims = await authFor(req).verifyAccessToken(bt);
         req.keyward = { userId: claims.sub, claims };
         return;
       } catch (e) {
@@ -248,13 +273,13 @@ export function keywardExpress(auth: Keyward, options: KeywardExpressOptions): K
     resolve(req, res, false).then(() => next(), next);
   };
   const requirePermission =
-    (permission: string, opts?: { tenantId?: (req: Request) => string | null | undefined }): RequestHandler =>
+    (permission: string, opts?: { scope?: (req: Request) => string | null | undefined }): RequestHandler =>
     (req, res, next) => {
       (async () => {
         await resolve(req, res, true);
         const userId = req.keyward?.userId;
-        const tenantId = opts?.tenantId?.(req);
-        const ok = userId ? await auth.rbac.can(userId, permission, tenantId === undefined ? {} : { tenantId }) : false;
+        const scope = opts?.scope?.(req);
+        const ok = userId ? await authFor(req).rbac.can(userId, permission, scope === undefined ? {} : { scope }) : false;
         if (!ok) throw new KeywardError("FORBIDDEN", "Permission denied");
       })().then(() => next(), next);
     };
@@ -306,9 +331,19 @@ export function keywardExpress(auth: Keyward, options: KeywardExpressOptions): K
   }
   const authed = requireAuth();
 
+  /** Cookie + user, or the MFA challenge body when a second factor is still needed. */
+  function respondSignIn(res: Response, r: SignInResult, status: number): void {
+    if (r.mfaRequired) {
+      res.status(200).json({ mfaRequired: true, mfaToken: r.mfaToken, methods: r.methods, expiresAt: r.expiresAt });
+      return;
+    }
+    setSessionCookie(res, r.sessionToken, r.session);
+    res.status(status).json({ mfaRequired: false, user: r.user });
+  }
+
   router.post("/sign-up", wrap(async (req, res) => {
     const name = body(req).name;
-    const r = await auth.signUp(
+    const r = await authFor(req).signUp(
       { email: str(req, "email"), password: str(req, "password"), ...(typeof name === "string" ? { name } : {}) },
       ctxOf(req),
     );
@@ -317,20 +352,36 @@ export function keywardExpress(auth: Keyward, options: KeywardExpressOptions): K
   }));
 
   router.post("/sign-in", wrap(async (req, res) => {
-    const r = await auth.signIn({ email: str(req, "email"), password: str(req, "password") }, ctxOf(req));
+    const r = await authFor(req).signIn({ email: str(req, "email"), password: str(req, "password") }, ctxOf(req));
+    respondSignIn(res, r, 200);
+  }));
+
+  router.post("/mfa/verify", wrap(async (req, res) => {
+    const b = body(req);
+    const proof =
+      typeof b.recoveryCode === "string" && b.recoveryCode ? { recoveryCode: b.recoveryCode } : { code: str(req, "code") };
+    const r = await authFor(req).mfa.verifySignIn(str(req, "mfaToken"), proof, ctxOf(req));
     setSessionCookie(res, r.sessionToken, r.session);
-    res.status(200).json({ user: r.user });
+    res.status(200).json({ mfaRequired: false, user: r.user });
+  }));
+
+  router.post("/magic-link/request", wrap(async (req, res) => {
+    await authFor(req).magicLinks.request(str(req, "email"), ctxOf(req));
+    res.status(204).end();
+  }));
+  router.post("/magic-link/verify", wrap(async (req, res) => {
+    respondSignIn(res, await authFor(req).magicLinks.verify(str(req, "token"), ctxOf(req)), 200);
   }));
 
   router.post("/sign-out", wrap(async (req, res) => {
     const token = parseCookies(req.headers.cookie)[cookieName];
-    if (token) await auth.signOut(token);
+    if (token) await authFor(req).signOut(token);
     clearSessionCookie(res);
     res.status(204).end();
   }));
 
   router.post("/sign-out-everywhere", authed, wrap(async (req, res) => {
-    await auth.signOutEverywhere(req.keyward!.userId);
+    await authFor(req).signOutEverywhere(req.keyward!.userId);
     clearSessionCookie(res);
     res.status(204).end();
   }));
@@ -343,13 +394,13 @@ export function keywardExpress(auth: Keyward, options: KeywardExpressOptions): K
   if (tokensEnabled) {
     router.post("/token", wrap(async (req, res) => {
       const k = await needSession(req, res);
-      res.status(200).json(await auth.issueTokens(k.userId));
+      res.status(200).json(await authFor(req).issueTokens(k.userId, undefined, { amr: k.session?.amr ?? [] }));
     }));
     router.post("/token/refresh", wrap(async (req, res) => {
-      res.status(200).json(await auth.refresh(str(req, "refreshToken")));
+      res.status(200).json(await authFor(req).refresh(str(req, "refreshToken")));
     }));
     router.post("/token/revoke", wrap(async (req, res) => {
-      await auth.revokeRefreshToken(str(req, "refreshToken"));
+      await authFor(req).revokeRefreshToken(str(req, "refreshToken"));
       res.status(204).end();
     }));
     router.get("/.well-known/jwks.json", wrap(async (_req, res) => {
@@ -360,29 +411,29 @@ export function keywardExpress(auth: Keyward, options: KeywardExpressOptions): K
   }
 
   router.post("/email/verify-request", authed, wrap(async (req, res) => {
-    await auth.requestEmailVerification(req.keyward!.userId);
+    await authFor(req).requestEmailVerification(req.keyward!.userId);
     res.status(204).end();
   }));
   router.post("/email/verify", wrap(async (req, res) => {
-    res.status(200).json({ user: await auth.verifyEmail(str(req, "token")) });
+    res.status(200).json({ user: await authFor(req).verifyEmail(str(req, "token")) });
   }));
 
   router.post("/password/reset-request", wrap(async (req, res) => {
-    await auth.requestPasswordReset(str(req, "email"), ctxOf(req));
+    await authFor(req).requestPasswordReset(str(req, "email"), ctxOf(req));
     res.status(204).end();
   }));
   router.post("/password/reset", wrap(async (req, res) => {
-    await auth.resetPassword(str(req, "token"), str(req, "password"));
+    await authFor(req).resetPassword(str(req, "token"), str(req, "password"));
     clearSessionCookie(res);
     res.status(204).end();
   }));
   router.post("/password/change", authed, wrap(async (req, res) => {
     const keep = req.keyward!.session?.id;
-    await auth.changePassword(req.keyward!.userId, str(req, "currentPassword"), str(req, "newPassword"), keep ? { keepSessionId: keep } : {});
+    await authFor(req).changePassword(req.keyward!.userId, str(req, "currentPassword"), str(req, "newPassword"), keep ? { keepSessionId: keep } : {});
     res.status(204).end();
   }));
 
-  if (oauth) {
+  if (oauthOpt) {
     const failRedirect = (res: Response, code: string): void => {
       appendSetCookie(res, serializeCookie(OAUTH_COOKIE, "", oauthCookieAttrs(0)));
       const u = new URL(failureUrl, "http://placeholder.invalid");
@@ -393,6 +444,7 @@ export function keywardExpress(auth: Keyward, options: KeywardExpressOptions): K
 
     router.get("/oauth/:provider", wrap(async (req, res) => {
       const provider = String(req.params.provider);
+      const oauth = oauthFor(req);
       try {
         oauth.getProvider(provider);
       } catch {
@@ -415,6 +467,7 @@ export function keywardExpress(auth: Keyward, options: KeywardExpressOptions): K
     router.get("/oauth/:provider/callback", async (req, res) => {
       const provider = String(req.params.provider);
       try {
+        const oauth = oauthFor(req);
         const raw = parseCookies(req.headers.cookie)[OAUTH_COOKIE];
         if (!raw) throw new KeywardError("OAUTH_ERROR", "Missing OAuth state");
         const dot = raw.indexOf(".");
@@ -452,6 +505,14 @@ export function keywardExpress(auth: Keyward, options: KeywardExpressOptions): K
           ctxOf(req),
         );
         appendSetCookie(res, serializeCookie(OAUTH_COOKIE, "", oauthCookieAttrs(0)));
+        if (r.mfaRequired) {
+          // No cookie yet: hand the mfaToken to the app, which finishes with POST /mfa/verify.
+          const u = new URL(successUrl, "http://placeholder.invalid");
+          u.searchParams.set("mfa", r.mfaToken);
+          const rel = successUrl.startsWith("/") || !/^[a-z][a-z0-9+.-]*:/i.test(successUrl);
+          res.redirect(302, rel ? `${u.pathname}${u.search}${u.hash}` : u.toString());
+          return;
+        }
         setSessionCookie(res, r.sessionToken, r.session);
         res.redirect(302, successUrl);
       } catch (e) {

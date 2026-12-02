@@ -38,7 +38,10 @@ suite("postgres adapter", () => {
         expect(res.rows.map((r: { id: string }) => r.id)).toEqual(migrations.map((m) => m.id));
         const tables = await pool.query(`SELECT table_name FROM information_schema.tables WHERE table_schema = $1`, [schema]);
         const names = tables.rows.map((r: { table_name: string }) => r.table_name);
-        for (const t of ["users", "accounts", "sessions", "refresh_tokens", "verification_tokens", "roles", "role_permissions", "user_roles"]) {
+        for (const t of [
+          "tenants", "users", "accounts", "sessions", "refresh_tokens", "verification_tokens", "roles", "role_permissions",
+          "user_roles", "mfa_factors", "recovery_codes", "passkeys", "oauth_clients", "authorization_codes", "consents",
+        ]) {
           expect(names).toContain(t);
         }
       } finally {

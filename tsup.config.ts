@@ -5,6 +5,7 @@ export default defineConfig({
     index: "src/index.ts",
     "adapters/memory/index": "src/adapters/memory/index.ts",
     "adapters/postgres/index": "src/adapters/postgres/index.ts",
+    "adapters/mongodb/index": "src/adapters/mongodb/index.ts",
     "express/index": "src/express/index.ts",
     "oauth/index": "src/oauth/index.ts",
   },
@@ -13,5 +14,5 @@ export default defineConfig({
   sourcemap: true,
   clean: true,
   target: "node20",
-  external: ["pg", "express", "@node-rs/argon2", "jose", "oauth4webapi"],
+  external: ["pg", "mongodb", "@simplewebauthn/server", "express", "@node-rs/argon2", "jose", "oauth4webapi"],
 });

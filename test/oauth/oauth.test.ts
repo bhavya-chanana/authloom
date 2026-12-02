@@ -1,15 +1,22 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { memoryAdapter } from "../../src/adapters/memory/index.js";
 import { createKeyward } from "../../src/index.js";
-import type { Keyward } from "../../src/index.js";
+import type { Keyward, SessionResult } from "../../src/index.js";
 import { createOAuth, github, microsoft, oidc } from "../../src/oauth/index.js";
-import type { OAuth, OAuthCallbackInput, OAuthOptions, OAuthProvider } from "../../src/oauth/index.js";
+import type { OAuth, OAuthCallbackInput, OAuthCallbackResult, OAuthOptions, OAuthProfile, OAuthProvider } from "../../src/oauth/index.js";
 import { startFakeProvider, type CodeOptions, type FakeProvider } from "./fake-provider.js";
 
 const REDIRECT = "https://app.test/auth/callback";
 const PW = "correct horse battery";
 const TID = "11111111-2222-3333-4444-555555555555";
 const code = (p: Promise<unknown>) => p.then(() => "ok", (e: { code?: string }) => e.code);
+type Done = SessionResult & { isNewUser: boolean; profile: OAuthProfile };
+/** Asserts the callback finished with a session (no MFA challenge). */
+async function done(p: Promise<OAuthCallbackResult>): Promise<Done> {
+  const r = await p;
+  if (r.mfaRequired) throw new Error("unexpected MFA challenge");
+  return r;
+}
 const message = (p: Promise<unknown>) => p.then(() => "", (e: Error) => e.message);
 
 let fake: FakeProvider;
@@ -36,8 +43,9 @@ function setup(over: Partial<OAuthOptions> = {}, extraProviders: OAuthProvider[]
     };
     return { req, input, code: c };
   }
-  const login = async (opts?: CodeOptions, providerId = "fake") => oauth.handleCallback(providerId, (await begin(providerId, opts)).input);
-  return { auth, adapter, oauth, begin, login };
+  const loginRaw = async (opts?: CodeOptions, providerId = "fake") => oauth.handleCallback(providerId, (await begin(providerId, opts)).input);
+  const login = async (opts?: CodeOptions, providerId = "fake") => done(loginRaw(opts, providerId));
+  return { auth, adapter, oauth, begin, login, loginRaw };
 }
 
 const alice = { sub: "g-1", email: "Alice@Example.com", email_verified: true, name: "Alice", picture: "https://img.test/a.png" };
@@ -93,7 +101,7 @@ describe("authorization request", () => {
 describe("handleCallback: sign-in and sign-up", () => {
   it("creates a new user from a verified email", async () => {
     const s = setup();
-    const r = await s.oauth.handleCallback("fake", (await s.begin("fake", { claims: alice })).input, { ip: "9.9.9.9", userAgent: "ua" });
+    const r = await done(s.oauth.handleCallback("fake", (await s.begin("fake", { claims: alice })).input, { ip: "9.9.9.9", userAgent: "ua" }));
     expect(r.isNewUser).toBe(true);
     expect(r.user).toMatchObject({ email: "alice@example.com", name: "Alice", image: "https://img.test/a.png" });
     expect(r.user.emailVerifiedAt).toBeInstanceOf(Date);
@@ -103,7 +111,7 @@ describe("handleCallback: sign-in and sign-up", () => {
     expect((await s.auth.validateSession(r.sessionToken))?.user.id).toBe(r.user.id);
     const stored = await s.adapter.getUserById(r.user.id);
     expect(stored?.passwordHash).toBeNull();
-    const acc = await s.adapter.getAccount("fake", "g-1");
+    const acc = await s.adapter.getAccount("default", "fake", "g-1");
     expect(acc).toMatchObject({ userId: r.user.id, provider: "fake" });
   });
   it("sends the client secret and PKCE verifier to the token endpoint", async () => {
@@ -146,7 +154,7 @@ describe("handleCallback: sign-in and sign-up", () => {
     const msg = await message(s.login({ claims: { sub: "no-email" } }));
     expect(msg).toMatch(/email required/);
     expect(await code(s.login({ claims: { sub: "no-email" } }))).toBe("OAUTH_ERROR");
-    expect(await s.adapter.getAccount("fake", "no-email")).toBeNull();
+    expect(await s.adapter.getAccount("default", "fake", "no-email")).toBeNull();
   });
   it("falls back to userinfo for a missing email", async () => {
     const r = await setup().login({ claims: { sub: "sub-1" }, userinfo: { email: "ui@example.com", email_verified: true } });
@@ -169,7 +177,7 @@ describe("account linking by email", () => {
     const r = await s.login({ claims: alice });
     expect(r.isNewUser).toBe(false);
     expect(r.user.id).toBe(u.user.id);
-    expect((await s.adapter.getAccount("fake", "g-1"))?.userId).toBe(u.user.id);
+    expect((await s.adapter.getAccount("default", "fake", "g-1"))?.userId).toBe(u.user.id);
     // password still works
     await s.auth.signIn({ email: "alice@example.com", password: PW });
   });
@@ -188,7 +196,7 @@ describe("account linking by email", () => {
     const s = setup();
     await s.auth.signUp({ email: "alice@example.com", password: PW });
     expect(await code(s.login({ claims: { ...alice, email_verified: false } }))).toBe("ACCOUNT_LINK_DENIED");
-    expect(await s.adapter.getAccount("fake", "g-1")).toBeNull();
+    expect(await s.adapter.getAccount("default", "fake", "g-1")).toBeNull();
   });
   it('accountLinking "never" denies even verified emails', async () => {
     const s = setup({ accountLinking: "never" });
@@ -250,7 +258,7 @@ describe("callback validation failures", () => {
     expect(await code(s.login({ claims: alice, mode: "expired" }))).toBe("OAUTH_ERROR");
     expect(await code(s.login({ claims: alice, mode: "wrong-audience" }))).toBe("OAUTH_ERROR");
     expect(await code(s.login({ claims: { ...alice, iss: "https://evil.test" } }))).toBe("OAUTH_ERROR");
-    expect(await s.adapter.getAccount("fake", "g-1")).toBeNull();
+    expect(await s.adapter.getAccount("default", "fake", "g-1")).toBeNull();
   });
   it("rejects a token response without an ID token for an OIDC provider", async () => {
     expect(await code(setup().login({ claims: alice, noIdToken: true }))).toBe("OAUTH_ERROR");
@@ -269,18 +277,18 @@ describe("storeTokens", () => {
   it("stores nothing by default", async () => {
     const s = setup();
     await s.login({ claims: alice });
-    expect(await s.adapter.getAccount("fake", "g-1")).toMatchObject({ accessToken: null, refreshToken: null, expiresAt: null, scope: null });
+    expect(await s.adapter.getAccount("default", "fake", "g-1")).toMatchObject({ accessToken: null, refreshToken: null, expiresAt: null, scope: null });
   });
   it("stores and refreshes tokens when enabled", async () => {
     const s = setup({ storeTokens: true });
     await s.login({ claims: alice });
-    const a1 = await s.adapter.getAccount("fake", "g-1");
+    const a1 = await s.adapter.getAccount("default", "fake", "g-1");
     expect(a1?.accessToken).toMatch(/^at-/);
     expect(a1?.refreshToken).toMatch(/^rt-/);
     expect(a1?.scope).toBe("openid email profile");
     expect(a1?.expiresAt).toBeInstanceOf(Date);
     await s.login({ claims: alice });
-    const a2 = await s.adapter.getAccount("fake", "g-1");
+    const a2 = await s.adapter.getAccount("default", "fake", "g-1");
     expect(a2?.id).toBe(a1?.id);
     expect(a2?.accessToken).not.toBe(a1?.accessToken);
   });
@@ -314,7 +322,7 @@ describe("linkAccount / unlinkAccount", () => {
     const s = setup();
     const r = await s.login({ claims: alice });
     expect(await code(s.oauth.unlinkAccount(r.user.id, "fake"))).toBe("ACCOUNT_LINK_DENIED");
-    expect(await s.adapter.getAccount("fake", "g-1")).not.toBeNull();
+    expect(await s.adapter.getAccount("default", "fake", "g-1")).not.toBeNull();
   });
   it("unlink works when the user has a password", async () => {
     const s = setup();
@@ -368,7 +376,7 @@ describe("github (oauth2)", () => {
     expect(r.profile).toMatchObject({ id: "4242", email: "Octo@Example.com", emailVerified: true, name: "Octo Cat", image: "https://img.test/o" });
     expect(r.user.email).toBe("octo@example.com");
     expect(r.user.emailVerifiedAt).not.toBeNull();
-    expect((await s.adapter.getAccount("github", "4242"))?.userId).toBe(r.user.id);
+    expect((await s.adapter.getAccount("default", "github", "4242"))?.userId).toBe(r.user.id);
   });
   it("links by the primary verified email", async () => {
     const s = ghSetup();
@@ -448,9 +456,115 @@ describe("microsoft", () => {
     const s = msSetup();
     const b = await s.begin("microsoft", { claims });
     const ok = { ...b.input, callbackUrl: `${b.input.callbackUrl}&iss=${encodeURIComponent(msIss)}` };
-    expect((await s.oauth.handleCallback("microsoft", ok)).isNewUser).toBe(true);
+    expect((await done(s.oauth.handleCallback("microsoft", ok))).isNewUser).toBe(true);
     const b2 = await s.begin("microsoft", { claims });
     const bad = { ...b2.input, callbackUrl: `${b2.input.callbackUrl}&iss=${encodeURIComponent("https://evil.test")}` };
     expect(await code(s.oauth.handleCallback("microsoft", bad))).toBe("OAUTH_ERROR");
+  });
+});
+
+describe("tenants, MFA and events", () => {
+  const providerFor = () =>
+    oidc({ id: "fake", name: "Fake", issuer: fake.issuer, clientId: fake.clientId, clientSecret: fake.clientSecret, redirectUri: REDIRECT });
+  async function tenantSetup() {
+    const adapter = memoryAdapter();
+    const events: Array<{ type: string; tenantId: string; method?: string }> = [];
+    const auth: Keyward = createKeyward({ adapter, rateLimit: { limiter: false }, hooks: { onEvent: (e) => void events.push(e as never) } });
+    await auth.tenants.create({ id: "acme", name: "Acme" });
+    const acme = auth.tenant("acme");
+    const opts = { providers: [providerFor()], allowInsecureRequests: true, fetch: fake.fetch };
+    const oauthDefault = createOAuth(auth, opts);
+    const oauthAcme = createOAuth(acme, opts);
+    const run = async (oauth: OAuth, claims: Record<string, unknown>) => {
+      const req = await oauth.createAuthorizationRequest("fake");
+      const c = fake.issueCode(req.url, { claims });
+      return oauth.handleCallback("fake", {
+        callbackUrl: `${REDIRECT}?code=${c}&state=${req.state}`,
+        expectedState: req.state,
+        codeVerifier: req.codeVerifier,
+        nonce: req.nonce,
+      });
+    };
+    return { adapter, auth, acme, events, oauthDefault, oauthAcme, run };
+  }
+
+  it("is bound to the tenant it was created for: same identity, separate users", async () => {
+    const s = await tenantSetup();
+    const a = await done(s.run(s.oauthDefault, alice));
+    const b = await done(s.run(s.oauthAcme, alice));
+    expect(a.user.id).not.toBe(b.user.id);
+    expect(a.user.tenantId).toBe("default");
+    expect(b.user.tenantId).toBe("acme");
+    expect((await s.adapter.getAccount("default", "fake", "g-1"))?.userId).toBe(a.user.id);
+    expect((await s.adapter.getAccount("acme", "fake", "g-1"))).toMatchObject({ userId: b.user.id, tenantId: "acme" });
+    expect(await s.acme.validateSession(b.sessionToken)).not.toBeNull();
+    expect(await s.acme.validateSession(a.sessionToken)).toBeNull();
+    expect(a.session.amr).toEqual(["oauth"]);
+    // returning identity signs into the right tenant's user
+    expect((await done(s.run(s.oauthAcme, alice))).user.id).toBe(b.user.id);
+    // linking/unlinking across tenants is refused
+    const input = (await (async () => {
+      const req = await s.oauthAcme.createAuthorizationRequest("fake");
+      const c = fake.issueCode(req.url, { claims: { ...alice, sub: "g-9" } });
+      return { callbackUrl: `${REDIRECT}?code=${c}&state=${req.state}`, expectedState: req.state, codeVerifier: req.codeVerifier, nonce: req.nonce };
+    })());
+    expect(await code(s.oauthAcme.linkAccount(a.user.id, "fake", input))).toBe("USER_NOT_FOUND");
+    expect(await code(s.oauthAcme.unlinkAccount(a.user.id, "fake"))).toBe("USER_NOT_FOUND");
+  });
+
+  it("does not link to a same-email user of another tenant", async () => {
+    const s = await tenantSetup();
+    const u = await s.auth.signUp({ email: "alice@example.com", password: PW });
+    await s.adapter.updateUser(u.user.id, { emailVerifiedAt: new Date() });
+    const b = await done(s.run(s.oauthAcme, alice));
+    expect(b.isNewUser).toBe(true);
+    expect(b.user.id).not.toBe(u.user.id);
+  });
+
+  it("emits user.signed_up (oauth) with the tenant for new users only", async () => {
+    const s = await tenantSetup();
+    await s.run(s.oauthAcme, alice);
+    await s.run(s.oauthAcme, alice);
+    const ups = s.events.filter((e) => e.type === "user.signed_up");
+    expect(ups).toEqual([expect.objectContaining({ tenantId: "acme", method: "oauth" })]);
+    expect(s.events.filter((e) => e.type === "user.signed_in")).toHaveLength(2);
+  });
+
+  it("returns an MfaChallenge instead of a session when the user has MFA", async () => {
+    const s = await tenantSetup();
+    const first = await done(s.run(s.oauthDefault, alice));
+    await s.adapter.updateUser(first.user.id, { mfaEnabled: true });
+    const r = await s.run(s.oauthDefault, alice);
+    expect(r.mfaRequired).toBe(true);
+    if (!r.mfaRequired) return;
+    expect(r).not.toHaveProperty("sessionToken");
+    expect(r.userId).toBe(first.user.id);
+    expect(r.profile.id).toBe("g-1");
+    expect(r.isNewUser).toBe(false);
+    const row = await s.adapter.getVerificationToken((await import("../../src/core/crypto.js")).sha256Hex(r.mfaToken), "mfa_pending");
+    expect(row).toMatchObject({ tenantId: "default", identifier: first.user.id, data: { amr: ["oauth"] } });
+  });
+
+  it("pre-hijack defence also removes MFA factors and passkeys of the unverified registrant", async () => {
+    const s = await tenantSetup();
+    const squatter = await s.auth.signUp({ email: "alice@example.com", password: PW });
+    await s.adapter.updateUser(squatter.user.id, { mfaEnabled: true });
+    const now = new Date();
+    await s.adapter.createMfaFactor({ id: "f1", userId: squatter.user.id, type: "totp", secret: "x", label: null, confirmedAt: now, lastUsedStep: null, createdAt: now });
+    await s.adapter.replaceRecoveryCodes(squatter.user.id, [{ id: "rc1", userId: squatter.user.id, codeHash: "h", usedAt: null, createdAt: now }]);
+    await s.adapter.createPasskey({
+      id: "pk1", userId: squatter.user.id, tenantId: "default", publicKey: "k", counter: 0, transports: [], deviceType: "singleDevice",
+      backedUp: false, name: null, createdAt: now, lastUsedAt: null,
+    });
+    const r = await done(s.run(s.oauthDefault, alice)); // no MFA challenge: the squatter's second factors are gone
+    expect(r.user.id).toBe(squatter.user.id);
+    expect(await s.adapter.listMfaFactors(squatter.user.id)).toEqual([]);
+    expect(await s.adapter.listRecoveryCodes(squatter.user.id)).toEqual([]);
+    expect(await s.adapter.listPasskeysByUser(squatter.user.id)).toEqual([]);
+    expect((await s.adapter.getUserById(squatter.user.id))?.mfaEnabled).toBe(false);
+  });
+
+  it("createOAuth needs an instance made by createKeyward", () => {
+    expect(() => createOAuth({} as never, { providers: [] })).toThrow(/createKeyward/);
   });
 });

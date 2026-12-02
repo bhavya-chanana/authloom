@@ -1,0 +1,104 @@
+import { AdapterConflictError } from "../adapter.js";
+import type { MagicLinks } from "../config.js";
+import { KeywardError } from "../errors.js";
+import type { User } from "../types.js";
+import { addSeconds, toPublicUser, type KeywardInternals } from "./context.js";
+import { isValidEmail, normalizeEmail } from "./email.js";
+
+export function createMagicLinks(internals: KeywardInternals, tenantId: string): MagicLinks {
+  const { adapter, config, now, crypto } = internals;
+  const hooks = config.hooks ?? {};
+  const ttl = config.magicLink?.tokenTtlSeconds ?? 900;
+
+  return {
+    async request(email, ctx = {}) {
+      const normalized = normalizeEmail(typeof email === "string" ? email : "");
+      await internals.rateLimit(
+        "magicLink",
+        [ctx.ip ? `magicLink:${tenantId}:ip:${ctx.ip}` : null, `magicLink:${tenantId}:email:${normalized}`],
+        tenantId,
+      );
+      if (!hooks.sendMagicLink) throw new KeywardError("CONFIG_ERROR", "hooks.sendMagicLink is not configured");
+      // Everything below is silent: the caller must not learn whether the email exists.
+      if (!isValidEmail(normalized)) return;
+      const user = await adapter.getUserByEmail(tenantId, normalized);
+      let identifier: string;
+      let data: { signUp: true } | null = null;
+      if (user) {
+        if (user.disabledAt) return;
+        identifier = user.id;
+      } else if (config.magicLink?.allowSignUp) {
+        identifier = normalized;
+        data = { signUp: true };
+      } else {
+        return;
+      }
+      await adapter.deleteVerificationTokens(tenantId, identifier, "magic_link");
+      const token = crypto.randomToken();
+      const t = now();
+      await adapter.createVerificationToken({
+        id: crypto.generateId(t.getTime()),
+        tenantId,
+        identifier,
+        type: "magic_link",
+        tokenHash: crypto.sha256Hex(token),
+        data,
+        expiresAt: addSeconds(t, ttl),
+        createdAt: t,
+      });
+      await hooks.sendMagicLink({ tenantId, email: normalized, user: user ? toPublicUser(user) : null, token });
+    },
+
+    async verify(token, ctx = {}) {
+      if (typeof token !== "string" || !token) throw new KeywardError("INVALID_TOKEN", "Invalid token");
+      const hash = crypto.sha256Hex(token);
+      // Look first so a token of another tenant is not burned by a request that cannot use it.
+      const peek = await adapter.getVerificationToken(hash, "magic_link");
+      if (!peek || peek.tenantId !== tenantId) throw new KeywardError("INVALID_TOKEN", "Invalid token");
+      const row = await adapter.consumeVerificationToken(hash, "magic_link");
+      if (!row || row.tenantId !== tenantId) throw new KeywardError("INVALID_TOKEN", "Invalid token");
+      if (row.expiresAt.getTime() <= now().getTime()) throw new KeywardError("TOKEN_EXPIRED", "Token expired");
+
+      let user: User | null;
+      if (row.data?.signUp === true) {
+        const email = row.identifier;
+        user = await adapter.getUserByEmail(tenantId, email);
+        if (!user) {
+          const t = now();
+          try {
+            user = await adapter.createUser({
+              id: crypto.generateId(t.getTime()),
+              tenantId,
+              email,
+              emailVerifiedAt: t,
+              passwordHash: null,
+              name: null,
+              image: null,
+              metadata: {},
+              mfaEnabled: false,
+              disabledAt: null,
+              createdAt: t,
+              updatedAt: t,
+            });
+            await internals.emit({ type: "user.signed_up", tenantId, userId: user.id, method: "magic_link", ctx });
+          } catch (e) {
+            if (!(e instanceof AdapterConflictError)) throw e;
+            user = await adapter.getUserByEmail(tenantId, email); // registered meanwhile
+          }
+        }
+      } else {
+        const found = await adapter.getUserById(row.identifier);
+        user = found && found.tenantId === tenantId ? found : null;
+      }
+      if (!user) throw new KeywardError("INVALID_TOKEN", "Invalid token");
+      if (user.disabledAt) throw new KeywardError("USER_DISABLED", "Account disabled");
+
+      if (!user.emailVerifiedAt) {
+        const t = now();
+        await adapter.updateUser(user.id, { emailVerifiedAt: t, updatedAt: t });
+        await internals.emit({ type: "user.email_verified", tenantId, userId: user.id });
+      }
+      return internals.completeSignIn(tenantId, user.id, ["email"], ctx);
+    },
+  };
+}

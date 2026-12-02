@@ -1,0 +1,408 @@
+/** Password auth, sessions, token mode, verification/reset flows and user admin for one tenant. */
+import { AdapterConflictError } from "../adapter.js";
+import type { AccessTokenClaims, KeywardTenant, TokenPair } from "../config.js";
+import { KeywardError } from "../errors.js";
+import type { AuthMethod, Json, Session, User, VerificationToken, VerificationTokenType } from "../types.js";
+import { addSeconds, DAY, toPublicUser, type KeywardInternals } from "./context.js";
+import { normalizeEmail, parseEmail } from "./email.js";
+import { checkPasswordPolicy, hashPassword, needsRehash, verifyDummy, verifyPassword } from "./password.js";
+
+const MAX_SIGNIN_PASSWORD_LENGTH = 1024;
+
+export type AuthApi = Omit<KeywardTenant, "tenantId" | "issuer" | "rbac" | "mfa" | "magicLinks" | "passkeys">;
+
+export function createAuth(internals: KeywardInternals, tenantId: string): AuthApi {
+  const { adapter, config, now, emit, crypto } = internals;
+  const hooks = config.hooks ?? {};
+  const sessionTtl = config.session?.ttlSeconds ?? 30 * DAY;
+  const sessionUpdateAge = config.session?.updateAgeSeconds ?? DAY;
+  const refreshTtl = config.refreshToken?.ttlSeconds ?? 30 * DAY;
+  const verifyTtl = config.emailVerification?.tokenTtlSeconds ?? DAY;
+  const resetTtl = config.passwordReset?.tokenTtlSeconds ?? 3600;
+
+  const ipKey = (action: string, ip?: string | null) => (ip ? `${action}:${tenantId}:ip:${ip}` : null);
+  const emailKey = (action: string, email: string) => `${action}:${tenantId}:email:${email}`;
+  const notFound = () => new KeywardError("USER_NOT_FOUND", "User not found");
+
+  /** The user, or null when missing or in another tenant. */
+  async function findUser(userId: string): Promise<User | null> {
+    if (typeof userId !== "string" || !userId) return null;
+    const u = await adapter.getUserById(userId);
+    return u && u.tenantId === tenantId ? u : null;
+  }
+  async function requireUser(userId: string): Promise<User> {
+    const u = await findUser(userId);
+    if (!u) throw notFound();
+    return u;
+  }
+
+  // ── verification tokens ──
+  async function createVerification(userId: string, type: VerificationTokenType, ttl: number): Promise<string> {
+    await adapter.deleteVerificationTokens(tenantId, userId, type);
+    const token = crypto.randomToken();
+    const t = now();
+    await adapter.createVerificationToken({
+      id: crypto.generateId(t.getTime()),
+      tenantId,
+      identifier: userId,
+      type,
+      tokenHash: crypto.sha256Hex(token),
+      data: null,
+      expiresAt: addSeconds(t, ttl),
+      createdAt: t,
+    });
+    return token;
+  }
+
+  async function consumeVerification(token: string, type: VerificationTokenType): Promise<VerificationToken> {
+    if (typeof token !== "string" || !token) throw new KeywardError("INVALID_TOKEN", "Invalid token");
+    const hash = crypto.sha256Hex(token);
+    // Look first so a token of another tenant is not burned by a request that cannot use it.
+    const peek = await adapter.getVerificationToken(hash, type);
+    if (!peek || peek.tenantId !== tenantId) throw new KeywardError("INVALID_TOKEN", "Invalid token");
+    const row = await adapter.consumeVerificationToken(hash, type);
+    if (!row || row.tenantId !== tenantId) throw new KeywardError("INVALID_TOKEN", "Invalid token");
+    if (row.expiresAt.getTime() <= now().getTime()) throw new KeywardError("TOKEN_EXPIRED", "Token expired");
+    return row;
+  }
+
+  async function sendVerification(user: User): Promise<void> {
+    const token = await createVerification(user.id, "email_verification", verifyTtl);
+    await hooks.sendVerificationEmail!({ tenantId, user: toPublicUser(user), token });
+  }
+
+  async function revokeAllCredentials(userId: string, exceptSessionId?: string) {
+    await adapter.deleteSessionsByUser(userId, exceptSessionId);
+    await adapter.revokeRefreshTokensByUser(userId, now());
+  }
+
+  // ── refresh tokens ──
+  async function newRefreshToken(userId: string, familyId: string, parentId: string | null, amr: AuthMethod[]) {
+    const raw = crypto.randomToken();
+    const t = now();
+    const row = await adapter.createRefreshToken({
+      id: crypto.generateId(t.getTime()),
+      userId,
+      tenantId,
+      clientId: null,
+      scope: null,
+      amr: [...amr],
+      familyId,
+      tokenHash: crypto.sha256Hex(raw),
+      parentId,
+      expiresAt: addSeconds(t, refreshTtl),
+      usedAt: null,
+      revokedAt: null,
+      createdAt: t,
+    });
+    return { raw, row };
+  }
+
+  async function pair(
+    userId: string,
+    familyId: string,
+    parentId: string | null,
+    amr: AuthMethod[],
+    extra?: Record<string, unknown>,
+  ): Promise<TokenPair> {
+    const svc = await internals.jwtService();
+    const access = await svc.sign(userId, extra, { issuer: internals.issuerFor(tenantId)!, tid: tenantId, amr });
+    const rt = await newRefreshToken(userId, familyId, parentId, amr);
+    return {
+      accessToken: access.token,
+      expiresIn: access.expiresIn,
+      refreshToken: rt.raw,
+      refreshTokenExpiresAt: rt.row.expiresAt,
+      tokenType: "Bearer",
+    };
+  }
+
+  const api: AuthApi = {
+    async signUp(input, ctx = {}) {
+      await internals.rateLimit("signUp", [ipKey("signUp", ctx.ip)], tenantId);
+      const email = parseEmail(input.email);
+      await checkPasswordPolicy(input.password, config.password);
+      if (await adapter.getUserByEmail(tenantId, email)) throw new KeywardError("EMAIL_TAKEN", "Email already registered");
+      const passwordHash = await hashPassword(input.password);
+      const t = now();
+      let user: User;
+      try {
+        user = await adapter.createUser({
+          id: crypto.generateId(t.getTime()),
+          tenantId,
+          email,
+          emailVerifiedAt: null,
+          passwordHash,
+          name: input.name ?? null,
+          image: null,
+          metadata: {},
+          mfaEnabled: false,
+          disabledAt: null,
+          createdAt: t,
+          updatedAt: t,
+        });
+      } catch (e) {
+        if (e instanceof AdapterConflictError) throw new KeywardError("EMAIL_TAKEN", "Email already registered");
+        throw e;
+      }
+      // A brand-new user cannot have MFA, so no gate: sign straight in.
+      const result = await internals.createSessionFor(tenantId, user, ["pwd"], ctx);
+      await emit({ type: "user.signed_up", tenantId, userId: user.id, method: "password", ctx });
+      if (hooks.sendVerificationEmail && config.emailVerification?.sendOnSignUp !== false) {
+        try {
+          await sendVerification(user);
+        } catch (err) {
+          console.warn("[keyward] sendVerificationEmail failed:", err);
+        }
+      }
+      return result;
+    },
+
+    async signIn(input, ctx = {}) {
+      const email = normalizeEmail(typeof input.email === "string" ? input.email : "");
+      await internals.rateLimit("signIn", [ipKey("signIn", ctx.ip), emailKey("signIn", email)], tenantId);
+      const fail = async (reason: string): Promise<never> => {
+        await emit({ type: "user.sign_in_failed", tenantId, email, reason, ctx });
+        throw new KeywardError("INVALID_CREDENTIALS", "Invalid email or password");
+      };
+      const password = input.password;
+      if (typeof password !== "string" || password.length > MAX_SIGNIN_PASSWORD_LENGTH) {
+        return fail("bad_input");
+      }
+      const user = await adapter.getUserByEmail(tenantId, email);
+      if (!user) {
+        await verifyDummy(password);
+        return fail("unknown_user");
+      }
+      if (!user.passwordHash) {
+        await verifyDummy(password);
+        return fail("no_password");
+      }
+      if (!(await verifyPassword(user.passwordHash, password))) return fail("bad_password");
+      if (user.disabledAt) {
+        await emit({ type: "user.sign_in_failed", tenantId, email, reason: "disabled", ctx });
+        throw new KeywardError("USER_DISABLED", "Account disabled");
+      }
+      if (config.emailVerification?.requireVerifiedEmail && !user.emailVerifiedAt) {
+        await emit({ type: "user.sign_in_failed", tenantId, email, reason: "email_not_verified", ctx });
+        throw new KeywardError("EMAIL_NOT_VERIFIED", "Email not verified");
+      }
+      if (needsRehash(user.passwordHash)) {
+        await adapter.updateUser(user.id, { passwordHash: await hashPassword(password), updatedAt: now() });
+      }
+      return internals.completeSignIn(tenantId, user.id, ["pwd"], ctx);
+    },
+
+    async validateSession(sessionToken) {
+      if (typeof sessionToken !== "string" || !sessionToken) return null;
+      const session = await adapter.getSessionByTokenHash(crypto.sha256Hex(sessionToken));
+      if (!session || session.tenantId !== tenantId) return null;
+      const t = now();
+      if (session.expiresAt.getTime() <= t.getTime()) {
+        await adapter.deleteSession(session.id);
+        return null;
+      }
+      const user = await findUser(session.userId);
+      if (!user || user.disabledAt) return null;
+      let current: Session = session;
+      let extended = false;
+      const lastExtended = session.expiresAt.getTime() - sessionTtl * 1000;
+      if (t.getTime() - lastExtended > sessionUpdateAge * 1000) {
+        const updated = await adapter.updateSession(session.id, { expiresAt: addSeconds(t, sessionTtl), lastUsedAt: t });
+        if (updated) {
+          current = updated;
+          extended = true;
+        }
+      }
+      return { user: toPublicUser(user), session: current, extended };
+    },
+
+    async signOut(sessionToken) {
+      if (typeof sessionToken !== "string" || !sessionToken) return;
+      const session = await adapter.getSessionByTokenHash(crypto.sha256Hex(sessionToken));
+      if (!session || session.tenantId !== tenantId) return;
+      await adapter.deleteSession(session.id);
+      await emit({ type: "user.signed_out", tenantId, userId: session.userId, everywhere: false });
+    },
+
+    async signOutEverywhere(userId) {
+      await requireUser(userId);
+      await revokeAllCredentials(userId);
+      await emit({ type: "user.signed_out", tenantId, userId, everywhere: true });
+    },
+
+    completeSignIn: (userId, amr, ctx) => internals.completeSignIn(tenantId, userId, amr, ctx),
+
+    async createSession(userId, ctx = {}, opts) {
+      const user = await requireUser(userId);
+      if (user.disabledAt) throw new KeywardError("USER_DISABLED", "Account disabled");
+      return internals.createSessionFor(tenantId, user, opts?.amr ?? [], ctx);
+    },
+
+    async issueTokens(userId, extraClaims, opts) {
+      await internals.jwtService();
+      const user = await requireUser(userId);
+      if (user.disabledAt) throw new KeywardError("USER_DISABLED", "Account disabled");
+      return pair(userId, crypto.generateId(), null, opts?.amr ?? [], extraClaims);
+    },
+
+    async refresh(refreshToken) {
+      await internals.jwtService();
+      if (typeof refreshToken !== "string" || !refreshToken) throw new KeywardError("INVALID_TOKEN", "Invalid refresh token");
+      const row = await adapter.getRefreshTokenByHash(crypto.sha256Hex(refreshToken));
+      // Other tenants' tokens and OAuth-client tokens (phase 4) are not ours to rotate or revoke.
+      if (!row || row.tenantId !== tenantId || row.clientId !== null) throw new KeywardError("INVALID_TOKEN", "Invalid refresh token");
+      if (row.revokedAt) throw new KeywardError("INVALID_TOKEN", "Refresh token revoked");
+      if (row.expiresAt.getTime() <= now().getTime()) throw new KeywardError("TOKEN_EXPIRED", "Refresh token expired");
+      const reuse = async (): Promise<never> => {
+        await adapter.revokeRefreshTokenFamily(row.familyId, now());
+        await emit({ type: "token.reuse_detected", tenantId, userId: row.userId, familyId: row.familyId });
+        throw new KeywardError("TOKEN_REUSED", "Refresh token reuse detected");
+      };
+      if (row.usedAt) return reuse();
+      const marked = await adapter.markRefreshTokenUsed(row.id, now());
+      if (!marked) return reuse();
+      const user = await findUser(row.userId);
+      if (!user) throw new KeywardError("INVALID_TOKEN", "Invalid refresh token");
+      if (user.disabledAt) throw new KeywardError("USER_DISABLED", "Account disabled");
+      const result = await pair(row.userId, row.familyId, row.id, row.amr);
+      // Close the rotation race: if a concurrent reuse revoked the family while we were
+      // issuing the child, the child must not survive.
+      const after = await adapter.getRefreshTokenByHash(row.tokenHash);
+      if (after?.revokedAt) {
+        await adapter.revokeRefreshTokenFamily(row.familyId, now());
+        throw new KeywardError("TOKEN_REUSED", "Refresh token reuse detected");
+      }
+      return result;
+    },
+
+    async revokeRefreshToken(refreshToken) {
+      if (typeof refreshToken !== "string" || !refreshToken) return;
+      const row = await adapter.getRefreshTokenByHash(crypto.sha256Hex(refreshToken));
+      if (row && row.tenantId === tenantId) await adapter.revokeRefreshTokenFamily(row.familyId, now());
+    },
+
+    async verifyAccessToken(accessToken, opts): Promise<AccessTokenClaims> {
+      const svc = await internals.jwtService();
+      const claims = await svc.verify(accessToken, { ...opts, issuer: internals.issuerFor(tenantId)! });
+      if (claims.tid !== tenantId) throw new KeywardError("INVALID_TOKEN", "Invalid access token");
+      return claims;
+    },
+
+    async requestEmailVerification(userId) {
+      if (!hooks.sendVerificationEmail) throw new KeywardError("CONFIG_ERROR", "hooks.sendVerificationEmail is not configured");
+      await internals.rateLimit("emailVerification", [`emailVerification:${tenantId}:user:${userId}`], tenantId);
+      const user = await requireUser(userId);
+      if (user.emailVerifiedAt) return;
+      await sendVerification(user);
+    },
+
+    async verifyEmail(token) {
+      const row = await consumeVerification(token, "email_verification");
+      const user = await findUser(row.identifier);
+      if (!user) throw new KeywardError("INVALID_TOKEN", "Invalid token");
+      const t = now();
+      const updated = user.emailVerifiedAt ? user : ((await adapter.updateUser(user.id, { emailVerifiedAt: t, updatedAt: t })) ?? user);
+      await emit({ type: "user.email_verified", tenantId, userId: user.id });
+      return toPublicUser(updated);
+    },
+
+    async requestPasswordReset(email, ctx = {}) {
+      if (!hooks.sendPasswordResetEmail) throw new KeywardError("CONFIG_ERROR", "hooks.sendPasswordResetEmail is not configured");
+      const normalized = normalizeEmail(typeof email === "string" ? email : "");
+      await internals.rateLimit("passwordReset", [ipKey("passwordReset", ctx.ip), emailKey("passwordReset", normalized)], tenantId);
+      const user = await adapter.getUserByEmail(tenantId, normalized);
+      if (!user || user.disabledAt) return;
+      const token = await createVerification(user.id, "password_reset", resetTtl);
+      await hooks.sendPasswordResetEmail({ tenantId, user: toPublicUser(user), token });
+      await emit({ type: "user.password_reset_requested", tenantId, userId: user.id });
+    },
+
+    async resetPassword(token, newPassword) {
+      // Policy first so a weak password does not burn the single-use token.
+      await checkPasswordPolicy(newPassword, config.password);
+      const row = await consumeVerification(token, "password_reset");
+      const user = await findUser(row.identifier);
+      if (!user) throw new KeywardError("INVALID_TOKEN", "Invalid token");
+      if (user.disabledAt) throw new KeywardError("USER_DISABLED", "Account disabled");
+      const t = now();
+      const updated = await adapter.updateUser(user.id, {
+        passwordHash: await hashPassword(newPassword),
+        // Completing a reset proves control of the inbox.
+        emailVerifiedAt: user.emailVerifiedAt ?? t,
+        updatedAt: t,
+      });
+      await revokeAllCredentials(user.id);
+      await emit({ type: "user.password_changed", tenantId, userId: user.id, via: "reset" });
+      return toPublicUser(updated ?? user);
+    },
+
+    async changePassword(userId, currentPassword, newPassword, opts) {
+      const user = await requireUser(userId);
+      if (
+        !user.passwordHash ||
+        typeof currentPassword !== "string" ||
+        currentPassword.length > MAX_SIGNIN_PASSWORD_LENGTH ||
+        !(await verifyPassword(user.passwordHash, currentPassword))
+      ) {
+        throw new KeywardError("INVALID_CREDENTIALS", "Current password is incorrect");
+      }
+      await checkPasswordPolicy(newPassword, config.password);
+      await adapter.updateUser(userId, { passwordHash: await hashPassword(newPassword), updatedAt: now() });
+      await revokeAllCredentials(userId, opts?.keepSessionId);
+      await emit({ type: "user.password_changed", tenantId, userId, via: "change" });
+    },
+
+    async setPassword(userId, newPassword) {
+      const user = await requireUser(userId);
+      if (user.passwordHash) throw new KeywardError("INVALID_REQUEST", "A password is already set; use changePassword");
+      await checkPasswordPolicy(newPassword, config.password);
+      await adapter.updateUser(userId, { passwordHash: await hashPassword(newPassword), updatedAt: now() });
+      await emit({ type: "user.password_changed", tenantId, userId, via: "change" });
+    },
+
+    async getUser(userId) {
+      const user = await findUser(userId);
+      return user ? toPublicUser(user) : null;
+    },
+
+    async getUserByEmail(email) {
+      if (typeof email !== "string") return null;
+      const user = await adapter.getUserByEmail(tenantId, normalizeEmail(email));
+      return user ? toPublicUser(user) : null;
+    },
+
+    async listUsers(opts) {
+      return (await adapter.listUsers(tenantId, opts)).map(toPublicUser);
+    },
+
+    async updateUser(userId, patch) {
+      await requireUser(userId);
+      const next: Partial<Pick<User, "name" | "image" | "metadata">> = {};
+      if (patch.name !== undefined) next.name = patch.name;
+      if (patch.image !== undefined) next.image = patch.image;
+      if (patch.metadata !== undefined) next.metadata = patch.metadata as Record<string, Json>;
+      const updated = await adapter.updateUser(userId, { ...next, updatedAt: now() });
+      if (!updated) throw notFound();
+      return toPublicUser(updated);
+    },
+
+    async disableUser(userId) {
+      const user = await requireUser(userId);
+      const t = now();
+      if (!user.disabledAt) await adapter.updateUser(userId, { disabledAt: t, updatedAt: t });
+      await revokeAllCredentials(userId);
+    },
+
+    async enableUser(userId) {
+      const user = await requireUser(userId);
+      if (user.disabledAt) await adapter.updateUser(userId, { disabledAt: null, updatedAt: now() });
+    },
+
+    async deleteUser(userId) {
+      await requireUser(userId);
+      await adapter.deleteUser(userId);
+    },
+  };
+  return api;
+}

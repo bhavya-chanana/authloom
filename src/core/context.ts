@@ -1,0 +1,219 @@
+/**
+ * Internal plumbing shared by every core service. NOT exported from the package root.
+ *
+ * Feature modules are factories `(internals, tenantId) => api`; they never read config or the
+ * clock directly, so everything time-based stays injectable and every record they create is
+ * stamped with the tenant they are scoped to.
+ */
+import { AdapterConflictError, type DatabaseAdapter } from "../adapter.js";
+import type {
+  KeywardConfig,
+  KeywardEvent,
+  MfaChallenge,
+  RateLimitAction,
+  RateLimiter,
+  SessionResult,
+  SignInResult,
+} from "../config.js";
+import { KeywardError } from "../errors.js";
+import type { AuthMethod, PublicUser, RequestContext, User } from "../types.js";
+import { generateId, randomToken, sha256Hex } from "./crypto.js";
+import { createJwtService, type JwtService } from "./jwt.js";
+import { DEFAULT_LIMITS, memoryRateLimiter } from "./rate-limit.js";
+
+export const DAY = 86_400;
+
+const TENANT_ID = /^[a-z0-9][a-z0-9_-]{0,62}$/;
+export const isValidTenantId = (id: unknown): id is string => typeof id === "string" && TENANT_ID.test(id);
+
+export const addSeconds = (d: Date, s: number): Date => new Date(d.getTime() + s * 1000);
+
+export function toPublicUser(user: User): PublicUser {
+  const { passwordHash: _passwordHash, ...rest } = user;
+  return rest;
+}
+
+export interface KeywardInternals {
+  readonly config: KeywardConfig;
+  readonly adapter: DatabaseAdapter;
+  readonly defaultTenantId: string;
+  now(): Date;
+  /** Calls hooks.onEvent; errors thrown by the hook are swallowed. */
+  emit(event: KeywardEvent): Promise<void>;
+  /** Consumes every non-null key; throws RATE_LIMITED (and emits an event) when one is exhausted. Keys should include the tenant. */
+  rateLimit(action: RateLimitAction, keys: Array<string | null>, tenantId: string): Promise<void>;
+  /** Lazily built JWT service; rejects with CONFIG_ERROR when `jwt` is not configured or invalid. */
+  jwtService(): Promise<JwtService>;
+  /** Issuer for a tenant's tokens: the base issuer for the default tenant, `${issuer}/t/${id}` otherwise. Null without jwt config. */
+  issuerFor(tenantId: string): string | null;
+  crypto: {
+    generateId: (nowMs?: number) => string;
+    randomToken: (bytes?: number) => string;
+    sha256Hex: (s: string) => string;
+  };
+  /** Verifies the tenant exists (creating the default tenant on first use). Throws TENANT_NOT_FOUND. Positive results are cached. */
+  ensureTenant(tenantId: string): Promise<void>;
+  /** Drops the cached "exists" answer, e.g. after deleting a tenant. */
+  forgetTenant(tenantId: string): void;
+  /** Creates a session for an already authenticated user. No MFA gate, no event. */
+  createSessionFor(tenantId: string, user: User, amr: AuthMethod[], ctx?: RequestContext): Promise<SessionResult>;
+  /** Disabled-user check plus the MFA gate; see KeywardTenant.completeSignIn. */
+  completeSignIn(tenantId: string, userId: string, amr: AuthMethod[], ctx?: RequestContext): Promise<SignInResult>;
+}
+
+export function createInternals(config: KeywardConfig): KeywardInternals {
+  const adapter = config.adapter;
+  const now = config.now ?? (() => new Date());
+  const hooks = config.hooks ?? {};
+  const defaultTenantId = config.defaultTenantId ?? "default";
+  if (!isValidTenantId(defaultTenantId)) {
+    throw new KeywardError("CONFIG_ERROR", `Invalid defaultTenantId "${String(defaultTenantId)}"`);
+  }
+  const sessionTtl = config.session?.ttlSeconds ?? 30 * DAY;
+  const pendingTtl = config.mfa?.pendingTtlSeconds ?? 300;
+
+  // JWT: lazy so createKeyward stays synchronous and misconfiguration surfaces on use.
+  let jwtPromise: Promise<JwtService> | null = null;
+  if (config.jwt) {
+    jwtPromise = createJwtService(config.jwt, now);
+    jwtPromise.catch(() => undefined);
+  }
+
+  const limiter: RateLimiter | null =
+    config.rateLimit?.limiter === false ? null : (config.rateLimit?.limiter ?? memoryRateLimiter(now));
+
+  const verified = new Set<string>();
+  const pending = new Map<string, Promise<void>>();
+
+  const self: KeywardInternals = {
+    config,
+    adapter,
+    defaultTenantId,
+    now,
+
+    async emit(event) {
+      if (!hooks.onEvent) return;
+      try {
+        await hooks.onEvent(event);
+      } catch (err) {
+        console.warn("[keyward] onEvent hook threw:", err);
+      }
+    },
+
+    async rateLimit(action, keys, tenantId) {
+      if (!limiter) return;
+      const opts = config.rateLimit?.limits?.[action] ?? DEFAULT_LIMITS[action];
+      for (const key of keys) {
+        if (!key) continue;
+        const r = await limiter.consume(key, opts);
+        if (!r.allowed) {
+          await self.emit({ type: "rate_limited", tenantId, action, key });
+          throw new KeywardError("RATE_LIMITED", "Too many requests", { retryAfterSeconds: r.retryAfterSeconds });
+        }
+      }
+    },
+
+    async jwtService() {
+      if (!jwtPromise) throw new KeywardError("CONFIG_ERROR", "Token mode requires the `jwt` config option");
+      return jwtPromise;
+    },
+
+    issuerFor(tenantId) {
+      if (!config.jwt) return null;
+      const base = config.jwt.issuer;
+      return tenantId === defaultTenantId ? base : `${base.replace(/\/+$/, "")}/t/${tenantId}`;
+    },
+
+    crypto: { generateId, randomToken, sha256Hex },
+
+    async ensureTenant(tenantId) {
+      if (verified.has(tenantId)) return;
+      if (tenantId === defaultTenantId) {
+        let p = pending.get(tenantId);
+        if (!p) {
+          p = (async () => {
+            if (await adapter.getTenant(tenantId)) return;
+            const t = now();
+            try {
+              await adapter.createTenant({ id: tenantId, name: "Default", metadata: {}, createdAt: t, updatedAt: t });
+            } catch (e) {
+              if (!(e instanceof AdapterConflictError)) throw e; // created concurrently elsewhere
+            }
+          })().finally(() => pending.delete(tenantId));
+          pending.set(tenantId, p);
+        }
+        await p;
+      } else if (!isValidTenantId(tenantId) || !(await adapter.getTenant(tenantId))) {
+        throw new KeywardError("TENANT_NOT_FOUND", "Tenant not found");
+      }
+      verified.add(tenantId);
+    },
+
+    forgetTenant(tenantId) {
+      verified.delete(tenantId);
+    },
+
+    async createSessionFor(tenantId, user, amr, ctx = {}) {
+      const sessionToken = randomToken();
+      const t = now();
+      const session = await adapter.createSession({
+        id: generateId(t.getTime()),
+        userId: user.id,
+        tenantId,
+        tokenHash: sha256Hex(sessionToken),
+        amr: [...amr],
+        expiresAt: addSeconds(t, sessionTtl),
+        lastUsedAt: t,
+        ip: ctx.ip ?? null,
+        userAgent: ctx.userAgent ?? null,
+        createdAt: t,
+      });
+      return { user: toPublicUser(user), session, sessionToken };
+    },
+
+    async completeSignIn(tenantId, userId, amr, ctx = {}) {
+      const user = await adapter.getUserById(userId);
+      if (!user || user.tenantId !== tenantId) throw new KeywardError("USER_NOT_FOUND", "User not found");
+      if (user.disabledAt) throw new KeywardError("USER_DISABLED", "Account disabled");
+      if (user.mfaEnabled && !amr.includes("hwk")) {
+        const mfaToken = randomToken();
+        const t = now();
+        const expiresAt = addSeconds(t, pendingTtl);
+        await adapter.createVerificationToken({
+          id: generateId(t.getTime()),
+          tenantId,
+          identifier: user.id,
+          type: "mfa_pending",
+          tokenHash: sha256Hex(mfaToken),
+          data: { amr: [...amr] },
+          expiresAt,
+          createdAt: t,
+        });
+        const methods: MfaChallenge["methods"] = ["totp", "recovery_code"];
+        if ((await adapter.listPasskeysByUser(user.id)).length > 0) methods.push("passkey");
+        await self.emit({ type: "user.mfa_challenged", tenantId, userId: user.id });
+        return { mfaRequired: true, mfaToken, userId: user.id, methods, expiresAt };
+      }
+      const result = await self.createSessionFor(tenantId, user, amr, ctx);
+      await self.emit({ type: "user.signed_in", tenantId, userId: user.id, amr: [...amr], ctx });
+      return { mfaRequired: false, ...result };
+    },
+  };
+  return self;
+}
+
+// ── internal accessor (used by sibling entry points such as keyward/oauth) ──
+const INTERNALS = Symbol.for("keyward.internals");
+
+/** Attaches the internals as a non-enumerable symbol property. */
+export function attachInternals<T extends object>(api: T, internals: KeywardInternals): T {
+  Object.defineProperty(api, INTERNALS, { value: internals, enumerable: false, configurable: false, writable: false });
+  return api;
+}
+
+/** Internal access for modules that need the adapter (OAuth). Throws CONFIG_ERROR for objects not made by createKeyward. */
+export function getInternals(api: object): KeywardInternals {
+  const i = (api as Record<symbol, unknown> | null)?.[INTERNALS];
+  if (!i) throw new KeywardError("CONFIG_ERROR", "Expected an instance created by createKeyward()");
+  return i as KeywardInternals;
+}

@@ -1,4 +1,4 @@
-import type { Keyward, SessionResult } from "../config.js";
+import type { KeywardTenant, SignInResult } from "../config.js";
 import type { RequestContext } from "../types.js";
 
 /** Normalized profile every provider maps its user info into. */
@@ -69,10 +69,11 @@ export interface OAuthCallbackInput {
   nonce: string | null;
 }
 
-export interface OAuthCallbackResult extends SessionResult {
+/** A session, or an MfaChallenge when the user has MFA on (see SignInResult), plus what the provider said. */
+export type OAuthCallbackResult = SignInResult & {
   isNewUser: boolean;
   profile: OAuthProfile;
-}
+};
 
 export interface OAuthOptions {
   providers: OAuthProvider[];
@@ -99,4 +100,8 @@ export interface OAuth {
   unlinkAccount(userId: string, providerId: string): Promise<void>;
 }
 
-export type CreateOAuth = (auth: Keyward, options: OAuthOptions) => OAuth;
+/**
+ * `auth` is the root Keyward (default tenant) or `auth.tenant(id)`: the OAuth client is bound to that
+ * tenant, so identities, users and sessions it creates all live there.
+ */
+export type CreateOAuth = (auth: KeywardTenant, options: OAuthOptions) => OAuth;
