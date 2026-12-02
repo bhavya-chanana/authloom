@@ -437,6 +437,9 @@ export function postgresAdapter(opts: PostgresAdapterOptions): DatabaseAdapter {
         [codeHash, usedAt, familyId],
         mapAuthCode,
       ),
+    async invalidateAuthorizationCodesByUser(userId, usedAt) {
+      return (await q(`UPDATE ${T("authorization_codes")} SET used_at = $2 WHERE user_id = $1 AND used_at IS NULL`, [userId, usedAt])).rowCount ?? 0;
+    },
     async deleteExpiredAuthorizationCodes(now) {
       return (await q(`DELETE FROM ${T("authorization_codes")} WHERE expires_at <= $1`, [now])).rowCount ?? 0;
     },

@@ -348,6 +348,36 @@ describe("invitations.accept: existing user", () => {
     expect(await adapter.listAccountsByUser(attacker.user.id)).toEqual([]);
   });
 
+  it("revokes user-bound API keys and unused authorization codes of the unverified registrant", async () => {
+    const { acme, adapter, invites } = await withTenant();
+    const attacker = await acme.signUp({ email: "victim@acme.com", password: "attacker password 1" });
+    const { key } = await acme.apiKeys.create({ name: "mine", userId: attacker.user.id });
+    const svc = await acme.apiKeys.create({ name: "service" });
+    const t = new Date();
+    await adapter.createAuthorizationCode({
+      codeHash: "h1",
+      clientId: "c1",
+      userId: attacker.user.id,
+      tenantId: "acme",
+      redirectUri: "https://app.example/cb",
+      scope: "openid",
+      codeChallenge: "x",
+      codeChallengeMethod: "S256",
+      nonce: null,
+      authTime: t,
+      amr: ["pwd"],
+      expiresAt: new Date(t.getTime() + 60_000),
+      usedAt: null,
+      familyId: null,
+      createdAt: t,
+    });
+    await acme.invitations.create({ email: "victim@acme.com", roles: ["member"] });
+    await acme.invitations.accept(invites[0]!.token);
+    expect(await code(acme.apiKeys.verify(key))).toBe("INVALID_API_KEY");
+    expect(await code(acme.apiKeys.verify(svc.key))).toBe("ok"); // service keys are not the user's
+    expect((await adapter.getAuthorizationCode("h1"))!.usedAt).not.toBeNull();
+  });
+
   it("an unverified existing user may set a password at acceptance", async () => {
     const { acme, invites } = await withTenant();
     await acme.signUp({ email: "u@acme.com", password: "attacker password 1" });

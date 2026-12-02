@@ -520,6 +520,9 @@ export function mongodbAdapter(opts: MongodbAdapterOptions): DatabaseAdapter {
       );
       return d ? mapAuthCode(d) : null;
     },
+    async invalidateAuthorizationCodesByUser(userId, usedAt) {
+      return (await authCodes.updateMany({ userId, usedAt: null }, { $set: { usedAt: new Date(usedAt) } })).modifiedCount;
+    },
     async deleteExpiredAuthorizationCodes(now) {
       return (await authCodes.deleteMany({ expiresAt: { $lte: now } })).deletedCount;
     },

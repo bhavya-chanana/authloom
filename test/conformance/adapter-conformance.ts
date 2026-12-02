@@ -1071,6 +1071,22 @@ export function runAdapterConformance(
         const results = await Promise.all(Array.from({ length: 10 }, () => a.markAuthorizationCodeUsed(code.codeHash, at(1), id())));
         expect(results.filter((x) => x !== null)).toHaveLength(1);
       });
+      it("invalidateAuthorizationCodesByUser marks only that user's unused codes used", async () => {
+        const u = await user();
+        const other = await user();
+        const c = await client();
+        const used = await a.createAuthorizationCode(mkCode(u, c.id));
+        const fam = id();
+        await a.markAuthorizationCodeUsed(used.codeHash, at(1), fam);
+        const live = await a.createAuthorizationCode(mkCode(u, c.id));
+        const theirs = await a.createAuthorizationCode(mkCode(other, c.id));
+        expect(await a.invalidateAuthorizationCodesByUser(u.id, at(5))).toBe(1);
+        expect(await a.getAuthorizationCode(live.codeHash)).toMatchObject({ usedAt: at(5), familyId: null });
+        expect(await a.getAuthorizationCode(used.codeHash)).toMatchObject({ usedAt: at(1), familyId: fam });
+        expect((await a.getAuthorizationCode(theirs.codeHash))!.usedAt).toBeNull();
+        expect(await a.markAuthorizationCodeUsed(live.codeHash, at(6), id())).toBeNull();
+        expect(await a.invalidateAuthorizationCodesByUser(u.id, at(7))).toBe(0);
+      });
       it("deleteExpiredAuthorizationCodes removes expired codes and returns the count", async () => {
         const u = await user();
         const c = await client();

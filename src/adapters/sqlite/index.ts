@@ -496,6 +496,9 @@ export function sqliteAdapter(opts: SqliteAdapterOptions): DatabaseAdapter {
         [usedAt.getTime(), familyId, codeHash],
         mapAuthCode,
       ),
+    async invalidateAuthorizationCodesByUser(userId, usedAt) {
+      return write(`UPDATE ${T("authorization_codes")} SET used_at = ? WHERE user_id = ? AND used_at IS NULL`, [usedAt.getTime(), userId]);
+    },
     async deleteExpiredAuthorizationCodes(now) {
       return write(`DELETE FROM ${T("authorization_codes")} WHERE expires_at <= ?`, [now.getTime()]);
     },

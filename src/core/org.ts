@@ -189,4 +189,12 @@ export async function scrubUnverifiedCredentials(internals: AuthloomInternals, u
   await adapter.revokeRefreshTokensByUser(userId, internals.now());
   // A linked OAuth identity registered before the address was verified could sign the registrant straight back in.
   for (const a of await adapter.listAccountsByUser(userId)) await adapter.deleteAccount(a.id);
+  // Codes and user-bound API keys minted while the address was unproven would keep working otherwise.
+  await adapter.invalidateAuthorizationCodesByUser(userId, internals.now());
+  const user = await adapter.getUserById(userId);
+  if (user) {
+    for (const k of await adapter.listApiKeys(user.tenantId, { userId })) {
+      if (!k.revokedAt) await adapter.revokeApiKey(k.id, internals.now());
+    }
+  }
 }

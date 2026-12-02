@@ -170,6 +170,8 @@ export interface DatabaseAdapter {
    * Returns the updated code, or null if missing or already used.
    */
   markAuthorizationCodeUsed(codeHash: string, usedAt: Date, familyId: string | null): Promise<AuthorizationCode | null>;
+  /** Mark every unused code of the user used (familyId stays null), so none can be redeemed. Returns the number marked. */
+  invalidateAuthorizationCodesByUser(userId: string, usedAt: Date): Promise<number>;
   /** Housekeeping: delete codes with expiresAt <= now. Returns number deleted. */
   deleteExpiredAuthorizationCodes(now: Date): Promise<number>;
   /** Insert or replace the consent for (userId, clientId). On replace, scopes and updatedAt change and createdAt is kept. */

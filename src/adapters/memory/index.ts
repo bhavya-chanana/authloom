@@ -462,6 +462,16 @@ export function memoryAdapter(): DatabaseAdapter {
       c.familyId = familyId;
       return clone(c);
     },
+    async invalidateAuthorizationCodesByUser(userId, usedAt) {
+      let n = 0;
+      for (const c of codes.values()) {
+        if (c.userId === userId && !c.usedAt) {
+          c.usedAt = clone(usedAt);
+          n++;
+        }
+      }
+      return n;
+    },
     async deleteExpiredAuthorizationCodes(now) {
       let n = 0;
       for (const [k, c] of codes) {
