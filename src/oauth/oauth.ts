@@ -1,0 +1,407 @@
+import * as o from "oauth4webapi";
+import { AdapterConflictError } from "../adapter.js";
+import type { Keyward } from "../config.js";
+import { generateId } from "../core/crypto.js";
+import { normalizeEmail, isValidEmail } from "../core/email.js";
+import { KeywardError } from "../errors.js";
+import type { Account, RequestContext, User } from "../types.js";
+import { jwtVerify, createRemoteJWKSet, customFetch as joseCustomFetch, decodeJwt } from "jose";
+import { isMultiTenantMicrosoftIssuer, MICROSOFT_LOGIN_HOST } from "./providers.js";
+import type {
+  AuthorizationRequest,
+  CreateOAuth,
+  OAuth,
+  OAuthCallbackInput,
+  OAuthCallbackResult,
+  OAuthProfile,
+  OAuthProvider,
+  OAuthTokens,
+} from "./types.js";
+
+const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ISS_PARAM = new RegExp(`^${MICROSOFT_LOGIN_HOST.replace(/\./g, "\\.")}/[0-9a-f-]{36}/v2\\.0$`, "i");
+const MS_TEMPLATE_ISSUER = `${MICROSOFT_LOGIN_HOST}/{tenantid}/v2.0`;
+const ASYMMETRIC_ALGS = /^(RS|PS|ES)(256|384|512)$|^EdDSA$/;
+
+interface Exchange {
+  profile: OAuthProfile;
+  tokens: OAuthTokens;
+}
+
+const truthy = (v: unknown): boolean => v === true || v === "true" || v === 1 || v === "1";
+const str = (v: unknown): string | null => (typeof v === "string" && v.length > 0 ? v : null);
+
+export const createOAuth: CreateOAuth = (auth: Keyward, options) => {
+  const adapter = auth.adapter;
+  const fetchImpl = options.fetch;
+  const allowInsecure = options.allowInsecureRequests === true;
+  const linking = options.accountLinking ?? "verified-email";
+  const storeTokens = options.storeTokens === true;
+
+  const providers = new Map<string, OAuthProvider>();
+  for (const p of options.providers) {
+    if (providers.has(p.id)) throw new KeywardError("CONFIG_ERROR", `Duplicate OAuth provider id "${p.id}"`);
+    if (p.type === "oidc" && !p.issuer) throw new KeywardError("CONFIG_ERROR", `OIDC provider "${p.id}" needs an issuer`);
+    if (p.type === "oauth2" && (!p.authorizationEndpoint || !p.tokenEndpoint || !p.getProfile)) {
+      throw new KeywardError("CONFIG_ERROR", `OAuth2 provider "${p.id}" needs authorizationEndpoint, tokenEndpoint and getProfile`);
+    }
+    providers.set(p.id, p);
+  }
+
+  const httpOptions = () => {
+    const opts: Record<symbol, unknown> = {};
+    if (fetchImpl) opts[o.customFetch] = fetchImpl;
+    if (allowInsecure) opts[o.allowInsecureRequests] = true;
+    return opts as never;
+  };
+  const doFetch: typeof fetch = (input, init) => (fetchImpl ?? fetch)(input, init);
+
+  function getProvider(id: string): OAuthProvider {
+    const p = typeof id === "string" ? providers.get(id) : undefined;
+    if (!p) throw new KeywardError("OAUTH_ERROR", "Unknown OAuth provider");
+    return p;
+  }
+
+  /** Never leak secrets or provider-supplied free text; keep messages short and actionable. */
+  function toError(err: unknown, provider: OAuthProvider): KeywardError {
+    if (err instanceof KeywardError) return err;
+    let msg = "OAuth request failed";
+    if (err instanceof o.AuthorizationResponseError) {
+      msg = `Authorization failed: ${str(err.error) ?? "unknown_error"}`;
+    } else if (err instanceof o.ResponseBodyError) {
+      msg = `Token endpoint error: ${str(err.error) ?? "unknown_error"}`;
+    } else if (err instanceof o.OperationProcessingError) {
+      msg = `OAuth validation failed: ${err.message}`;
+    } else if (err instanceof Error && /^JOSE|^JWT|^JWS|^JWK/.test(err.name + (err as { code?: string }).code)) {
+      msg = `ID token validation failed: ${err.message}`;
+    } else if (err instanceof o.WWWAuthenticateChallengeError) {
+      msg = "Provider rejected the access token";
+    }
+    const secret = provider.config.clientSecret;
+    if (secret) msg = msg.split(secret).join("[redacted]");
+    return new KeywardError("OAUTH_ERROR", msg);
+  }
+
+  // ── discovery (cached per provider) ──
+  const asCache = new Map<string, Promise<o.AuthorizationServer>>();
+  function getServer(p: OAuthProvider): Promise<o.AuthorizationServer> {
+    let cached = asCache.get(p.id);
+    if (!cached) {
+      cached = discover(p);
+      asCache.set(p.id, cached);
+      cached.catch(() => asCache.delete(p.id));
+    }
+    return cached;
+  }
+  async function discover(p: OAuthProvider): Promise<o.AuthorizationServer> {
+    if (p.type === "oauth2") {
+      return {
+        issuer: new URL(p.tokenEndpoint!).origin,
+        authorization_endpoint: p.authorizationEndpoint!,
+        token_endpoint: p.tokenEndpoint!,
+      };
+    }
+    const issuer = new URL(p.issuer!);
+    const res = await o.discoveryRequest(issuer, { algorithm: "oidc", ...(httpOptions() as object) });
+    if (isMultiTenantMicrosoftIssuer(p.issuer)) {
+      // Discovery for the multi-tenant endpoints advertises a literal "{tenantid}" template issuer.
+      // Require exactly that template; the real issuer is derived per token (see tenantServer).
+      if (res.status !== 200) throw new KeywardError("OAUTH_ERROR", "OIDC discovery failed");
+      const doc = (await res.json()) as o.AuthorizationServer;
+      if (doc.issuer !== MS_TEMPLATE_ISSUER) throw new KeywardError("OAUTH_ERROR", "Unexpected issuer in discovery document");
+      return doc;
+    }
+    return o.processDiscoveryResponse(issuer, res);
+  }
+
+  /** Multi-tenant Entra only: pin the expected issuer to the tenant in the token, which must be a GUID. */
+  function tenantServer(as: o.AuthorizationServer, tid: unknown): o.AuthorizationServer {
+    if (typeof tid !== "string" || !GUID.test(tid)) throw new KeywardError("OAUTH_ERROR", "ID token has no valid tenant id");
+    return { ...as, issuer: `${MICROSOFT_LOGIN_HOST}/${tid.toLowerCase()}/v2.0` };
+  }
+
+  const jwksCache = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
+  function jwksFor(p: OAuthProvider, as: o.AuthorizationServer) {
+    let jwks = jwksCache.get(p.id);
+    if (!jwks) {
+      if (!as.jwks_uri) throw new KeywardError("OAUTH_ERROR", "Provider has no jwks_uri");
+      jwks = createRemoteJWKSet(new URL(as.jwks_uri), fetchImpl ? { [joseCustomFetch]: fetchImpl as never } : {});
+      jwksCache.set(p.id, jwks);
+    }
+    return jwks;
+  }
+
+  const clientFor = (p: OAuthProvider): o.Client => ({ client_id: p.config.clientId });
+  const clientAuthFor = (p: OAuthProvider): o.ClientAuth =>
+    p.config.clientSecret ? o.ClientSecretPost(p.config.clientSecret) : o.None();
+
+  function scopesFor(p: OAuthProvider): string {
+    return [...new Set([...p.defaultScopes, ...(p.config.scopes ?? [])])].join(" ");
+  }
+
+  async function createAuthorizationRequest(providerId: string): Promise<AuthorizationRequest> {
+    const p = getProvider(providerId);
+    try {
+      const as = await getServer(p);
+      if (!as.authorization_endpoint) throw new KeywardError("OAUTH_ERROR", "Provider has no authorization endpoint");
+      const codeVerifier = o.generateRandomCodeVerifier();
+      const state = o.generateRandomState();
+      const nonce = p.type === "oidc" ? o.generateRandomNonce() : null;
+      const url = new URL(as.authorization_endpoint);
+      // Provider-specific extras go first so they can never override the security parameters.
+      for (const [k, v] of Object.entries(p.authorizationParams ?? {})) url.searchParams.set(k, v);
+      url.searchParams.set("client_id", p.config.clientId);
+      url.searchParams.set("redirect_uri", p.config.redirectUri);
+      url.searchParams.set("response_type", "code");
+      url.searchParams.set("scope", scopesFor(p));
+      url.searchParams.set("state", state);
+      url.searchParams.set("code_challenge", await o.calculatePKCECodeChallenge(codeVerifier));
+      url.searchParams.set("code_challenge_method", "S256");
+      if (nonce) url.searchParams.set("nonce", nonce);
+      return { url: url.toString(), state, codeVerifier, nonce };
+    } catch (err) {
+      throw toError(err, p);
+    }
+  }
+
+  async function claimsToProfile(
+    p: OAuthProvider,
+    as: o.AuthorizationServer,
+    claims: o.IDToken,
+    tokens: o.TokenEndpointResponse,
+  ): Promise<OAuthProfile> {
+    let data: Record<string, unknown> = { ...claims };
+    if (!str(data.email) && as.userinfo_endpoint && tokens.access_token) {
+      const res = await o.userInfoRequest(as, clientFor(p), tokens.access_token, httpOptions());
+      const info = await o.processUserInfoResponse(as, clientFor(p), claims.sub, res);
+      data = { ...info, ...data, email: info.email, email_verified: info.email_verified };
+    }
+    const fromMicrosoft = !!as.issuer.startsWith(`${MICROSOFT_LOGIN_HOST}/`);
+    const email = str(data.email);
+    return {
+      id: claims.sub,
+      email,
+      // Entra's `email` claim is not proof of ownership: only xms_edov (or an explicit email_verified) counts.
+      emailVerified: !!email && (truthy(data.email_verified) || (fromMicrosoft && truthy(data.xms_edov))),
+      name: str(data.name),
+      image: str(data.picture),
+      raw: data,
+    };
+  }
+
+  /** Completes the code exchange and returns the validated profile + tokens. */
+  async function exchange(p: OAuthProvider, input: OAuthCallbackInput): Promise<Exchange> {
+    try {
+      if (!input || typeof input.expectedState !== "string" || !input.expectedState) {
+        throw new KeywardError("OAUTH_ERROR", "Missing expected state");
+      }
+      if (typeof input.codeVerifier !== "string" || !input.codeVerifier) {
+        throw new KeywardError("OAUTH_ERROR", "Missing code verifier");
+      }
+      const isOidc = p.type === "oidc";
+      if (isOidc && !input.nonce) throw new KeywardError("OAUTH_ERROR", "Missing nonce");
+
+      let as = await getServer(p);
+      const client = clientFor(p);
+      let callback: URL;
+      try {
+        callback = new URL(input.callbackUrl);
+      } catch {
+        throw new KeywardError("OAUTH_ERROR", "Invalid callback URL");
+      }
+
+      const multiTenant = isMultiTenantMicrosoftIssuer(p.issuer);
+      if (multiTenant) {
+        const iss = callback.searchParams.get("iss");
+        if (iss !== null) {
+          if (!ISS_PARAM.test(iss)) throw new KeywardError("OAUTH_ERROR", "Unexpected issuer in callback");
+          as = { ...as, issuer: iss.toLowerCase() };
+        }
+      }
+      const params = o.validateAuthResponse(as, client, callback, input.expectedState);
+
+      const response = await o.authorizationCodeGrantRequest(
+        as,
+        client,
+        clientAuthFor(p),
+        params,
+        p.config.redirectUri,
+        input.codeVerifier,
+        httpOptions(),
+      );
+
+      if (multiTenant) {
+        let tid: unknown;
+        try {
+          const body = (await response.clone().json()) as { id_token?: unknown };
+          // Unverified peek, used only to pick the expected issuer. The signed iss must equal it.
+          tid = typeof body.id_token === "string" ? decodeJwt(body.id_token).tid : undefined;
+        } catch {
+          tid = undefined;
+        }
+        as = tenantServer(await getServer(p), tid);
+      }
+
+      const result = await o.processAuthorizationCodeResponse(as, client, response, {
+        expectedNonce: isOidc ? input.nonce! : o.expectNoNonce,
+        requireIdToken: isOidc,
+      });
+
+      const tokens: OAuthTokens = {
+        accessToken: result.access_token,
+        refreshToken: result.refresh_token ?? null,
+        idToken: result.id_token ?? null,
+        expiresAt: typeof result.expires_in === "number" ? new Date(Date.now() + result.expires_in * 1000) : null,
+        scope: result.scope ?? null,
+      };
+
+      let profile: OAuthProfile;
+      if (isOidc) {
+        const claims = o.getValidatedIdTokenClaims(result);
+        if (!claims || !claims.sub || !tokens.idToken) throw new KeywardError("OAUTH_ERROR", "ID token missing");
+        // oauth4webapi trusts the TLS channel for the ID token signature; verify it against the JWKS as well.
+        const algs = (as.id_token_signing_alg_values_supported ?? ["RS256"]).filter((a) => ASYMMETRIC_ALGS.test(a));
+        await jwtVerify(tokens.idToken, jwksFor(p, as), {
+          issuer: as.issuer,
+          audience: p.config.clientId,
+          algorithms: algs,
+        });
+        profile = p.getProfile ? await p.getProfile(tokens, { fetch: doFetch }) : await claimsToProfile(p, as, claims, result);
+      } else {
+        profile = await p.getProfile!(tokens, { fetch: doFetch });
+      }
+      if (!profile || typeof profile.id !== "string" || !profile.id) throw new KeywardError("OAUTH_ERROR", "Provider returned no user id");
+      return { profile, tokens };
+    } catch (err) {
+      throw toError(err, p);
+    }
+  }
+
+  // TODO(security): provider tokens are stored as-is when storeTokens is true. Encryption at rest with an
+  // app key (SPEC P2.5) is planned; until then leave storeTokens off unless the database itself is encrypted.
+  const tokenFields = (t: OAuthTokens) => ({ accessToken: t.accessToken, refreshToken: t.refreshToken, expiresAt: t.expiresAt, scope: t.scope });
+
+  async function createAccountRow(userId: string, p: OAuthProvider, x: Exchange): Promise<Account> {
+    const t = new Date();
+    try {
+      return await adapter.createAccount({
+        id: generateId(t.getTime()),
+        userId,
+        provider: p.id,
+        providerAccountId: x.profile.id,
+        accessToken: null,
+        refreshToken: null,
+        expiresAt: null,
+        scope: null,
+        ...(storeTokens ? tokenFields(x.tokens) : {}),
+        createdAt: t,
+      });
+    } catch (err) {
+      if (err instanceof AdapterConflictError) throw new KeywardError("ACCOUNT_LINK_DENIED", "Identity is already linked");
+      throw err;
+    }
+  }
+
+  async function refreshStoredTokens(acc: Account, x: Exchange): Promise<void> {
+    if (!storeTokens) return;
+    await adapter.updateAccount(acc.id, {
+      ...tokenFields(x.tokens),
+      refreshToken: x.tokens.refreshToken ?? acc.refreshToken,
+    });
+  }
+
+  async function handleCallback(providerId: string, input: OAuthCallbackInput, ctx?: RequestContext): Promise<OAuthCallbackResult> {
+    const p = getProvider(providerId);
+    const x = await exchange(p, input);
+    const { profile } = x;
+
+    // a) known identity
+    const existing = await adapter.getAccount(p.id, profile.id);
+    if (existing) {
+      const user = await adapter.getUserById(existing.userId);
+      if (!user) throw new KeywardError("USER_NOT_FOUND", "User not found");
+      if (user.disabledAt) throw new KeywardError("USER_DISABLED", "Account disabled");
+      await refreshStoredTokens(existing, x);
+      const session = await auth.createSession(user.id, ctx);
+      return { ...session, isNewUser: false, profile };
+    }
+
+    // b/c) new identity: needs a usable email
+    const email = profile.email ? normalizeEmail(profile.email) : null;
+    if (!email || !isValidEmail(email)) throw new KeywardError("OAUTH_ERROR", "email required: the provider returned no usable email address");
+
+    const byEmail = await adapter.getUserByEmail(email);
+    if (byEmail) {
+      if (linking === "never" || !profile.emailVerified) {
+        throw new KeywardError("ACCOUNT_LINK_DENIED", "An account with this email already exists; sign in and link this provider from settings");
+      }
+      if (byEmail.disabledAt) throw new KeywardError("USER_DISABLED", "Account disabled");
+      if (!byEmail.emailVerifiedAt) {
+        // Pre-hijack defence: someone may have registered this address with a password before its owner
+        // proved control of it. The provider has now verified the address, so mark it verified, but drop the
+        // unverified password and every existing credential so the registrant loses access.
+        await adapter.updateUser(byEmail.id, { emailVerifiedAt: new Date(), passwordHash: null, updatedAt: new Date() });
+        await auth.signOutEverywhere(byEmail.id);
+      }
+      await createAccountRow(byEmail.id, p, x);
+      const session = await auth.createSession(byEmail.id, ctx);
+      return { ...session, isNewUser: false, profile };
+    }
+
+    const t = new Date();
+    let user: User;
+    try {
+      user = await adapter.createUser({
+        id: generateId(t.getTime()),
+        email,
+        emailVerifiedAt: profile.emailVerified ? t : null,
+        passwordHash: null,
+        name: profile.name,
+        image: profile.image,
+        metadata: {},
+        disabledAt: null,
+        createdAt: t,
+        updatedAt: t,
+      });
+    } catch (err) {
+      if (err instanceof AdapterConflictError) throw new KeywardError("ACCOUNT_LINK_DENIED", "An account with this email already exists");
+      throw err;
+    }
+    await createAccountRow(user.id, p, x);
+    const session = await auth.createSession(user.id, ctx);
+    return { ...session, isNewUser: true, profile };
+  }
+
+  async function linkAccount(userId: string, providerId: string, input: OAuthCallbackInput): Promise<OAuthProfile> {
+    const p = getProvider(providerId);
+    const user = await adapter.getUserById(userId);
+    if (!user) throw new KeywardError("USER_NOT_FOUND", "User not found");
+    const x = await exchange(p, input);
+    const existing = await adapter.getAccount(p.id, x.profile.id);
+    if (existing) {
+      if (existing.userId !== userId) throw new KeywardError("ACCOUNT_LINK_DENIED", "This identity is linked to another user");
+      await refreshStoredTokens(existing, x);
+      return x.profile;
+    }
+    const mine = (await adapter.listAccountsByUser(userId)).filter((a) => a.provider === p.id);
+    if (mine.length > 0) throw new KeywardError("ACCOUNT_LINK_DENIED", `A different ${p.name} account is already linked; unlink it first`);
+    await createAccountRow(userId, p, x);
+    return x.profile;
+  }
+
+  async function unlinkAccount(userId: string, providerId: string): Promise<void> {
+    const p = getProvider(providerId);
+    const user = await adapter.getUserById(userId);
+    if (!user) throw new KeywardError("USER_NOT_FOUND", "User not found");
+    const accounts = await adapter.listAccountsByUser(userId);
+    const targets = accounts.filter((a) => a.provider === p.id);
+    if (targets.length === 0) return;
+    if (!user.passwordHash && accounts.length === targets.length) {
+      throw new KeywardError("ACCOUNT_LINK_DENIED", "Cannot unlink the only way to sign in; set a password or link another provider first");
+    }
+    for (const a of targets) await adapter.deleteAccount(a.id);
+  }
+
+  const api: OAuth = { getProvider, createAuthorizationRequest, handleCallback, linkAccount, unlinkAccount };
+  return api;
+};

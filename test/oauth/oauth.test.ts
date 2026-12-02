@@ -1,0 +1,456 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { memoryAdapter } from "../../src/adapters/memory/index.js";
+import { createKeyward } from "../../src/index.js";
+import type { Keyward } from "../../src/index.js";
+import { createOAuth, github, microsoft, oidc } from "../../src/oauth/index.js";
+import type { OAuth, OAuthCallbackInput, OAuthOptions, OAuthProvider } from "../../src/oauth/index.js";
+import { startFakeProvider, type CodeOptions, type FakeProvider } from "./fake-provider.js";
+
+const REDIRECT = "https://app.test/auth/callback";
+const PW = "correct horse battery";
+const TID = "11111111-2222-3333-4444-555555555555";
+const code = (p: Promise<unknown>) => p.then(() => "ok", (e: { code?: string }) => e.code);
+const message = (p: Promise<unknown>) => p.then(() => "", (e: Error) => e.message);
+
+let fake: FakeProvider;
+beforeAll(async () => void (fake = await startFakeProvider("ES256")));
+afterAll(async () => fake.close());
+
+function setup(over: Partial<OAuthOptions> = {}, extraProviders: OAuthProvider[] = []) {
+  const adapter = memoryAdapter();
+  const auth: Keyward = createKeyward({ adapter, rateLimit: { limiter: false } });
+  const providers = [
+    oidc({ id: "fake", name: "Fake", issuer: fake.issuer, clientId: fake.clientId, clientSecret: fake.clientSecret, redirectUri: REDIRECT, scopes: ["offline"] }),
+    ...extraProviders,
+  ];
+  const oauth: OAuth = createOAuth(auth, { providers, allowInsecureRequests: true, fetch: fake.fetch, ...over });
+  /** Runs the whole dance up to a callback input. */
+  async function begin(providerId: string, opts?: CodeOptions) {
+    const req = await oauth.createAuthorizationRequest(providerId);
+    const c = fake.issueCode(req.url, opts);
+    const input: OAuthCallbackInput = {
+      callbackUrl: `${REDIRECT}?code=${c}&state=${req.state}`,
+      expectedState: req.state,
+      codeVerifier: req.codeVerifier,
+      nonce: req.nonce,
+    };
+    return { req, input, code: c };
+  }
+  const login = async (opts?: CodeOptions, providerId = "fake") => oauth.handleCallback(providerId, (await begin(providerId, opts)).input);
+  return { auth, adapter, oauth, begin, login };
+}
+
+const alice = { sub: "g-1", email: "Alice@Example.com", email_verified: true, name: "Alice", picture: "https://img.test/a.png" };
+
+describe("authorization request", () => {
+  it("builds a PKCE S256 + state + nonce request with scopes and redirect_uri", async () => {
+    const { oauth } = setup();
+    const r = await oauth.createAuthorizationRequest("fake");
+    const u = new URL(r.url);
+    expect(u.origin + u.pathname).toBe(`${fake.base}/authorize`);
+    const p = u.searchParams;
+    expect(p.get("response_type")).toBe("code");
+    expect(p.get("client_id")).toBe(fake.clientId);
+    expect(p.get("redirect_uri")).toBe(REDIRECT);
+    expect(p.get("scope")?.split(" ")).toEqual(["openid", "email", "profile", "offline"]);
+    expect(p.get("code_challenge_method")).toBe("S256");
+    expect(p.get("code_challenge")).toMatch(/^[\w-]{43}$/);
+    expect(p.get("code_challenge")).not.toBe(r.codeVerifier);
+    expect(p.get("state")).toBe(r.state);
+    expect(p.get("nonce")).toBe(r.nonce);
+    expect(r.nonce).toBeTruthy();
+    const r2 = await oauth.createAuthorizationRequest("fake");
+    expect(r2.state).not.toBe(r.state);
+    expect(r2.codeVerifier).not.toBe(r.codeVerifier);
+  });
+  it("authorizationParams cannot override security params", async () => {
+    const base = oidc({ id: "x", issuer: fake.issuer, clientId: "c", redirectUri: REDIRECT });
+    const p = { ...base, authorizationParams: { prompt: "consent", state: "evil", code_challenge_method: "plain" } };
+    const { oauth } = setup({}, [p]);
+    const r = await oauth.createAuthorizationRequest("x");
+    const sp = new URL(r.url).searchParams;
+    expect(sp.get("prompt")).toBe("consent");
+    expect(sp.get("state")).toBe(r.state);
+    expect(sp.get("code_challenge_method")).toBe("S256");
+  });
+  it("rejects unknown providers and bad provider config", async () => {
+    const { oauth, auth } = setup();
+    expect(await code(oauth.createAuthorizationRequest("nope"))).toBe("OAUTH_ERROR");
+    const bad = { ...github({ clientId: "c", redirectUri: REDIRECT }), getProfile: undefined };
+    expect(() => createOAuth(auth, { providers: [bad] })).toThrow(/getProfile/);
+    const dup = oidc({ id: "a", issuer: fake.issuer, clientId: "c", redirectUri: REDIRECT });
+    expect(() => createOAuth(auth, { providers: [dup, dup] })).toThrow(/Duplicate/);
+  });
+  it("caches discovery per provider", async () => {
+    const hits: string[] = [];
+    const { oauth } = setup({ fetch: ((i: string | URL | Request, init?: RequestInit) => (hits.push(String(i)), fake.fetch(i, init))) as typeof fetch });
+    await oauth.createAuthorizationRequest("fake");
+    await oauth.createAuthorizationRequest("fake");
+    expect(hits.filter((h) => h.includes("openid-configuration"))).toHaveLength(1);
+  });
+});
+
+describe("handleCallback: sign-in and sign-up", () => {
+  it("creates a new user from a verified email", async () => {
+    const s = setup();
+    const r = await s.oauth.handleCallback("fake", (await s.begin("fake", { claims: alice })).input, { ip: "9.9.9.9", userAgent: "ua" });
+    expect(r.isNewUser).toBe(true);
+    expect(r.user).toMatchObject({ email: "alice@example.com", name: "Alice", image: "https://img.test/a.png" });
+    expect(r.user.emailVerifiedAt).toBeInstanceOf(Date);
+    expect(r.user).not.toHaveProperty("passwordHash");
+    expect(r.profile).toMatchObject({ id: "g-1", emailVerified: true });
+    expect(r.session).toMatchObject({ ip: "9.9.9.9", userAgent: "ua" });
+    expect((await s.auth.validateSession(r.sessionToken))?.user.id).toBe(r.user.id);
+    const stored = await s.adapter.getUserById(r.user.id);
+    expect(stored?.passwordHash).toBeNull();
+    const acc = await s.adapter.getAccount("fake", "g-1");
+    expect(acc).toMatchObject({ userId: r.user.id, provider: "fake" });
+  });
+  it("sends the client secret and PKCE verifier to the token endpoint", async () => {
+    const s = setup();
+    const before = fake.tokenRequests.length;
+    const b = await s.begin("fake", { claims: alice });
+    await s.oauth.handleCallback("fake", b.input);
+    const t = fake.tokenRequests[before]!;
+    expect(t).toMatchObject({ grant_type: "authorization_code", code_verifier: b.req.codeVerifier, client_secret: fake.clientSecret, redirect_uri: REDIRECT });
+  });
+  it("public clients (no secret) send none", async () => {
+    const pub = oidc({ id: "pub", issuer: fake.issuer, clientId: fake.clientId, redirectUri: REDIRECT });
+    const s = setup({}, [pub]);
+    const before = fake.tokenRequests.length;
+    await s.login({ claims: alice }, "pub");
+    expect(fake.tokenRequests[before]).not.toHaveProperty("client_secret");
+  });
+  it("leaves emailVerifiedAt null when the provider does not verify the email", async () => {
+    const r = await setup().login({ claims: { ...alice, email_verified: false } });
+    expect(r.isNewUser).toBe(true);
+    expect(r.user.emailVerifiedAt).toBeNull();
+    expect(r.profile.emailVerified).toBe(false);
+  });
+  it("signs a returning identity into the same user", async () => {
+    const s = setup();
+    const first = await s.login({ claims: alice });
+    const second = await s.login({ claims: { ...alice, email: "changed@example.com" } });
+    expect(second.isNewUser).toBe(false);
+    expect(second.user.id).toBe(first.user.id);
+    expect(second.sessionToken).not.toBe(first.sessionToken);
+  });
+  it("rejects a disabled user", async () => {
+    const s = setup();
+    const first = await s.login({ claims: alice });
+    await s.adapter.updateUser(first.user.id, { disabledAt: new Date() });
+    expect(await code(s.login({ claims: alice }))).toBe("USER_DISABLED");
+  });
+  it("requires an email for a new user", async () => {
+    const s = setup();
+    const msg = await message(s.login({ claims: { sub: "no-email" } }));
+    expect(msg).toMatch(/email required/);
+    expect(await code(s.login({ claims: { sub: "no-email" } }))).toBe("OAUTH_ERROR");
+    expect(await s.adapter.getAccount("fake", "no-email")).toBeNull();
+  });
+  it("falls back to userinfo for a missing email", async () => {
+    const r = await setup().login({ claims: { sub: "sub-1" }, userinfo: { email: "ui@example.com", email_verified: true } });
+    expect(r.user.email).toBe("ui@example.com");
+    expect(r.user.emailVerifiedAt).not.toBeNull();
+  });
+  it("an existing identity can sign in without an email", async () => {
+    const s = setup();
+    await s.login({ claims: alice });
+    const r = await s.login({ claims: { sub: "g-1" }, userinfo: {} });
+    expect(r.isNewUser).toBe(false);
+  });
+});
+
+describe("account linking by email", () => {
+  it("links to an existing verified-email user", async () => {
+    const s = setup();
+    const u = await s.auth.signUp({ email: "alice@example.com", password: PW });
+    await s.adapter.updateUser(u.user.id, { emailVerifiedAt: new Date() });
+    const r = await s.login({ claims: alice });
+    expect(r.isNewUser).toBe(false);
+    expect(r.user.id).toBe(u.user.id);
+    expect((await s.adapter.getAccount("fake", "g-1"))?.userId).toBe(u.user.id);
+    // password still works
+    await s.auth.signIn({ email: "alice@example.com", password: PW });
+  });
+  it("pre-hijack defence: unverified password registration loses its password and sessions on link", async () => {
+    const s = setup();
+    const squatter = await s.auth.signUp({ email: "alice@example.com", password: PW });
+    const r = await s.login({ claims: alice });
+    expect(r.user.id).toBe(squatter.user.id);
+    expect(r.user.emailVerifiedAt).not.toBeNull();
+    expect((await s.adapter.getUserById(r.user.id))?.passwordHash).toBeNull();
+    expect(await s.auth.validateSession(squatter.sessionToken)).toBeNull();
+    expect(await code(s.auth.signIn({ email: "alice@example.com", password: PW }))).toBe("INVALID_CREDENTIALS");
+    expect(await s.auth.validateSession(r.sessionToken)).not.toBeNull();
+  });
+  it("denies linking on an unverified provider email", async () => {
+    const s = setup();
+    await s.auth.signUp({ email: "alice@example.com", password: PW });
+    expect(await code(s.login({ claims: { ...alice, email_verified: false } }))).toBe("ACCOUNT_LINK_DENIED");
+    expect(await s.adapter.getAccount("fake", "g-1")).toBeNull();
+  });
+  it('accountLinking "never" denies even verified emails', async () => {
+    const s = setup({ accountLinking: "never" });
+    await s.auth.signUp({ email: "alice@example.com", password: PW });
+    expect(await code(s.login({ claims: alice }))).toBe("ACCOUNT_LINK_DENIED");
+  });
+  it("does not link to a disabled user", async () => {
+    const s = setup();
+    const u = await s.auth.signUp({ email: "alice@example.com", password: PW });
+    await s.adapter.updateUser(u.user.id, { disabledAt: new Date() });
+    expect(await code(s.login({ claims: alice }))).toBe("USER_DISABLED");
+  });
+});
+
+describe("callback validation failures", () => {
+  it("rejects a state mismatch", async () => {
+    const s = setup();
+    const b = await s.begin("fake", { claims: alice });
+    const bad = { ...b.input, expectedState: "something-else" };
+    expect(await code(s.oauth.handleCallback("fake", bad))).toBe("OAUTH_ERROR");
+  });
+  it("rejects a missing state / verifier / nonce", async () => {
+    const s = setup();
+    const b = await s.begin("fake", { claims: alice });
+    expect(await code(s.oauth.handleCallback("fake", { ...b.input, expectedState: "" }))).toBe("OAUTH_ERROR");
+    expect(await code(s.oauth.handleCallback("fake", { ...b.input, codeVerifier: "" }))).toBe("OAUTH_ERROR");
+    expect(await code(s.oauth.handleCallback("fake", { ...b.input, nonce: null }))).toBe("OAUTH_ERROR");
+    expect(await code(s.oauth.handleCallback("fake", { ...b.input, callbackUrl: "not a url" }))).toBe("OAUTH_ERROR");
+  });
+  it("maps an error=access_denied callback to OAUTH_ERROR without echoing provider text", async () => {
+    const s = setup();
+    const b = await s.begin("fake");
+    const input = { ...b.input, callbackUrl: `${REDIRECT}?error=access_denied&error_description=${encodeURIComponent("<script>")}&state=${b.req.state}` };
+    const err = await s.oauth.handleCallback("fake", input).catch((e: Error & { code: string }) => e);
+    expect((err as { code: string }).code).toBe("OAUTH_ERROR");
+    expect((err as Error).message).toContain("access_denied");
+    expect((err as Error).message).not.toContain("script");
+  });
+  it("rejects a wrong nonce (caller side and provider side)", async () => {
+    const s = setup();
+    const b = await s.begin("fake", { claims: alice });
+    expect(await code(s.oauth.handleCallback("fake", { ...b.input, nonce: "other" }))).toBe("OAUTH_ERROR");
+    expect(await code(s.login({ claims: alice, mode: "wrong-nonce" }))).toBe("OAUTH_ERROR");
+  });
+  it("rejects a bad code_verifier", async () => {
+    const s = setup();
+    const b = await s.begin("fake", { claims: alice });
+    expect(await code(s.oauth.handleCallback("fake", { ...b.input, codeVerifier: "x".repeat(43) }))).toBe("OAUTH_ERROR");
+  });
+  it("rejects a replayed code", async () => {
+    const s = setup();
+    const b = await s.begin("fake", { claims: alice });
+    await s.oauth.handleCallback("fake", b.input);
+    expect(await code(s.oauth.handleCallback("fake", b.input))).toBe("OAUTH_ERROR");
+  });
+  it("rejects an ID token signed by an unknown key, an expired one, and the wrong audience", async () => {
+    const s = setup();
+    expect(await message(s.login({ claims: alice, mode: "wrong-key" }))).toMatch(/ID token validation failed/);
+    expect(await code(s.login({ claims: alice, mode: "expired" }))).toBe("OAUTH_ERROR");
+    expect(await code(s.login({ claims: alice, mode: "wrong-audience" }))).toBe("OAUTH_ERROR");
+    expect(await code(s.login({ claims: { ...alice, iss: "https://evil.test" } }))).toBe("OAUTH_ERROR");
+    expect(await s.adapter.getAccount("fake", "g-1")).toBeNull();
+  });
+  it("rejects a token response without an ID token for an OIDC provider", async () => {
+    expect(await code(setup().login({ claims: alice, noIdToken: true }))).toBe("OAUTH_ERROR");
+  });
+  it("never leaks the client secret in error messages", async () => {
+    const wrong = oidc({ id: "wrong", issuer: fake.issuer, clientId: fake.clientId, clientSecret: "totally-wrong-secret", redirectUri: REDIRECT });
+    const s = setup({}, [wrong]);
+    const msg = await message(s.login({ claims: alice }, "wrong"));
+    expect(msg).toMatch(/invalid_client/);
+    expect(msg).not.toContain("totally-wrong-secret");
+    expect(msg).not.toContain("bad request");
+  });
+});
+
+describe("storeTokens", () => {
+  it("stores nothing by default", async () => {
+    const s = setup();
+    await s.login({ claims: alice });
+    expect(await s.adapter.getAccount("fake", "g-1")).toMatchObject({ accessToken: null, refreshToken: null, expiresAt: null, scope: null });
+  });
+  it("stores and refreshes tokens when enabled", async () => {
+    const s = setup({ storeTokens: true });
+    await s.login({ claims: alice });
+    const a1 = await s.adapter.getAccount("fake", "g-1");
+    expect(a1?.accessToken).toMatch(/^at-/);
+    expect(a1?.refreshToken).toMatch(/^rt-/);
+    expect(a1?.scope).toBe("openid email profile");
+    expect(a1?.expiresAt).toBeInstanceOf(Date);
+    await s.login({ claims: alice });
+    const a2 = await s.adapter.getAccount("fake", "g-1");
+    expect(a2?.id).toBe(a1?.id);
+    expect(a2?.accessToken).not.toBe(a1?.accessToken);
+  });
+});
+
+describe("linkAccount / unlinkAccount", () => {
+  it("links to a signed-in user, idempotently, and denies other users' identities", async () => {
+    const s = setup();
+    const u = await s.auth.signUp({ email: "u@example.com", password: PW });
+    const v = await s.auth.signUp({ email: "v@example.com", password: PW });
+    const profile = await s.oauth.linkAccount(u.user.id, "fake", (await s.begin("fake", { claims: { ...alice, email: "other@example.com" } })).input);
+    expect(profile.id).toBe("g-1");
+    expect((await s.adapter.listAccountsByUser(u.user.id)).map((a) => a.provider)).toEqual(["fake"]);
+    // idempotent
+    await s.oauth.linkAccount(u.user.id, "fake", (await s.begin("fake", { claims: alice })).input);
+    expect(await s.adapter.listAccountsByUser(u.user.id)).toHaveLength(1);
+    // another user cannot claim the identity
+    expect(await code(s.oauth.linkAccount(v.user.id, "fake", (await s.begin("fake", { claims: alice })).input))).toBe("ACCOUNT_LINK_DENIED");
+    // the same user cannot attach a second identity at the same provider
+    expect(await code(s.oauth.linkAccount(u.user.id, "fake", (await s.begin("fake", { claims: { ...alice, sub: "g-2" } })).input))).toBe("ACCOUNT_LINK_DENIED");
+    expect(await code(s.oauth.linkAccount("missing", "fake", (await s.begin("fake", { claims: alice })).input))).toBe("USER_NOT_FOUND");
+  });
+  it("validates the callback when linking", async () => {
+    const s = setup();
+    const u = await s.auth.signUp({ email: "u@example.com", password: PW });
+    const b = await s.begin("fake", { claims: alice });
+    expect(await code(s.oauth.linkAccount(u.user.id, "fake", { ...b.input, expectedState: "bad" }))).toBe("OAUTH_ERROR");
+    expect(await s.adapter.listAccountsByUser(u.user.id)).toHaveLength(0);
+  });
+  it("unlink refuses to remove the only way to sign in", async () => {
+    const s = setup();
+    const r = await s.login({ claims: alice });
+    expect(await code(s.oauth.unlinkAccount(r.user.id, "fake"))).toBe("ACCOUNT_LINK_DENIED");
+    expect(await s.adapter.getAccount("fake", "g-1")).not.toBeNull();
+  });
+  it("unlink works when the user has a password", async () => {
+    const s = setup();
+    const u = await s.auth.signUp({ email: "u@example.com", password: PW });
+    await s.oauth.linkAccount(u.user.id, "fake", (await s.begin("fake", { claims: alice })).input);
+    await s.oauth.unlinkAccount(u.user.id, "fake");
+    expect(await s.adapter.listAccountsByUser(u.user.id)).toHaveLength(0);
+    await s.oauth.unlinkAccount(u.user.id, "fake"); // no-op
+  });
+  it("unlink works when another provider remains", async () => {
+    const second = oidc({ id: "second", issuer: fake.issuer, clientId: fake.clientId, clientSecret: fake.clientSecret, redirectUri: REDIRECT });
+    const s = setup({}, [second]);
+    const r = await s.login({ claims: alice });
+    await s.oauth.linkAccount(r.user.id, "second", (await s.begin("second", { claims: { ...alice, sub: "s-1" } })).input);
+    await s.oauth.unlinkAccount(r.user.id, "fake");
+    expect((await s.adapter.listAccountsByUser(r.user.id)).map((a) => a.provider)).toEqual(["second"]);
+    expect(await code(s.oauth.unlinkAccount(r.user.id, "second"))).toBe("ACCOUNT_LINK_DENIED");
+  });
+});
+
+describe("github (oauth2)", () => {
+  function ghSetup(over: Partial<OAuthOptions> = {}) {
+    const gh = {
+      ...github({ clientId: fake.clientId, clientSecret: fake.clientSecret, redirectUri: REDIRECT }),
+      authorizationEndpoint: `${fake.base}/authorize`,
+      tokenEndpoint: `${fake.base}/token`,
+    };
+    const s = setup(over, [gh]);
+    return { ...s, ghLogin: (opts: CodeOptions) => s.login({ noIdToken: true, ...opts }, "github") };
+  }
+  const emails = [
+    { email: "old@example.com", primary: false, verified: true },
+    { email: "Octo@Example.com", primary: true, verified: true },
+    { email: "other@example.com", primary: false, verified: false },
+  ];
+
+  it("builds a plain OAuth2 request (PKCE and state, no nonce) with the github scopes", async () => {
+    const { oauth } = ghSetup();
+    const r = await oauth.createAuthorizationRequest("github");
+    const p = new URL(r.url).searchParams;
+    expect(r.nonce).toBeNull();
+    expect(p.has("nonce")).toBe(false);
+    expect(p.get("scope")).toBe("read:user user:email");
+    expect(p.get("code_challenge_method")).toBe("S256");
+    expect(p.get("state")).toBe(r.state);
+  });
+  it("uses the primary verified email and the numeric id", async () => {
+    const s = ghSetup();
+    const r = await s.ghLogin({ github: { user: { name: "Octo Cat", email: "public@example.com", avatar_url: "https://img.test/o" }, emails } });
+    expect(r.isNewUser).toBe(true);
+    expect(r.profile).toMatchObject({ id: "4242", email: "Octo@Example.com", emailVerified: true, name: "Octo Cat", image: "https://img.test/o" });
+    expect(r.user.email).toBe("octo@example.com");
+    expect(r.user.emailVerifiedAt).not.toBeNull();
+    expect((await s.adapter.getAccount("github", "4242"))?.userId).toBe(r.user.id);
+  });
+  it("links by the primary verified email", async () => {
+    const s = ghSetup();
+    const u = await s.auth.signUp({ email: "octo@example.com", password: PW });
+    await s.adapter.updateUser(u.user.id, { emailVerifiedAt: new Date() });
+    expect((await s.ghLogin({ github: { emails } })).user.id).toBe(u.user.id);
+  });
+  it("without a verified primary email: unverified public email creates an unverified user and never links", async () => {
+    const s = ghSetup();
+    const unverified = [{ email: "octo@example.com", primary: true, verified: false }];
+    const r = await s.ghLogin({ github: { user: { email: "public@example.com" }, emails: unverified } });
+    expect(r.profile).toMatchObject({ email: "public@example.com", emailVerified: false });
+    expect(r.user.emailVerifiedAt).toBeNull();
+    const s2 = ghSetup();
+    await s2.auth.signUp({ email: "public@example.com", password: PW });
+    expect(await code(s2.ghLogin({ github: { user: { email: "public@example.com" }, emails: unverified } }))).toBe("ACCOUNT_LINK_DENIED");
+  });
+  it("without any usable email the sign-up is rejected", async () => {
+    const s = ghSetup();
+    expect(await message(s.ghLogin({ github: { emails: [{ email: "a@b.co", primary: true, verified: false }] } }))).toMatch(/email required/);
+    expect(await code(s.ghLogin({ github: { emails: null } }))).toBe("OAUTH_ERROR");
+  });
+});
+
+describe("microsoft", () => {
+  const msIss = `https://login.microsoftonline.com/${TID}/v2.0`;
+  const claims = { ...alice, tid: TID, iss: msIss };
+  function msSetup(tenant?: string) {
+    const ms = microsoft({ clientId: fake.clientId, clientSecret: fake.clientSecret, redirectUri: REDIRECT, ...(tenant ? { tenant } : {}) });
+    return setup({}, [ms]);
+  }
+  beforeEach(() => fake.setDiscoveryIssuer("https://login.microsoftonline.com/{tenantid}/v2.0"));
+  afterAll(() => fake.setDiscoveryIssuer(null));
+
+  it("defaults to the common tenant and validates tenant input", () => {
+    expect(microsoft({ clientId: "c", redirectUri: REDIRECT }).issuer).toBe("https://login.microsoftonline.com/common/v2.0");
+    expect(microsoft({ clientId: "c", redirectUri: REDIRECT, tenant: TID }).issuer).toBe(`https://login.microsoftonline.com/${TID}/v2.0`);
+    expect(() => microsoft({ clientId: "c", redirectUri: REDIRECT, tenant: "contoso.com" })).toThrow(/tenant/);
+    expect(() => microsoft({ clientId: "c", redirectUri: REDIRECT, tenant: "../evil" })).toThrow(/tenant/);
+  });
+  it("accepts a multi-tenant token whose iss matches its tid, without treating the email as verified", async () => {
+    const s = msSetup();
+    const r = await s.login({ claims: { ...claims, email_verified: undefined } }, "microsoft");
+    expect(r.isNewUser).toBe(true);
+    expect(r.profile.emailVerified).toBe(false);
+    expect(r.user.emailVerifiedAt).toBeNull();
+  });
+  it("treats xms_edov as email verification", async () => {
+    const r = await msSetup().login({ claims: { ...claims, email_verified: undefined, xms_edov: true } }, "microsoft");
+    expect(r.profile.emailVerified).toBe(true);
+    expect(r.user.emailVerifiedAt).not.toBeNull();
+  });
+  it("rejects an iss that does not match the tid, a non-GUID tid, a missing tid and foreign issuers", async () => {
+    const s = msSetup();
+    const other = "99999999-2222-3333-4444-555555555555";
+    expect(await code(s.login({ claims: { ...claims, iss: `https://login.microsoftonline.com/${other}/v2.0` } }, "microsoft"))).toBe("OAUTH_ERROR");
+    expect(await code(s.login({ claims: { ...claims, tid: "../x", iss: "https://login.microsoftonline.com/../x/v2.0" } }, "microsoft"))).toBe("OAUTH_ERROR");
+    expect(await code(s.login({ claims: { ...claims, tid: undefined } }, "microsoft"))).toBe("OAUTH_ERROR");
+    expect(await code(s.login({ claims: { ...claims, iss: "https://evil.test/v2.0" } }, "microsoft"))).toBe("OAUTH_ERROR");
+    expect(await code(s.login({ claims, mode: "wrong-key" }, "microsoft"))).toBe("OAUTH_ERROR");
+  });
+  it("a single-tenant provider requires discovery to report that exact issuer", async () => {
+    fake.setDiscoveryIssuer(null);
+    const s = msSetup(TID);
+    expect(await code(s.oauth.createAuthorizationRequest("microsoft"))).toBe("OAUTH_ERROR");
+    fake.setDiscoveryIssuer(msIss);
+    const s2 = msSetup(TID);
+    const r = await s2.login({ claims }, "microsoft");
+    expect(r.isNewUser).toBe(true);
+    expect(await code(s2.login({ claims: { ...claims, iss: "https://login.microsoftonline.com/99999999-2222-3333-4444-555555555555/v2.0" } }, "microsoft"))).toBe("OAUTH_ERROR");
+  });
+  it("rejects a multi-tenant discovery document that does not use the template issuer", async () => {
+    fake.setDiscoveryIssuer("https://login.microsoftonline.com/common/v2.0");
+    expect(await code(msSetup().oauth.createAuthorizationRequest("microsoft"))).toBe("OAUTH_ERROR");
+  });
+  it("accepts an iss callback parameter only in Entra tenant form", async () => {
+    const s = msSetup();
+    const b = await s.begin("microsoft", { claims });
+    const ok = { ...b.input, callbackUrl: `${b.input.callbackUrl}&iss=${encodeURIComponent(msIss)}` };
+    expect((await s.oauth.handleCallback("microsoft", ok)).isNewUser).toBe(true);
+    const b2 = await s.begin("microsoft", { claims });
+    const bad = { ...b2.input, callbackUrl: `${b2.input.callbackUrl}&iss=${encodeURIComponent("https://evil.test")}` };
+    expect(await code(s.oauth.handleCallback("microsoft", bad))).toBe("OAUTH_ERROR");
+  });
+});

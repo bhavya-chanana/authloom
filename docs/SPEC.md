@@ -55,6 +55,8 @@ It runs inside your server process and stores data in your database. No hosted s
 | P2.1 | Authorization code flow with PKCE (S256) and `state` for every provider; `nonce` for OIDC. |
 | P2.2 | Built-in providers: Google, GitHub, Microsoft (Entra ID), generic OIDC via discovery URL. |
 | P2.3 | Account linking: OAuth identity stored in `accounts` table; link to existing user by verified email only (configurable: `"verified-email" | "never"`). **[default: verified-email]** |
+| P2.3a | Pre-hijack defence: when OAuth links to an existing account whose email was never verified, the password is cleared and all sessions revoked, so someone who registered the address first loses access. The owner can set a password again via reset. |
+| P2.3b | Microsoft multi-tenant endpoints (`common`, `organizations`, `consumers`) validate the issuer against the token's `tid`; a tenant GUID is recommended for internal apps. Emails count as verified only with `email_verified` or `xms_edov`. |
 | P2.4 | Framework-agnostic: core returns `{ url, state, codeVerifier }`; caller (or Express adapter) stores them in a short-lived signed cookie. |
 | P2.5 | Store provider tokens optionally (encrypted at rest with app key), off by default. **[default]** |
 

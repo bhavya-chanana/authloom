@@ -6,6 +6,7 @@ export default defineConfig({
     "adapters/memory/index": "src/adapters/memory/index.ts",
     "adapters/postgres/index": "src/adapters/postgres/index.ts",
     "express/index": "src/express/index.ts",
+    "oauth/index": "src/oauth/index.ts",
   },
   format: ["esm", "cjs"],
   dts: true,

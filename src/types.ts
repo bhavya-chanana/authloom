@@ -26,7 +26,7 @@ export interface Account {
   /** e.g. "google", "github". */
   provider: string;
   providerAccountId: string;
-  /** Encrypted at rest by core when token storage is enabled. */
+  /** Only stored when OAuthOptions.storeTokens is on. Stored as-is today; encryption at rest is planned (SPEC P2.5). */
   accessToken: string | null;
   refreshToken: string | null;
   expiresAt: Date | null;
