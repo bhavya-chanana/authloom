@@ -347,6 +347,20 @@ describe("token encryption at rest", () => {
     expect(a.refreshToken).toMatch(/^v1\./);
     expect((await s.oauth.getAccountTokens(r.user.id, "fake"))?.refreshToken).toMatch(/^rt-/);
   });
+  it("keeps a valid stored refresh token but drops a legacy plaintext one when the provider sends none", async () => {
+    const s = setup({ storeTokens: true });
+    const r = await s.login({ claims: alice });
+    await s.login({ claims: alice, noRefreshToken: true });
+    expect((await s.oauth.getAccountTokens(r.user.id, "fake"))?.refreshToken).toMatch(/^rt-/);
+    const a = (await s.adapter.getAccount("default", "fake", "g-1"))!;
+    await s.adapter.updateAccount(a.id, { refreshToken: "rt-legacy-plaintext" });
+    await s.login({ claims: alice, noRefreshToken: true });
+    const after = (await s.adapter.getAccount("default", "fake", "g-1"))!;
+    expect(after.refreshToken).toBeNull();
+    const t = await s.oauth.getAccountTokens(r.user.id, "fake");
+    expect(t?.accessToken).toMatch(/^at-/);
+    expect(t?.refreshToken).toBeNull();
+  });
   it("domain-separates TOTP and OAuth keys", async () => {
     const s = setup({ storeTokens: true });
     const r = await s.login({ claims: alice });

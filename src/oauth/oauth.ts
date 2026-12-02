@@ -318,13 +318,28 @@ export const createOAuth: CreateOAuth = (auth: AuthloomTenant, options) => {
     }
   }
 
+  /**
+   * The stored refresh token to keep when the provider didn't send a new one: only if it decrypts for this
+   * account. Anything else (plaintext from before encryption, or a ciphertext that isn't this row's) is
+   * dropped rather than left in the database.
+   */
+  function keepableRefreshToken(acc: Account): string | null {
+    if (acc.refreshToken === null) return null;
+    try {
+      box!.decrypt(acc.refreshToken, tokenAad(acc.provider, acc.providerAccountId, "refresh"));
+      return acc.refreshToken;
+    } catch {
+      return null;
+    }
+  }
+
   async function refreshStoredTokens(acc: Account, x: Exchange): Promise<void> {
     if (!storeTokens) return;
     await adapter.updateAccount(acc.id, {
       ...tokenFields(x.tokens, acc.provider, acc.providerAccountId),
       refreshToken:
         x.tokens.refreshToken === null
-          ? acc.refreshToken
+          ? keepableRefreshToken(acc)
           : box!.encrypt(x.tokens.refreshToken, tokenAad(acc.provider, acc.providerAccountId, "refresh")),
     });
   }

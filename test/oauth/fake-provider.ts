@@ -14,6 +14,8 @@ export interface CodeOptions {
   github?: { user?: Record<string, unknown>; emails?: unknown[] | null };
   /** Omit the id_token entirely (plain OAuth 2.0 flow). */
   noIdToken?: boolean;
+  /** Omit refresh_token from the token response. */
+  noRefreshToken?: boolean;
 }
 
 interface Issued extends CodeOptions {
@@ -111,7 +113,7 @@ export async function startFakeProvider(alg: "ES256" | "RS256" = "ES256"): Promi
           access_token: access,
           token_type: "Bearer",
           expires_in: 3600,
-          refresh_token: `rt-${counter}`,
+          ...(issued.noRefreshToken ? {} : { refresh_token: `rt-${counter}` }),
           scope: "openid email profile",
         };
         if (!issued.noIdToken) body.id_token = await idToken(issued);
