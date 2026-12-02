@@ -68,6 +68,7 @@ MongoDB instead of Postgres:
 import { MongoClient } from "mongodb";
 import { mongodbAdapter } from "authloom/adapters/mongodb";
 const adapter = mongodbAdapter({ client: new MongoClient(process.env.MONGODB_URL!), dbName: "app" });
+await adapter.migrate(); // creates the unique indexes; run before first use
 ```
 
 ### Tenants
