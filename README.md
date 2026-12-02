@@ -9,7 +9,7 @@ Self-hosted authentication and authorization for Node.js. Use it for in-house au
 - Isolated multi-tenancy: one deployment, many apps or orgs, each with its own users, roles and issuer
 - OAuth login with Google, GitHub, Microsoft or any OIDC provider (PKCE, state, nonce, safe account linking)
 - OAuth 2.1 / OIDC provider: authorization code + PKCE, refresh, client credentials, userinfo, revocation, introspection, logout, consent
-- Databases: Postgres (15+), MongoDB (6+), in-memory for tests
+- Databases: Postgres (15+), MongoDB (6+), SQLite (3.35+, via node:sqlite or better-sqlite3), in-memory for tests
 - Frameworks: Express, Next.js App Router (any Fetch API runtime)
 
 > Status: pre-release (0.x). Not yet published to npm. See [docs/SPEC.md](docs/SPEC.md) for the spec and roadmap.
@@ -62,13 +62,24 @@ await auth.rbac.assignRole(user.id, "editor");
 await auth.rbac.can(user.id, "posts:publish"); // true
 ```
 
-MongoDB instead of Postgres:
+### Databases
+
+Postgres is shown above. The other adapters take the same `createAuthloom({ adapter })` and pass the same conformance suite.
 
 ```ts
+// MongoDB (6+)
 import { MongoClient } from "mongodb";
 import { mongodbAdapter } from "authloom/adapters/mongodb";
-const adapter = mongodbAdapter({ client: new MongoClient(process.env.MONGODB_URL!), dbName: "app" });
+const client = new MongoClient(process.env.MONGODB_URL!);
+await client.connect();
+const adapter = mongodbAdapter({ client, dbName: "app" });
 await adapter.migrate(); // creates the unique indexes; run before first use
+
+// SQLite: pass a synchronous driver. No extra dependency; node:sqlite (Node 22.5+) or better-sqlite3 both work.
+import { DatabaseSync } from "node:sqlite"; // or: import Database from "better-sqlite3"
+import { sqliteAdapter } from "authloom/adapters/sqlite";
+const sqlite = sqliteAdapter({ database: new DatabaseSync("auth.db") }); // tables prefixed "authloom_"
+await sqlite.migrate(); // run before first use
 ```
 
 ### Tenants

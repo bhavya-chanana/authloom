@@ -137,11 +137,12 @@ describe("introspection", () => {
     const at = await h.provider.introspect(form({ token: body.access_token }, basic(c.client.id, c.secret!)));
     expect(at.status).toBe(200);
     expect(expectNoStore(at)).toBe(true);
-    expect(at.body).toMatchObject({ active: true, scope: "openid profile email offline_access", client_id: c.client.id, sub: user.id, iss: ISS, aud: "api", token_type: "access_token", tid: "default" });
+    expect(at.body).toMatchObject({ active: true, scope: "openid profile email offline_access", client_id: c.client.id, sub: user.id, iss: ISS, aud: "api", token_type: "Bearer", tid: "default" });
     expect(typeof at.body?.exp).toBe("number");
     expect(typeof at.body?.iat).toBe("number");
     const rt = await h.provider.introspect(form({ token: body.refresh_token, token_type_hint: "refresh_token" }, basic(c.client.id, c.secret!)));
-    expect(rt.body).toMatchObject({ active: true, scope: "openid profile email offline_access", client_id: c.client.id, sub: user.id, token_type: "refresh_token" });
+    expect(rt.body).toMatchObject({ active: true, scope: "openid profile email offline_access", client_id: c.client.id, sub: user.id });
+    expect(rt.body).not.toHaveProperty("token_type");
     expect(typeof rt.body?.exp).toBe("number");
   });
   it("reports inactive for expired, rotated, revoked, garbage, foreign and other-tenant tokens", async () => {
