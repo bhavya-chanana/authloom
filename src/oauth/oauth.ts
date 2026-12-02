@@ -3,6 +3,7 @@ import { AdapterConflictError } from "../adapter.js";
 import type { AuthloomTenant } from "../config.js";
 import { getInternals } from "../core/context.js";
 import { generateId } from "../core/crypto.js";
+import { createSecretBox } from "../core/secret-box.js";
 import { normalizeEmail, isValidEmail } from "../core/email.js";
 import { AuthloomError } from "../errors.js";
 import type { Account, RequestContext, User } from "../types.js";
@@ -41,6 +42,8 @@ export const createOAuth: CreateOAuth = (auth: AuthloomTenant, options) => {
   const allowInsecure = options.allowInsecureRequests === true;
   const linking = options.accountLinking ?? "verified-email";
   const storeTokens = options.storeTokens === true;
+  // Fail fast on a missing/short secret; distinct HKDF label so TOTP and OAuth ciphertexts aren't interchangeable.
+  const box = storeTokens ? createSecretBox(internals.config.secret, "oauth-tokens") : null;
 
   const providers = new Map<string, OAuthProvider>();
   for (const p of options.providers) {
@@ -281,9 +284,13 @@ export const createOAuth: CreateOAuth = (auth: AuthloomTenant, options) => {
     }
   }
 
-  // TODO(security): provider tokens are stored as-is when storeTokens is true. Encryption at rest with an
-  // app key (SPEC P2.5) is planned; until then leave storeTokens off unless the database itself is encrypted.
-  const tokenFields = (t: OAuthTokens) => ({ accessToken: t.accessToken, refreshToken: t.refreshToken, expiresAt: t.expiresAt, scope: t.scope });
+  // Provider tokens are encrypted at rest (versioned `v1.` AES-256-GCM tokens). The ID token is not persisted.
+  const tokenFields = (t: OAuthTokens) => ({
+    accessToken: box!.encrypt(t.accessToken),
+    refreshToken: t.refreshToken === null ? null : box!.encrypt(t.refreshToken),
+    expiresAt: t.expiresAt,
+    scope: t.scope,
+  });
 
   async function createAccountRow(userId: string, p: OAuthProvider, x: Exchange): Promise<Account> {
     const t = now();
@@ -416,6 +423,21 @@ export const createOAuth: CreateOAuth = (auth: AuthloomTenant, options) => {
     for (const a of targets) await adapter.deleteAccount(a.id);
   }
 
-  const api: OAuth = { getProvider, createAuthorizationRequest, handleCallback, linkAccount, unlinkAccount };
+  async function getAccountTokens(userId: string, providerId: string): Promise<OAuthTokens | null> {
+    if (!box) return null;
+    const p = getProvider(providerId);
+    const accounts = await adapter.listAccountsByUser(userId);
+    const acc = accounts.find((a) => a.tenantId === tenantId && a.provider === p.id && a.accessToken !== null);
+    if (!acc || acc.accessToken === null) return null;
+    return {
+      accessToken: box.decrypt(acc.accessToken),
+      refreshToken: acc.refreshToken === null ? null : box.decrypt(acc.refreshToken),
+      idToken: null,
+      expiresAt: acc.expiresAt,
+      scope: acc.scope,
+    };
+  }
+
+  const api: OAuth = { getAccountTokens, getProvider, createAuthorizationRequest, handleCallback, linkAccount, unlinkAccount };
   return api;
 };

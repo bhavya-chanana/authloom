@@ -351,6 +351,7 @@ function fakeOAuth(auth: Authloom, opts: { mfa?: boolean } = {}) {
     },
     linkAccount: () => Promise.reject(new Error("unused")),
     unlinkAccount: () => Promise.resolve(),
+    getAccountTokens: () => Promise.resolve(null),
   };
   return { o, calls };
 }
