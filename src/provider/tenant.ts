@@ -34,6 +34,9 @@ const CONSENT_TYP = "al-consent+jwt";
 const AT_TYP = "at+jwt";
 const AL_AFTER_MAX_AGE = 600;
 const RESERVED_CLAIMS = new Set(["iss", "sub", "aud", "exp", "iat", "nbf", "jti", "nonce", "at_hash", "auth_time", "azp", "amr", "tid", "scope", "client_id", "acr", "sid"]);
+const ACR_MFA = "urn:authloom:acr:mfa";
+const ACR_SFA = "urn:authloom:acr:sfa";
+const acrFor = (amr: AuthMethod[]) => (amr.includes("otp") || amr.includes("hwk") ? ACR_MFA : ACR_SFA);
 
 const sec = (d: Date) => Math.floor(d.getTime() / 1000);
 const equalStr = (a: string, b: string) => {
@@ -116,7 +119,8 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
       revocation_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post", "none"],
       introspection_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post"],
       code_challenge_methods_supported: ["S256"],
-      claims_supported: ["sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "amr", "at_hash", "azp", "tid", "name", "picture", "updated_at", "email", "email_verified"],
+      claims_supported: ["sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "amr", "at_hash", "azp", "tid", "acr", "name", "picture", "updated_at", "email", "email_verified"],
+      acr_values_supported: [ACR_SFA, ACR_MFA],
       prompt_values_supported: ["none", "login", "consent"],
       request_parameter_supported: false,
       request_uri_parameter_supported: false,
@@ -163,6 +167,7 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
     if (scopes.length === 0) return fail("invalid_scope", "scope is required");
     const unknown = scopes.filter((s) => !client.scopes.includes(s) || !supported.has(s));
     if (unknown.length) return fail("invalid_scope", `Scope not allowed for this client: ${unknown.join(" ")}`);
+    // acr_values is a voluntary request (OIDC Core 3.1.2.1): accepted and ignored; the ID token reports the achieved acr.
     const nonce = q.get("nonce");
     if (nonce && nonce.length > 1024) return fail("invalid_request", "nonce too long");
 
@@ -318,6 +323,24 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
   }
 
   // ── client authentication ──
+  /** Consumes the clientAuth budget for tenant+client_id and tenant+ip. Returns a 429 response when exhausted. */
+  async function throttle(clientId: string, ip: string | null | undefined): Promise<EndpointResponse | null> {
+    try {
+      await internals.rateLimit(
+        "clientAuth",
+        [`clientAuth:${tenantId}:client:${clientId}`, ip ? `clientAuth:${tenantId}:ip:${ip}` : null],
+        tenantId,
+      );
+      return null;
+    } catch (e) {
+      if (isAuthloomError(e) && e.code === "RATE_LIMITED") {
+        const retry = e.details?.retryAfterSeconds ?? 1;
+        return oauthError(429, "temporarily_unavailable", "Too many client authentication attempts; retry later", { "Retry-After": String(retry) });
+      }
+      throw e;
+    }
+  }
+
   async function authenticateClient(req: EndpointRequest): Promise<ClientAuth> {
     const fail = (description: string, status = 401): ClientAuth => ({
       ok: false,
@@ -343,6 +366,8 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
       method = "none";
     }
     if (!id) return fail("Client authentication required");
+    const throttled = await throttle(id, req.ip);
+    if (throttled) return { ok: false, response: throttled };
     const client = await loadClient(id);
     // Always do a comparison so unknown clients and wrong secrets cost the same.
     const expected = client?.secretHash ?? crypto.sha256Hex("authloom:no-such-client");
@@ -374,6 +399,7 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
         azp: client.id,
         tid: tenantId,
         amr,
+        acr: acrFor(amr),
         at_hash: atHash(access, svc.alg),
         ...(authTime ? { auth_time: sec(authTime) } : {}),
         ...(nonce ? { nonce } : {}),
@@ -382,7 +408,7 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
     );
   }
 
-  async function newRefresh(user: User, client: OAuthClient, scope: string, amr: AuthMethod[], familyId: string, parentId: string | null) {
+  async function newRefresh(user: User, client: OAuthClient, scope: string, amr: AuthMethod[], authTime: Date | null, familyId: string, parentId: string | null) {
     const raw = crypto.randomToken();
     const t = now();
     await adapter.createRefreshToken({
@@ -392,6 +418,7 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
       clientId: client.id,
       scope,
       amr: [...amr],
+      authTime: authTime ? new Date(authTime) : null,
       familyId,
       tokenHash: crypto.sha256Hex(raw),
       parentId,
@@ -419,7 +446,7 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
     const body: Record<string, unknown> = { access_token: access, token_type: "Bearer", expires_in: accessTtl, scope: p.scopes.join(" ") };
     if (p.scopes.includes("openid")) body.id_token = await idToken(p.user, p.client, p.scopes, access, p.amr, p.authTime, p.nonce);
     const wantsRefresh = p.client.grantTypes.includes("refresh_token") && (p.forceRefresh || p.scopes.includes("offline_access"));
-    if (wantsRefresh) body.refresh_token = await newRefresh(p.user, p.client, p.refreshScope, p.amr, p.familyId, p.parentId);
+    if (wantsRefresh) body.refresh_token = await newRefresh(p.user, p.client, p.refreshScope, p.amr, p.authTime, p.familyId, p.parentId);
     return body;
   }
 
@@ -486,7 +513,7 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
     const user = await loadUser(row.userId);
     if (!user) return invalid("User is no longer valid");
     const body = await issueForUser({
-      user, client, scopes, refreshScope: row.scope ?? "", amr: row.amr, authTime: null, nonce: null, familyId: row.familyId, parentId: row.id, forceRefresh: true,
+      user, client, scopes, refreshScope: row.scope ?? "", amr: row.amr, authTime: row.authTime, nonce: null, familyId: row.familyId, parentId: row.id, forceRefresh: true,
     });
     // Close the rotation race: a concurrent reuse may have revoked the family while the child was issued.
     const after = await adapter.getRefreshTokenByHash(row.tokenHash);
@@ -593,7 +620,7 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
         aud: p.aud,
         jti: p.jti,
         tid: tenantId,
-        token_type: "access_token",
+        token_type: "Bearer",
       });
     }
     const row = await adapter.getRefreshTokenByHash(crypto.sha256Hex(tokenStr));
@@ -608,7 +635,6 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
       iat: sec(row.createdAt),
       iss: issuer,
       tid: tenantId,
-      token_type: "refresh_token",
     });
   }
 

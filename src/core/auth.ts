@@ -77,7 +77,7 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
   }
 
   // ── refresh tokens ──
-  async function newRefreshToken(userId: string, familyId: string, parentId: string | null, amr: AuthMethod[]) {
+  async function newRefreshToken(userId: string, familyId: string, parentId: string | null, amr: AuthMethod[], authTime: Date | null) {
     const raw = crypto.randomToken();
     const t = now();
     const row = await adapter.createRefreshToken({
@@ -87,6 +87,7 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
       clientId: null,
       scope: null,
       amr: [...amr],
+      authTime: authTime ? new Date(authTime) : null,
       familyId,
       tokenHash: crypto.sha256Hex(raw),
       parentId,
@@ -103,11 +104,12 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
     familyId: string,
     parentId: string | null,
     amr: AuthMethod[],
+    authTime: Date | null,
     extra?: Record<string, unknown>,
   ): Promise<TokenPair> {
     const svc = await internals.jwtService();
     const access = await svc.sign(userId, extra, { issuer: internals.issuerFor(tenantId)!, tid: tenantId, amr });
-    const rt = await newRefreshToken(userId, familyId, parentId, amr);
+    const rt = await newRefreshToken(userId, familyId, parentId, amr, authTime);
     return {
       accessToken: access.token,
       expiresIn: access.expiresIn,
@@ -243,7 +245,7 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
       await internals.jwtService();
       const user = await requireUser(userId);
       if (user.disabledAt) throw new AuthloomError("USER_DISABLED", "Account disabled");
-      return pair(userId, crypto.generateId(), null, opts?.amr ?? [], extraClaims);
+      return pair(userId, crypto.generateId(), null, opts?.amr ?? [], opts?.authTime ?? null, extraClaims);
     },
 
     async refresh(refreshToken) {
@@ -265,7 +267,7 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
       const user = await findUser(row.userId);
       if (!user) throw new AuthloomError("INVALID_TOKEN", "Invalid refresh token");
       if (user.disabledAt) throw new AuthloomError("USER_DISABLED", "Account disabled");
-      const result = await pair(row.userId, row.familyId, row.id, row.amr);
+      const result = await pair(row.userId, row.familyId, row.id, row.amr, row.authTime);
       // Close the rotation race: if a concurrent reuse revoked the family while we were
       // issuing the child, the child must not survive.
       const after = await adapter.getRefreshTokenByHash(row.tokenHash);

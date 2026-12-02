@@ -89,7 +89,7 @@ export async function getCode(h: Harness, clientId: string, session: ProviderSes
   return { code: c, verifier, challenge };
 }
 
-export const form = (params: Record<string, string | undefined>, authorization?: string) => ({ params, authorization });
+export const form = (params: Record<string, string | undefined>, authorization?: string, ip?: string) => ({ params, authorization, ...(ip ? { ip } : {}) });
 
 export function expectNoStore(r: EndpointResponse) {
   return r.headers["Cache-Control"] === "no-store" && r.headers.Pragma === "no-cache";

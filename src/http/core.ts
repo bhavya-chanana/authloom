@@ -305,7 +305,7 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
   if (tokensEnabled) {
     post("/token", async (c) => {
       const k = await needSession(c);
-      return json(200, await c.auth.issueTokens(k.userId, undefined, { amr: k.session.amr }));
+      return json(200, await c.auth.issueTokens(k.userId, undefined, { amr: k.session.amr, authTime: k.session.createdAt }));
     });
     post("/token/refresh", async (c) => json(200, await c.auth.refresh(str(c, "refreshToken"))));
     post("/token/revoke", async (c) => {
@@ -474,6 +474,8 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
     const pt = (c: Ctx): ProviderTenant => (c.urlTenant ? provider.tenant(c.urlTenant) : provider);
     const P = { scope: "provider" } as const;
     const epReq = (c: Ctx, params: Record<string, string | undefined>): EndpointRequest => ({ params, authorization: c.req.header("authorization") });
+    /** Token, revoke and introspect also get the client IP for authentication throttling. */
+    const epReqIp = (c: Ctx, params: Record<string, string | undefined>): EndpointRequest => ({ ...epReq(c, params), ...(c.req.ip ? { ip: c.req.ip } : {}) });
     const fromEndpoint = (r: EndpointResponse): HttpResult => mk(r.status, { headers: { ...r.headers }, ...(r.body ? { json: r.body } : {}) });
     const oauthEp = { ...P, oauthEndpoint: true, csrfExempt: true } as const;
 
@@ -506,13 +508,13 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
       return redirect(r.url);
     }, P);
 
-    post("/oauth2/token", async (c) => fromEndpoint(await pt(c).token(epReq(c, strParams(bodyOf(c))))), { ...oauthEp, cors: true });
+    post("/oauth2/token", async (c) => fromEndpoint(await pt(c).token(epReqIp(c, strParams(bodyOf(c))))), { ...oauthEp, cors: true });
     const userinfo: Handler = async (c) =>
       fromEndpoint(await pt(c).userinfo(epReq(c, c.req.method === "GET" ? queryParams(c.query) : strParams(bodyOf(c)))));
     get("/oauth2/userinfo", userinfo, { ...oauthEp, cors: true });
     post("/oauth2/userinfo", userinfo, { ...oauthEp, cors: true });
-    post("/oauth2/revoke", async (c) => fromEndpoint(await pt(c).revoke(epReq(c, strParams(bodyOf(c))))), oauthEp);
-    post("/oauth2/introspect", async (c) => fromEndpoint(await pt(c).introspect(epReq(c, strParams(bodyOf(c))))), oauthEp);
+    post("/oauth2/revoke", async (c) => fromEndpoint(await pt(c).revoke(epReqIp(c, strParams(bodyOf(c))))), oauthEp);
+    post("/oauth2/introspect", async (c) => fromEndpoint(await pt(c).introspect(epReqIp(c, strParams(bodyOf(c))))), oauthEp);
 
     get("/oauth2/logout", async (c) => {
       const r = await pt(c).endSession(epReq(c, queryParams(c.query)));

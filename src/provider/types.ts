@@ -109,6 +109,8 @@ export interface EndpointRequest {
   params: Record<string, string | undefined>;
   /** Raw Authorization header, if any. */
   authorization?: string | null;
+  /** Client IP, used to throttle client authentication at token/revoke/introspect. */
+  ip?: string | null;
 }
 
 export interface ProviderTenant {
