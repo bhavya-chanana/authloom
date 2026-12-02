@@ -2,7 +2,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { memoryAdapter } from "../../src/adapters/memory/index.js";
 import { createSecretBox } from "../../src/core/secret-box.js";
 import { createAuthloom } from "../../src/index.js";
-import type { Authloom, SessionResult } from "../../src/index.js";
+import type { Authloom, AuthloomConfig, SessionResult } from "../../src/index.js";
+import { localKms } from "../../src/index.js";
 import { createOAuth, github, microsoft, oidc } from "../../src/oauth/index.js";
 import type { OAuth, OAuthCallbackInput, OAuthCallbackResult, OAuthOptions, OAuthProfile, OAuthProvider } from "../../src/oauth/index.js";
 import { startFakeProvider, type CodeOptions, type FakeProvider } from "./fake-provider.js";
@@ -25,9 +26,9 @@ let fake: FakeProvider;
 beforeAll(async () => void (fake = await startFakeProvider("ES256")));
 afterAll(async () => fake.close());
 
-function setup(over: Partial<OAuthOptions> = {}, extraProviders: OAuthProvider[] = []) {
+function setup(over: Partial<OAuthOptions> = {}, extraProviders: OAuthProvider[] = [], config: Partial<AuthloomConfig> = {}) {
   const adapter = memoryAdapter();
-  const auth: Authloom = createAuthloom({ adapter, secret: SECRET, rateLimit: { limiter: false } });
+  const auth: Authloom = createAuthloom({ adapter, secret: SECRET, rateLimit: { limiter: false }, ...config });
   const providers = [
     oidc({ id: "fake", name: "Fake", issuer: fake.issuer, clientId: fake.clientId, clientSecret: fake.clientSecret, redirectUri: REDIRECT, scopes: ["offline"] }),
     ...extraProviders,
@@ -360,6 +361,18 @@ describe("token encryption at rest", () => {
     const t = await s.oauth.getAccountTokens(r.user.id, "fake");
     expect(t?.accessToken).toMatch(/^at-/);
     expect(t?.refreshToken).toBeNull();
+  });
+  it("keeps an envelope-encrypted refresh token when the KMS can't unwrap it", async () => {
+    const base = localKms(SECRET, "k1");
+    let down = false;
+    const kms = { ...base, unwrapKey: (w: string, id: string) => (down ? Promise.reject(new Error("kms unavailable")) : base.unwrapKey(w, id)) };
+    const s = setup({ storeTokens: true }, [], { kms });
+    await s.login({ claims: alice });
+    const stored = (await s.adapter.getAccount("default", "fake", "g-1"))!.refreshToken;
+    expect(stored).toMatch(/^e1\./);
+    down = true;
+    await s.login({ claims: alice, noRefreshToken: true });
+    expect((await s.adapter.getAccount("default", "fake", "g-1"))!.refreshToken).toBe(stored);
   });
   it("domain-separates TOTP and OAuth keys", async () => {
     const s = setup({ storeTokens: true });

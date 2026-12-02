@@ -331,8 +331,9 @@ export const createOAuth: CreateOAuth = (auth: AuthloomTenant, options) => {
       const plain = await box!.decrypt(acc.refreshToken, aad);
       return box!.needsReencrypt(acc.refreshToken) ? await box!.encrypt(plain, aad) : acc.refreshToken;
     } catch {
-      // Keep the stored value: a KMS outage must not discard the refresh token.
-      return acc.refreshToken;
+      // An envelope value may fail only because the KMS is briefly unreachable: keep it rather than lose the token.
+      // Anything else that can't be decrypted (a legacy plaintext value, a dropped secret) is discarded.
+      return acc.refreshToken.startsWith("e1.") ? acc.refreshToken : null;
     }
   }
 

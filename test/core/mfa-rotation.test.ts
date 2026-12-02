@@ -30,14 +30,14 @@ describe("mfa with rotated secrets and kms", () => {
   it("factors written under an old secret keep verifying after rotation", async () => {
     const old = setup({ secret: S1, rateLimit: { limiter: false } });
     const { u, enr } = await enroll(old);
-    // same adapter and clock, new config with [new, old]
-    const rotated = setup({ secret: [S2, S1], adapter: old.adapter, rateLimit: { limiter: false } });
-    rotated.clock.advance(old.clock.now().getTime() - rotated.clock.now().getTime());
-    expect(await rotated.auth.mfa.verifyCode(u.id, codeFor(rotated, enr.secret))).toBe(true);
     // with the old secret dropped, the factor is unreadable (fails closed)
     const dropped = setup({ secret: S2, adapter: old.adapter, rateLimit: { limiter: false } });
     dropped.clock.advance(old.clock.now().getTime() - dropped.clock.now().getTime());
     await expect(dropped.auth.mfa.verifyCode(u.id, codeFor(dropped, enr.secret))).rejects.toMatchObject({ code: "CONFIG_ERROR" });
+    // same adapter and clock, new config with [new, old]
+    const rotated = setup({ secret: [S2, S1], adapter: old.adapter, rateLimit: { limiter: false } });
+    rotated.clock.advance(old.clock.now().getTime() - rotated.clock.now().getTime());
+    expect(await rotated.auth.mfa.verifyCode(u.id, codeFor(rotated, enr.secret))).toBe(true);
   });
 
   it("re-encrypts a factor with the current secret after a successful code", async () => {
