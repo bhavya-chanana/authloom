@@ -95,7 +95,9 @@ Decided 2026-12-02: other apps must be able to sign in through Authloom. This tu
 
 ### Phase 5: later
 
-- MySQL and SQLite adapters, Fastify and Hono adapters.
+Built early: the SQLite adapter (`authloom/adapters/sqlite`). It takes a synchronous driver you pass in (`node:sqlite` on Node 22.5+ or better-sqlite3) through a minimal `SqliteDatabase` interface, so it adds no dependency, and passes the same conformance suite.
+
+- MySQL adapter, Fastify and Hono adapters.
 - Organizations and invitations inside a tenant, SAML, admin API, dynamic client registration.
 
 
@@ -131,7 +133,7 @@ Decided 2026-12-02: other apps must be able to sign in through Authloom. This tu
             └───────────────┬──────────────────────────┘
                             │ DatabaseAdapter interface
      ┌──────────┬───────────┼───────────┬──────────┐
-   memory    postgres    mongodb     mysql*    sqlite*       (* later)
+   memory    postgres    mongodb     sqlite    mysql*        (* later)
 ```
 
 - Core never touches HTTP. Inputs are plain values (email, password, token strings, IP/user-agent as context); outputs are plain objects. Framework adapters translate.
@@ -154,7 +156,7 @@ All IDs are strings (UUIDv7, generated in core so every adapter behaves the same
 - `oauth_clients` (phase 4): id (client_id), tenant_id, name, secret_hash, redirect_uris, post_logout_redirect_uris, grant_types, scopes, token_endpoint_auth_method, first_party, created_at.
 - `authorization_codes` (phase 4): code_hash, client_id, user_id, tenant_id, redirect_uri, scope, code_challenge, nonce, auth_time, amr, expires_at.
 - `consents` (phase 4): user_id, client_id, scopes, created_at, updated_at.
-- Postgres: tables live in a dedicated schema (default `authloom`, configurable). MongoDB: one collection per table with a configurable prefix (default `authloom_`).
+- Postgres: tables live in a dedicated schema (default `authloom`, configurable). MongoDB and SQLite: one collection or table per entity with a configurable prefix (default `authloom_`).
 
 ### 3.4 Security baseline
 
