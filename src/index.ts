@@ -1,6 +1,7 @@
 export { createAuthloom } from "./core/authloom.js";
 export { memoryRateLimiter } from "./core/rate-limit.js";
 export { generateKeyPairPem } from "./core/jwt.js";
+export { localKms } from "./core/secret-box.js";
 export { hashPassword, verifyPassword } from "./core/password.js";
 export { normalizeEmail } from "./core/email.js";
 export { isValidTenantId } from "./core/context.js";

@@ -15,7 +15,8 @@ export function createProvider(auth: Authloom, options: ProviderOptions): Provid
   const jwt = internals.config.jwt;
   if (!jwt) throw new AuthloomError("CONFIG_ERROR", "The OIDC provider requires the `jwt` config option");
   if (jwt.alg === "HS256") throw new AuthloomError("CONFIG_ERROR", "The OIDC provider requires an asymmetric jwt.alg (ES256, EdDSA or RS256)");
-  if (!internals.config.secret || internals.config.secret.length < 32) {
+  const primary = Array.isArray(internals.config.secret) ? internals.config.secret[0] : internals.config.secret;
+  if (!primary || primary.length < 32) {
     throw new AuthloomError("CONFIG_ERROR", "The OIDC provider requires config.secret (>= 32 characters)");
   }
   if (typeof options?.loginUrl !== "function" || typeof options?.consentUrl !== "function") {

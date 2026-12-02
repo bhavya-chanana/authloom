@@ -50,6 +50,10 @@
       "import": "./dist/provider/index.js",
       "require": "./dist/provider/index.cjs"
     },
+    "./resource": {
+      "import": "./dist/resource/index.js",
+      "require": "./dist/resource/index.cjs"
+    },
     "./next": {
       "import": "./dist/next/index.js",
       "require": "./dist/next/index.cjs"

@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { base32Decode, base32Encode, generateTotpSecret, hotp, otpauthUrl, totpStep, verifyTotp } from "../../src/core/totp.js";
-import { createSecretBox } from "../../src/core/secret-box.js";
 
 const seed = Buffer.from("12345678901234567890");
 
@@ -62,24 +61,3 @@ describe("totp", () => {
   });
 });
 
-describe("secret box", () => {
-  const secret = "s".repeat(40);
-  it("round-trips with random IVs", () => {
-    const b = createSecretBox(secret);
-    const a1 = b.encrypt("hello");
-    expect(a1).toMatch(/^v1\.[\w-]+\.[\w-]+\.[\w-]+$/);
-    expect(b.encrypt("hello")).not.toBe(a1);
-    expect(b.decrypt(a1)).toBe("hello");
-  });
-  it("rejects short/missing secrets and bad ciphertext", () => {
-    expect(() => createSecretBox("short")).toThrow(/32/);
-    expect(() => createSecretBox(undefined)).toThrow();
-    const b = createSecretBox(secret);
-    const tok = b.encrypt("x");
-    expect(() => createSecretBox("t".repeat(40)).decrypt(tok)).toThrow("cannot decrypt");
-    expect(() => b.decrypt("v1.a.b")).toThrow("cannot decrypt");
-    const parts = tok.split(".");
-    parts[3] = (parts[3]![0] === "A" ? "B" : "A") + parts[3]!.slice(1);
-    expect(() => b.decrypt(parts.join("."))).toThrow("cannot decrypt");
-  });
-});

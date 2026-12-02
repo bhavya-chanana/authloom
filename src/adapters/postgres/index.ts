@@ -327,7 +327,7 @@ export function postgresAdapter(opts: PostgresAdapterOptions): DatabaseAdapter {
     getMfaFactor: (id) => one(`SELECT * FROM ${T("mfa_factors")} WHERE id = $1`, [id], mapMfaFactor),
     listMfaFactors: (userId) =>
       many(`SELECT * FROM ${T("mfa_factors")} WHERE user_id = $1 ORDER BY created_at, id`, [userId], mapMfaFactor),
-    updateMfaFactor: (id, patch) => update("mfa_factors", id, patch, { confirmedAt: "confirmed_at", label: "label" }, mapMfaFactor),
+    updateMfaFactor: (id, patch) => update("mfa_factors", id, patch, { confirmedAt: "confirmed_at", label: "label", secret: "secret" }, mapMfaFactor),
     advanceMfaFactorStep: (id, step) =>
       one(
         `UPDATE ${T("mfa_factors")} SET last_used_step = $2 WHERE id = $1 AND (last_used_step IS NULL OR last_used_step < $2) RETURNING *`,

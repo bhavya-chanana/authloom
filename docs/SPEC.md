@@ -93,12 +93,38 @@ Decided 2026-12-02: other apps must be able to sign in through Authloom. This tu
 | P4.6 | Token revocation (RFC 7009), introspection (RFC 7662), RP-initiated logout. |
 | P4.7 | The login and consent UI stays yours: core exposes the authorization request as data and resumes it after your page signs the user in, Express and Next.js adapters wire the endpoints. |
 
+### Phase 6: API security and key management (v0.6)
+
+Decided 2026-12-02: authloom owns how APIs verify callers and how its own keys and secrets are protected and rotated. Transport and infrastructure security stay out (see "Out of scope" below).
+
+| ID | Requirement |
+|----|-------------|
+| P6.1 | Resource server: `authloom/resource` verifies authloom access tokens in any API, including APIs that don't run authloom. `createResourceServer({ issuer, audience, jwks \| jwksUri, clockToleranceSeconds })` checks signature, `iss`, `aud`, `exp`, `nbf` and `typ`, and returns `{ sub, tid, clientId, scopes, amr, claims }`. Scope checks: all of `scopes`, or any of `anyScopes`. Edge-safe (jose only, no `node:` imports). Express `requireToken()` and a Next.js `withToken()` wrapper answer 401 `invalid_token` and 403 `insufficient_scope` with RFC 6750 `WWW-Authenticate` headers. |
+| P6.2 | Machine-to-machine: OAuth client credentials (P4.3) for services that can hold a client secret, plus API keys. API keys are per tenant, owned by a user or by nobody (a service key), shown once, stored only as a SHA-256 hash, carry scopes and an optional expiry, track `lastUsedAt` (throttled writes), and are revocable. Format `alk_<publicId>_<secret>` so leaked keys are greppable and lookups don't scan. `auth.apiKeys.create/list/get/revoke/verify`. Express `requireApiKey()` and `requireApiAuth()` (bearer token or API key). Failed verifications are rate limited per IP (`apiKey` action). |
+| P6.3 | Signing key rotation: `jwt.keys` takes several keys, each `{ privateKeyPem, kid?, status: "active" \| "verify-only" }`. The active key signs, every listed key verifies by `kid`, and JWKS publishes all of them. The documented rotation is: add the new key as verify-only, wait for JWKS caches to refresh, make it active, keep the old key verify-only for the longest token lifetime, then remove it. The single-key `privateKeyPem` config keeps working. |
+| P6.4 | Secret rotation and envelope encryption for stored secrets (TOTP secrets, OAuth provider tokens, enterprise SSO client secrets). `secret` accepts `[current, ...previous]`; ciphertext records which key encrypted it, so old values still decrypt and are re-encrypted with the current key the next time they're written. Optional `kms: KeyManagementProvider` (`{ keyId, wrapKey(dataKey), unwrapKey(wrapped, keyId) }`) switches to envelope encryption: a fresh 256-bit data key per value, AES-256-GCM, the data key wrapped by the KMS. authloom ships `localKms(secret)` as the reference implementation; cloud KMS providers (AWS KMS, GCP KMS, Vault Transit) plug into the same interface. |
+| P6.5 | Rate limiting is built in for every credential endpoint, with sensible defaults and per-action overrides. The default store is in-memory (single process); multi-instance deployments pass a shared `RateLimiter` (Redis or similar), and the docs show one. |
+
+Out of scope, and the docs say so: TLS termination and certificates, WAF and bot detection, DDoS protection, CORS policy for your own APIs, and encryption of your application's own data. authloom encrypts only the secrets it stores.
+
+### Phase 7: B2B organizations (v0.7)
+
+Decided 2026-12-02: each customer organization is a tenant (isolated users, roles, issuer and settings, Phase 3). Phase 7 adds what B2B buyers ask for on top of that.
+
+| ID | Requirement |
+|----|-------------|
+| P7.1 | Invitations: `tenant.invitations.create({ email, roles, invitedBy, expiresInSeconds })` (default 7 days) calls the `sendInvitation` hook with a single-use token; `accept(token, { password?, name? })` creates the user with a verified email, or adds roles to the existing user in that tenant. `list`, `revoke`, `resend`. Tokens are hashed; accepting is atomic and single use. |
+| P7.2 | Tenant settings: `signUpPolicy` (`open`, `invite-only`, `domain`), allowed email domains, and `enforceSso`. Sign-up, magic links and OAuth/SSO JIT provisioning respect the policy. |
+| P7.3 | Verified domains and discovery: a tenant claims a domain and proves it with a DNS TXT record (`_authloom.<domain>`, resolver injectable). A verified domain belongs to one tenant across the deployment. `auth.discover(email)` returns the tenant and its SSO connection, so a login page can route the user. Optional auto-join gives users at that domain default roles when they sign up or sign in through SSO. |
+| P7.4 | Enterprise SSO per tenant (OIDC): each tenant can add its own OIDC identity provider (Okta, Entra ID, Google Workspace, any OIDC issuer). Client secrets are encrypted at rest (P6.4). Login goes through the same PKCE, state and nonce checks as Phase 2, provisions users just in time into that tenant, and links by verified email inside the tenant only. With `enforceSso`, users at the tenant's verified domains can't sign in with a password or magic link. SAML 2.0 is planned as a later plugin with the same connection model; it is not built in v0.7. |
+| P7.5 | SCIM 2.0 provisioning (RFC 7643/7644) per tenant: `/ServiceProviderConfig`, `/ResourceTypes`, `/Schemas`, `/Users` and `/Groups` with list, filter (`eq` on `userName`, `externalId`, `displayName`), pagination, create, get, replace, patch and delete. Users map to authloom users (`active: false` disables, delete disables and revokes sessions), groups map to roles. SCIM clients authenticate with a tenant API key that has the `scim` scope. Fetch API handler plus Express and Next.js mounting. |
+
 ### Phase 5: later
 
 Built early: the SQLite adapter (`authloom/adapters/sqlite`). It takes a synchronous driver you pass in (`node:sqlite` on Node 22.5+ or better-sqlite3) through a minimal `SqliteDatabase` interface, so it adds no dependency, and passes the same conformance suite.
 
 - MySQL adapter, Fastify and Hono adapters.
-- Organizations and invitations inside a tenant, SAML, admin API, dynamic client registration.
+- Admin API, dynamic client registration.
 
 
 ## 3. Technical requirements
