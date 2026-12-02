@@ -327,13 +327,20 @@ export const createOAuth: CreateOAuth = (auth: AuthloomTenant, options) => {
   async function keepableRefreshToken(acc: Account): Promise<string | null> {
     if (acc.refreshToken === null) return null;
     const aad = tokenAad(acc.provider, acc.providerAccountId, "refresh");
+    let plain: string;
     try {
-      const plain = await box!.decrypt(acc.refreshToken, aad);
-      return box!.needsReencrypt(acc.refreshToken) ? await box!.encrypt(plain, aad) : acc.refreshToken;
+      plain = await box!.decrypt(acc.refreshToken, aad);
     } catch {
       // An envelope value may fail only because the KMS is briefly unreachable: keep it rather than lose the token.
       // Anything else that can't be decrypted (a legacy plaintext value, a dropped secret) is discarded.
       return acc.refreshToken.startsWith("e1.") ? acc.refreshToken : null;
+    }
+    if (!box!.needsReencrypt(acc.refreshToken)) return acc.refreshToken;
+    try {
+      return await box!.encrypt(plain, aad);
+    } catch {
+      // Re-encryption is opportunistic: if the KMS can't wrap right now, keep the value that still decrypts.
+      return acc.refreshToken;
     }
   }
 

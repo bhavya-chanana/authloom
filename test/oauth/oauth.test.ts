@@ -374,6 +374,22 @@ describe("token encryption at rest", () => {
     await s.login({ claims: alice, noRefreshToken: true });
     expect((await s.adapter.getAccount("default", "fake", "g-1"))!.refreshToken).toBe(stored);
   });
+  it("keeps a secret-encrypted refresh token when moving to a KMS that can't wrap yet", async () => {
+    const s1 = setup({ storeTokens: true });
+    await s1.login({ claims: alice });
+    const stored = (await s1.adapter.getAccount("default", "fake", "g-1"))!.refreshToken;
+    expect(stored).toMatch(/^v2\./);
+    const base = localKms(SECRET, "k1");
+    // the first wrap (the new access token) succeeds, the second (re-encrypting the kept refresh token) is throttled
+    let wraps = 0;
+    const kms = { ...base, wrapKey: (k: Uint8Array) => (++wraps > 1 ? Promise.reject(new Error("throttled")) : base.wrapKey(k)) };
+    const s2 = setup({ storeTokens: true }, [], { kms, secret: SECRET, adapter: s1.adapter });
+    await s2.login({ claims: alice, noRefreshToken: true });
+    const after = (await s1.adapter.getAccount("default", "fake", "g-1"))!;
+    expect(after.accessToken).toMatch(/^e1\./);
+    expect(after.refreshToken).toBe(stored);
+    expect((await s2.oauth.getAccountTokens(after.userId, "fake"))?.refreshToken).toMatch(/^rt-/);
+  });
   it("domain-separates TOTP and OAuth keys", async () => {
     const s = setup({ storeTokens: true });
     const r = await s.login({ claims: alice });
