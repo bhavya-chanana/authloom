@@ -5,7 +5,7 @@ import { AuthloomError } from "../errors.js";
 import type { Invitation, InvitationStatus, PublicInvitation, User } from "../types.js";
 import { addSeconds, DAY, toPublicUser, type AuthloomInternals } from "./context.js";
 import { parseEmail } from "./email.js";
-import { scrubUnverifiedCredentials, validateRoleNames } from "./org.js";
+import { applyAutoJoin, scrubUnverifiedCredentials, validateRoleNames } from "./org.js";
 import { checkPasswordPolicy, hashPassword } from "./password.js";
 
 const DEFAULT_TTL_SECONDS = 7 * DAY;
@@ -164,6 +164,7 @@ export function createInvitations(internals: AuthloomInternals, tenantId: string
       const t = now();
       let user: User | null = null;
       let created = false;
+      let verifiedNow = false;
       if (!existing) {
         try {
           user = await adapter.createUser({
@@ -195,6 +196,7 @@ export function createInvitations(internals: AuthloomInternals, tenantId: string
         if (!user.emailVerifiedAt) {
           await scrubUnverifiedCredentials(internals, user.id);
           user = (await adapter.updateUser(user.id, { emailVerifiedAt: t, passwordHash: passwordHash ?? null, mfaEnabled: false, updatedAt: t })) ?? user;
+          verifiedNow = true;
           await emit({ type: "user.email_verified", tenantId, userId: user.id });
         }
       }
@@ -204,6 +206,8 @@ export function createInvitations(internals: AuthloomInternals, tenantId: string
         const role = await adapter.getRoleByName(tenantId, roleName);
         if (role) await adapter.assignRole({ userId: user.id, roleId: role.id, scope: null, createdAt: t });
       }
+      // A user who just joined or just proved the address also gets the tenant's domain auto-join roles.
+      if (created || verifiedNow) await applyAutoJoin(internals, tenantId, user);
       await adapter.setInvitationAcceptedUser(row.id, user.id);
       await emit({ type: "invitation.accepted", tenantId, invitationId: row.id, userId: user.id, created });
 

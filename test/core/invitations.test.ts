@@ -326,6 +326,28 @@ describe("invitations.accept: existing user", () => {
     expect((await adapter.getUserById(r.user.id))!.passwordHash).toBeNull();
   });
 
+  it("removes OAuth identities the unverified registrant linked before acceptance", async () => {
+    const { acme, adapter, invites } = await withTenant();
+    const attacker = await acme.signUp({ email: "victim@acme.com", password: "attacker password 1" });
+    const t = new Date();
+    await adapter.createAccount({
+      id: "acct-1",
+      userId: attacker.user.id,
+      tenantId: "acme",
+      provider: "github",
+      providerAccountId: "attacker-gh",
+      accessToken: null,
+      refreshToken: null,
+      expiresAt: null,
+      scope: null,
+      createdAt: t,
+    });
+    await acme.invitations.create({ email: "victim@acme.com", roles: ["member"] });
+    await acme.invitations.accept(invites[0]!.token);
+    expect(await adapter.getAccount("acme", "github", "attacker-gh")).toBeNull();
+    expect(await adapter.listAccountsByUser(attacker.user.id)).toEqual([]);
+  });
+
   it("an unverified existing user may set a password at acceptance", async () => {
     const { acme, invites } = await withTenant();
     await acme.signUp({ email: "u@acme.com", password: "attacker password 1" });

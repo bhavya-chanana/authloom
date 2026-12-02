@@ -5,7 +5,7 @@ import { getInternals } from "../core/context.js";
 import { generateId } from "../core/crypto.js";
 import { createSecretBox } from "../core/secret-box.js";
 import { normalizeEmail, isValidEmail } from "../core/email.js";
-import { applyAutoJoin, assertSignUpAllowed } from "../core/org.js";
+import { applyAutoJoin, assertSignUpAllowed, scrubUnverifiedCredentials } from "../core/org.js";
 import { AuthloomError } from "../errors.js";
 import type { Account, RequestContext, User } from "../types.js";
 import { jwtVerify, createRemoteJWKSet, customFetch as joseCustomFetch, decodeJwt } from "jose";
@@ -386,11 +386,9 @@ export const createOAuth: CreateOAuth = (auth: AuthloomTenant, options) => {
       if (!byEmail.emailVerifiedAt) {
         // Pre-hijack defence: someone may have registered this address with a password before its owner
         // proved control of it. The provider has now verified the address, so mark it verified, but drop the
-        // unverified password, MFA factors, passkeys and every existing credential so the registrant loses access.
+        // unverified password, MFA factors, passkeys, linked identities and every existing credential so the registrant loses access.
         await adapter.updateUser(byEmail.id, { emailVerifiedAt: now(), passwordHash: null, mfaEnabled: false, updatedAt: now() });
-        for (const f of await adapter.listMfaFactors(byEmail.id)) await adapter.deleteMfaFactor(f.id);
-        await adapter.replaceRecoveryCodes(byEmail.id, []);
-        for (const k of await adapter.listPasskeysByUser(byEmail.id)) await adapter.deletePasskey(k.id);
+        await scrubUnverifiedCredentials(internals, byEmail.id);
         await auth.signOutEverywhere(byEmail.id);
         const verified = await adapter.getUserById(byEmail.id);
         if (verified) await applyAutoJoin(internals, tenantId, verified);

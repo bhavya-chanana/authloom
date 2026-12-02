@@ -250,6 +250,19 @@ describe("auto-join", () => {
     expect(await s.acme.rbac.getUserRoles(user.id)).toEqual(["member"]);
   });
 
+  it("an invitation gives the auto-join roles too, to a new user and to an unverified one it verifies", async () => {
+    const s = await autoJoinTenant();
+    await s.acme.rbac.createRole("admin", { permissions: ["*"] });
+    await s.acme.invitations.create({ email: "new@acme.com", roles: ["admin"] });
+    const a = await s.acme.invitations.accept(s.invites.at(-1)!.token, { password: PW });
+    expect((await s.acme.rbac.getUserRoles(a.user.id)).sort()).toEqual(["admin", "member"]);
+
+    const { user } = await s.acme.signUp({ email: "old@acme.com", password: PW });
+    await s.acme.invitations.create({ email: "old@acme.com", roles: [] });
+    await s.acme.invitations.accept(s.invites.at(-1)!.token);
+    expect(await s.acme.rbac.getUserRoles(user.id)).toEqual(["member"]);
+  });
+
   it("does nothing when disabled, or when the domain is only in allowedDomains and not verified", async () => {
     const s = await autoJoinTenant();
     await s.auth.tenants.updateSettings("acme", { autoJoin: { enabled: false } });

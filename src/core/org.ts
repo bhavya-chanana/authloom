@@ -187,4 +187,6 @@ export async function scrubUnverifiedCredentials(internals: AuthloomInternals, u
   for (const k of await adapter.listPasskeysByUser(userId)) await adapter.deletePasskey(k.id);
   await adapter.deleteSessionsByUser(userId);
   await adapter.revokeRefreshTokensByUser(userId, internals.now());
+  // A linked OAuth identity registered before the address was verified could sign the registrant straight back in.
+  for (const a of await adapter.listAccountsByUser(userId)) await adapter.deleteAccount(a.id);
 }
