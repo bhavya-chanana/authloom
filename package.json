@@ -69,7 +69,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "e2e": "npm --prefix examples/e2e test"
   },
   "dependencies": {
     "@node-rs/argon2": "^2.0.2",
