@@ -420,6 +420,7 @@ export function mongodbAdapter(opts: MongodbAdapterOptions): DatabaseAdapter {
       await userRoles.deleteMany({ roleId: id });
       await roles.deleteOne({ _id: id });
     },
+    updateRole: (id, patch) => update(roles, id, patch, ["name", "description"], mapRole),
     addPermissionToRole: (roleId, permission) => insertIgnoreDuplicate(rolePermissions, { roleId, permission } as unknown as Doc),
     async removePermissionFromRole(roleId, permission) {
       await rolePermissions.deleteOne({ roleId, permission });
@@ -430,6 +431,10 @@ export function mongodbAdapter(opts: MongodbAdapterOptions): DatabaseAdapter {
     assignRole: (a) => insertIgnoreDuplicate(userRoles, userRoleDoc(a) as unknown as Doc),
     async removeRole(userId, roleId, scope) {
       await userRoles.deleteOne({ userId, roleId, scope });
+    },
+    async listRoleAssignments(roleId) {
+      // null sorts before strings in Mongo, matching "scope NULLS FIRST".
+      return (await userRoles.find({ roleId }).sort({ createdAt: 1, userId: 1, scope: 1 }).toArray()).map(mapUserRole);
     },
     async listUserRoles(userId, scope) {
       // null sorts before strings in Mongo, matching "scope NULLS FIRST".

@@ -115,6 +115,8 @@ export interface DatabaseAdapter {
   getRoleById(id: string): Promise<Role | null>;
   listRoles(tenantId: string): Promise<Role[]>;
   deleteRole(id: string): Promise<void>;
+  /** Renames or re-describes a role. A name taken by another role of the tenant throws AdapterConflictError (field "name"). Missing role returns null. */
+  updateRole(id: string, patch: Partial<Pick<Role, "name" | "description">>): Promise<Role | null>;
   /** Idempotent. */
   addPermissionToRole(roleId: string, permission: string): Promise<void>;
   /** Idempotent. */
@@ -123,6 +125,8 @@ export interface DatabaseAdapter {
   /** Idempotent on (userId, roleId, scope). */
   assignRole(assignment: UserRole): Promise<void>;
   removeRole(userId: string, roleId: string, scope: string | null): Promise<void>;
+  /** Every assignment of the role, whatever the scope, ordered by createdAt, then userId, then scope (null first). */
+  listRoleAssignments(roleId: string): Promise<UserRole[]>;
   /**
    * Roles assigned to a user. scope undefined: all assignments. scope string: that scope plus
    * unscoped (null) ones. scope null: only unscoped assignments.

@@ -733,6 +733,49 @@ export function runAdapterConformance(
         const r = await a.createRole(mkRole(t.id));
         await expectConflict(a.createRole(mkRole(t.id, { id: r.id })), "id");
       });
+      it("updateRole renames and re-describes, conflicts on a taken name, and ignores a missing role", async () => {
+        const t2 = await a.createTenant(mkTenant());
+        const r = await a.createRole(mkRole(t.id, { name: "staff", description: "Old", createdAt: at(5) }));
+        await a.createRole(mkRole(t.id, { name: "taken" }));
+        await a.createRole(mkRole(t2.id, { name: "free" }));
+        await a.addPermissionToRole(r.id, "x:y");
+        const renamed = await a.updateRole(r.id, { name: "crew" });
+        expect(renamed).toEqual({ ...r, name: "crew" });
+        expect((await a.getRoleByName(t.id, "crew"))!.id).toBe(r.id);
+        expect(await a.getRoleByName(t.id, "staff")).toBeNull();
+        expect(await a.listRolePermissions(r.id)).toEqual(["x:y"]);
+        expect((await a.updateRole(r.id, { description: null }))!.description).toBeNull();
+        expect((await a.updateRole(r.id, {}))!.name).toBe("crew");
+        await expectConflict(a.updateRole(r.id, { name: "taken" }), "name");
+        expect((await a.getRoleById(r.id))!.name).toBe("crew");
+        // The same name in another tenant is fine, and renaming to the current name is not a conflict.
+        expect((await a.updateRole(r.id, { name: "free" }))!.name).toBe("free");
+        expect((await a.updateRole(r.id, { name: "free" }))!.name).toBe("free");
+        expect(await a.updateRole(id(), { name: "nope" })).toBeNull();
+      });
+      it("listRoleAssignments returns every scope of one role, ordered by createdAt, user, scope", async () => {
+        const [u1, u2] = [await user(), await user()];
+        const [first, second] = [u1.id, u2.id].sort();
+        const r = await a.createRole(mkRole(t.id));
+        const other = await a.createRole(mkRole(t.id));
+        await a.assignRole(mkAssign(second!, r.id, null, { createdAt: at(1) }));
+        await a.assignRole(mkAssign(first!, r.id, "ws1", { createdAt: at(2) }));
+        await a.assignRole(mkAssign(first!, r.id, null, { createdAt: at(2) }));
+        await a.assignRole(mkAssign(first!, other.id, null, { createdAt: at(0) }));
+        const rows = await a.listRoleAssignments(r.id);
+        expect(rows.map((x) => [x.userId, x.scope])).toEqual([
+          [second, null],
+          [first, null],
+          [first, "ws1"],
+        ]);
+        expect(rows[0]).toEqual(mkAssign(second!, r.id, null, { createdAt: at(1) }));
+        expect(await a.listRoleAssignments(id())).toEqual([]);
+        await a.removeRole(first!, r.id, null);
+        expect((await a.listRoleAssignments(r.id)).map((x) => [x.userId, x.scope])).toEqual([
+          [second, null],
+          [first, "ws1"],
+        ]);
+      });
       it("lists roles of a tenant ordered by createdAt then id", async () => {
         const t2 = await a.createTenant(mkTenant());
         const r2 = await a.createRole(mkRole(t.id, { createdAt: at(2) }));

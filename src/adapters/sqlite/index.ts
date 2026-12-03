@@ -321,6 +321,7 @@ export function sqliteAdapter(opts: SqliteAdapterOptions): DatabaseAdapter {
     async deleteRole(id) {
       write(`DELETE FROM ${T("roles")} WHERE id = ?`, [id]);
     },
+    updateRole: async (id, patch) => update("roles", id, patch, { name: ["name", plain], description: ["description", plain] }, mapRole),
     async addPermissionToRole(roleId, permission) {
       write(`INSERT OR IGNORE INTO ${T("role_permissions")} (role_id, permission) VALUES (?,?)`, [roleId, permission]);
     },
@@ -336,6 +337,12 @@ export function sqliteAdapter(opts: SqliteAdapterOptions): DatabaseAdapter {
     async removeRole(userId, roleId, scope) {
       write(`DELETE FROM ${T("user_roles")} WHERE user_id = ? AND role_id = ? AND scope IS ?`, [userId, roleId, scope]);
     },
+    listRoleAssignments: async (roleId) =>
+      many(
+        `SELECT * FROM ${T("user_roles")} WHERE role_id = ? ORDER BY created_at, user_id, scope`,
+        [roleId],
+        (r): UserRole => ({ userId: r.user_id as string, roleId: r.role_id as string, scope: (r.scope ?? null) as string | null, createdAt: new Date(Number(r.created_at)) }),
+      ),
     listUserRoles: async (userId, scope) => {
       const params: SqliteParam[] = [userId];
       const filter = scopeFilter(scope, params);

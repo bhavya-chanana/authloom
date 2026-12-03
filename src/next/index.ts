@@ -42,6 +42,8 @@ import { HttpError, errorResponse } from "../http/errors.js";
 import { AuthloomError } from "../errors.js";
 import type { OAuth } from "../oauth/types.js";
 import type { PublicUser, Session } from "../types.js";
+import { createScimHandler } from "../scim/index.js";
+import type { ScimHandler, ScimOptions } from "../scim/index.js";
 import { ResourceServerError } from "../resource/index.js";
 import type { ResourceServer, VerifiedToken, VerifyOptions } from "../resource/index.js";
 
@@ -339,4 +341,18 @@ export function withToken<C = unknown>(
     }
     return handler(req, token, ctx);
   };
+}
+
+/**
+ * SCIM 2.0 provisioning (`authloom/scim`) for a Next.js route handler:
+ *
+ *   // app/api/t/[tenantId]/scim/v2/[[...path]]/route.ts
+ *   export const { GET, POST, PUT, PATCH, DELETE } = authloomScimNext(auth, { basePath: "/api", ip: (r) => r.headers.get("x-real-ip") });
+ *
+ * The tenant comes from the path; `basePath` is the part of the URL before `/t/`.
+ */
+export function authloomScimNext(auth: Authloom, options: ScimOptions = {}) {
+  const handler: ScimHandler = createScimHandler(auth, options);
+  const h = (req: Request): Promise<Response> => handler(req);
+  return { handler, GET: h, POST: h, PUT: h, PATCH: h, DELETE: h };
 }

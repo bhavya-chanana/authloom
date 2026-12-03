@@ -325,6 +325,17 @@ export function memoryAdapter(): DatabaseAdapter {
     async deleteRole(id) {
       if (roles.has(id)) deleteRoleCascade(id);
     },
+    async updateRole(id, patch) {
+      const r = roles.get(id);
+      if (!r) return null;
+      const p = defined(patch);
+      if (p.name !== undefined && p.name !== r.name && find(roles, (x) => x.tenantId === r.tenantId && x.name === p.name)) {
+        throw new AdapterConflictError("Role name exists", "name");
+      }
+      const next: Role = { ...r, ...clone(p), id: r.id, tenantId: r.tenantId, createdAt: r.createdAt };
+      roles.set(id, next);
+      return clone(next);
+    },
     async addPermissionToRole(roleId, permission) {
       if (!roles.has(roleId)) return;
       let s = rolePerms.get(roleId);
@@ -345,6 +356,12 @@ export function memoryAdapter(): DatabaseAdapter {
     },
     async removeRole(userId, roleId, scope) {
       userRoles = userRoles.filter((a) => !(a.userId === userId && a.roleId === roleId && a.scope === scope));
+    },
+    async listRoleAssignments(roleId) {
+      return userRoles
+        .filter((a) => a.roleId === roleId)
+        .sort(byCreated((a) => `${a.userId}\0${a.scope ?? ""}`))
+        .map(clone);
     },
     async listUserRoles(userId, scope) {
       const out: Array<UserRole & { role: Role }> = [];

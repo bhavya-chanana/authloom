@@ -12,6 +12,7 @@ export default defineConfig({
     "next/index": "src/next/index.ts",
     "provider/index": "src/provider/index.ts",
     "resource/index": "src/resource/index.ts",
+    "scim/index": "src/scim/index.ts",
   },
   format: ["esm", "cjs"],
   dts: true,

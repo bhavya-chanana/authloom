@@ -57,6 +57,16 @@ export type AuthloomEvent = { tenantId: string } & (
   | { type: "invitation.created"; invitationId: string; email: string; roles: string[]; invitedBy: string | null }
   | { type: "invitation.accepted"; invitationId: string; userId: string; created: boolean }
   | { type: "invitation.revoked"; invitationId: string }
+  /**
+   * SCIM provisioning. `apiKeyPublicId` is the public part of the API key that made the call (safe to log); the key itself never appears.
+   * Deactivating (`active: false`) and deleting a user both emit `scim.user.deprovisioned`.
+   */
+  | { type: "scim.user.created"; userId: string; apiKeyPublicId: string; reprovisioned: boolean }
+  | { type: "scim.user.updated"; userId: string; fields: string[]; apiKeyPublicId: string }
+  | { type: "scim.user.deprovisioned"; userId: string; via: "delete" | "deactivate"; apiKeyPublicId: string }
+  | { type: "scim.group.created"; roleId: string; name: string; members: number; apiKeyPublicId: string }
+  | { type: "scim.group.updated"; roleId: string; name: string; renamed: boolean; added: number; removed: number; apiKeyPublicId: string }
+  | { type: "scim.group.deleted"; roleId: string; name: string; apiKeyPublicId: string }
   /** SSO events never carry the client secret. */
   | { type: "sso.connection_created"; connectionId: string }
   | { type: "sso.connection_updated"; connectionId: string }

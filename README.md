@@ -150,6 +150,26 @@ With `enforceSso` on, at least one enabled connection, and an email at one of th
 
 HTTP: `GET /sso/:connectionId` starts a login (state in a signed `authloom.sso` cookie, 10 minutes, bound to the tenant and connection) and `GET /sso/:connectionId/callback` finishes it, redirecting to `oauthRedirect.success` (with `?mfa=<token>` for MFA users) or `oauthRedirect.failure` with `?error=<CODE>`. Register `${baseUrl}/sso/<connectionId>/callback` with the provider, where `baseUrl` is the `sso: { baseUrl }` option of `authloomExpress` / `authloomNext`; without it the callback is derived from the request URL (https, or http for localhost only). Config `sso: { fetch, allowInsecureRequests }` injects `fetch` and allows http issuers for tests and local development.
 
+#### SCIM provisioning
+
+`authloom/scim` is a SCIM 2.0 server (RFC 7643/7644) per tenant, as a Fetch API handler: `/ServiceProviderConfig`, `/ResourceTypes`, `/Schemas`, `/Users` and `/Groups` with list, `eq` filters, pagination, create, get, PUT, PATCH and DELETE. Point your identity provider (Okta, Entra ID, ...) at `https://your.app/api/t/acme/scim/v2` with a tenant API key that has the `scim` scope.
+
+```ts
+import { createScimHandler } from "authloom/scim";
+const { key } = await auth.tenant("acme").apiKeys.create({ name: "okta-scim", scopes: ["scim"] }); // show once to the admin
+const scim = createScimHandler(auth, { basePath: "/api", ip: (req) => req.headers.get("x-real-ip") });
+// Next.js: app/api/t/[tenantId]/scim/v2/[[...path]]/route.ts
+export const { GET, POST, PUT, PATCH, DELETE } = authloomScimNext(auth, { basePath: "/api" }); // from "authloom/next"
+// Express: app.use(authloomScimExpress(auth, { basePath: "/api" }));                          // from "authloom/express"
+```
+
+- **Auth.** The tenant is in the path and the key must verify against exactly that tenant with the `scim` scope. Every failure (no key, unknown, wrong tenant, revoked, missing scope, unknown tenant) is the same 401; only rate limiting answers 429. Pass `ip` so failed attempts are counted per client. Use a dedicated key: it can change every user of the tenant and the members of every role. `exposeRole(name)` hides roles from SCIM.
+- **Users.** `userName` is the email (normalized, unique per tenant; non-email is 400 `invalidValue`); `emails` must match it. `displayName` and `name.formatted` are the user's name, `givenName`/`familyName` live in `metadata.scim`, `externalId` maps to `users.externalId`. Created users have a verified email and no password. `active: false` disables the user and revokes sessions and refresh tokens; `true` re-enables. Weak ETags (`W/"<updatedAt ms>"`) honour `If-Match`, checked atomically with the write, so of two concurrent writes naming the same version one gets 412. Changing `userName` voids password-reset, verification and magic-link tokens sent to the old address.
+- **DELETE** deprovisions: disable, revoke sessions, refresh tokens and the user's API keys, remove role assignments, free `externalId`, and mark `metadata.scim.deletedAt`. The user then disappears from `/Users` and `/Groups` and answers 404, but the row (and the email) stays; provisioning the same email again re-activates that row after wiping its password, MFA, passkeys and linked accounts.
+- **Groups** are tenant roles (`displayName` = role name, `members` = users holding it tenant-wide). POST creates a role without permissions, PATCH add/remove and PUT change members, DELETE deletes the role. Groups have no `externalId` (the filter matches nothing).
+- **PATCH** accepts `add`/`replace`/`remove` in any letter case, pathless value objects (Okta), `"True"`/`"False"` strings and `members[value eq "id"]` removal (Entra). Attributes authloom does not store are ignored. Only `attr eq "value"` filters on `userName`, `externalId`, `displayName` are supported (others: 400 `invalidFilter`); pages are capped at 200, bodies at 1 MiB.
+- **Events.** `scim.user.created|updated|deprovisioned`, `scim.group.created|updated|deleted`, each with the `apiKeyPublicId` of the caller. The key itself never appears.
+
 ### MFA and passkeys
 
 ```ts

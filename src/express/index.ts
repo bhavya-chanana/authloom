@@ -56,6 +56,8 @@ import type { OAuth } from "../oauth/types.js";
 import type { Provider } from "../provider/types.js";
 import type { AccessTokenClaims } from "../config.js";
 import type { PublicUser, Session } from "../types.js";
+import { createScimHandler, MAX_BODY_BYTES } from "../scim/index.js";
+import type { ScimOptions } from "../scim/index.js";
 import { ResourceServerError } from "../resource/index.js";
 import type { ResourceServer, VerifiedToken, VerifyOptions } from "../resource/index.js";
 
@@ -274,5 +276,92 @@ export function requireToken(rs: ResourceServer, opts?: VerifyOptions): RequestH
         next(err);
       },
     );
+  };
+}
+
+class ScimBodyTooLarge extends Error {}
+
+export interface ScimExpressOptions extends Omit<ScimOptions, "ip" | "origin"> {
+  /** Client address for rate limiting failed key attempts. Default `req.ip` (set `trust proxy` behind a proxy). */
+  ip?: (req: Request) => string | null | undefined;
+  /** Public origin for `meta.location`. Default: `req.protocol` + `req.get("host")`. */
+  origin?: string;
+}
+
+/**
+ * SCIM 2.0 provisioning (`authloom/scim`) as Express middleware. Mount it at the app root or at `basePath`:
+ *
+ *   app.use(authloomScimExpress(auth, { basePath: "/api" }));   // /api/t/:tenant/scim/v2/...
+ *
+ * `basePath` must be the full path prefix (it is matched against `req.originalUrl`), so it also works when mounted
+ * with `app.use("/api", ...)`. Requests outside the SCIM routes go on to `next()`. Mount it BEFORE any body parser
+ * for those paths (a parsed body is accepted too, but the 1 MiB cap is then the parser's job).
+ */
+export function authloomScimExpress(auth: Authloom, options: ScimExpressOptions = {}): RequestHandler {
+  const handler = createScimHandler(auth, {
+    ...(options.basePath !== undefined ? { basePath: options.basePath } : {}),
+    ...(options.exposeRole ? { exposeRole: options.exposeRole } : {}),
+    ...(options.origin ? { origin: options.origin } : {}),
+    // The Fetch request carries no socket; the Express request is looked up through a WeakMap below.
+    ip: (fetchReq) => {
+      const r = reqs.get(fetchReq);
+      return r ? (options.ip ? options.ip(r) : r.ip) : null;
+    },
+  });
+  const reqs = new WeakMap<globalThis.Request, Request>();
+
+  async function toFetch(req: Request): Promise<globalThis.Request> {
+    const origin = options.origin ?? `${req.protocol}://${req.get("host") ?? "localhost"}`;
+    const url = new URL(req.originalUrl, origin).toString();
+    const headers = new Headers();
+    for (const [k, v] of Object.entries(req.headers)) {
+      if (v === undefined) continue;
+      if (Array.isArray(v)) for (const x of v) headers.append(k, x);
+      else headers.set(k, v);
+    }
+    const method = req.method.toUpperCase();
+    let body: Uint8Array | string | undefined;
+    if (method !== "GET" && method !== "HEAD") {
+      if (req.readableEnded && req.body !== undefined) {
+        body = typeof req.body === "string" ? req.body : Buffer.isBuffer(req.body) ? new Uint8Array(req.body) : JSON.stringify(req.body);
+      } else {
+        const chunks: Buffer[] = [];
+        let total = 0;
+        for await (const c of req) {
+          const b = c as Buffer;
+          total += b.length;
+          if (total > MAX_BODY_BYTES) {
+            req.resume();
+            throw new ScimBodyTooLarge();
+          }
+          chunks.push(b);
+        }
+        body = new Uint8Array(Buffer.concat(chunks));
+      }
+      headers.delete("content-length");
+      headers.delete("transfer-encoding");
+    }
+    const f = new globalThis.Request(url, { method, headers, ...(body !== undefined && body.length !== 0 ? { body } : {}) });
+    reqs.set(f, req);
+    return f;
+  }
+
+  return (req, res, next) => {
+    if (!handler.matches(req.originalUrl)) return next();
+    (async () => {
+      const out = await handler(await toFetch(req));
+      res.status(out.status);
+      out.headers.forEach((v, k) => res.setHeader(k, v));
+      res.end(Buffer.from(await out.arrayBuffer()));
+    })().catch((e: unknown) => {
+      if (e instanceof ScimBodyTooLarge) {
+        res
+          .status(413)
+          .set({ "Content-Type": "application/scim+json", "Cache-Control": "no-store" })
+          .end(JSON.stringify({ schemas: ["urn:ietf:params:scim:api:messages:2.0:Error"], status: "413", detail: "Request body is too large" }));
+        return;
+      }
+      next(e);
+    });
   };
 }
