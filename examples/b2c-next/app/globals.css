@@ -1,0 +1,4 @@
+body { font: 16px/1.5 system-ui, sans-serif; max-width: 40rem; margin: 3rem auto; padding: 0 1rem; color: #1a1a1a; }
+a.button, button { display: inline-block; padding: 0.55rem 1rem; font: inherit; border: 0; border-radius: 6px; background: #2347d6; color: #fff; cursor: pointer; text-decoration: none; }
+pre { background: #f0f0f0; padding: 0.75rem; border-radius: 6px; overflow-x: auto; }
+.error { background: #fde8e8; border: 1px solid #e0a0a0; padding: 0.5rem 0.75rem; border-radius: 6px; }
