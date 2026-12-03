@@ -1,5 +1,20 @@
 import type { DatabaseAdapter } from "./adapter.js";
-import type { AuthMethod, Json, MfaFactor, Passkey, PublicApiKey, PublicUser, RequestContext, Role, Session, Tenant } from "./types.js";
+import type {
+  AuthMethod,
+  InvitationStatus,
+  Json,
+  MfaFactor,
+  Passkey,
+  PublicApiKey,
+  PublicInvitation,
+  PublicUser,
+  RequestContext,
+  Role,
+  Session,
+  SignUpPolicy,
+  Tenant,
+  TenantDomain,
+} from "./types.js";
 
 /** Pluggable rate limiter. Return allowed=false to reject with RATE_LIMITED. */
 export interface RateLimiter {
@@ -12,11 +27,11 @@ export interface RateLimiter {
   peek?(key: string, opts: { limit: number; windowSeconds: number }): Promise<{ allowed: boolean; retryAfterSeconds: number }>;
 }
 
-export type RateLimitAction = "signIn" | "signUp" | "passwordReset" | "emailVerification" | "magicLink" | "mfa" | "passkey" | "clientAuth" | "apiKey";
+export type RateLimitAction = "signIn" | "signUp" | "passwordReset" | "emailVerification" | "magicLink" | "mfa" | "passkey" | "clientAuth" | "apiKey" | "invitation";
 
 /** Every event carries the tenant it happened in. */
 export type AuthloomEvent = { tenantId: string } & (
-  | { type: "user.signed_up"; userId: string; method: "password" | "oauth" | "magic_link"; ctx: RequestContext }
+  | { type: "user.signed_up"; userId: string; method: "password" | "oauth" | "magic_link" | "invitation"; ctx: RequestContext }
   | { type: "user.signed_in"; userId: string; amr: AuthMethod[]; ctx: RequestContext }
   | { type: "user.sign_in_failed"; email: string; reason: string; ctx: RequestContext }
   | { type: "user.mfa_challenged"; userId: string }
@@ -35,6 +50,10 @@ export type AuthloomEvent = { tenantId: string } & (
   | { type: "api_key.revoked"; apiKeyId: string; publicId: string; userId: string | null }
   /** `reason` is for server-side audit only; never expose it to the caller. `publicId` is set when the key string was well formed. */
   | { type: "api_key.verify_failed"; reason: "malformed" | "unknown" | "bad_secret" | "wrong_tenant" | "revoked" | "expired" | "owner_missing" | "owner_disabled"; publicId: string | null; ip: string | null }
+  /** Events never carry the invitation token. */
+  | { type: "invitation.created"; invitationId: string; email: string; roles: string[]; invitedBy: string | null }
+  | { type: "invitation.accepted"; invitationId: string; userId: string; created: boolean }
+  | { type: "invitation.revoked"; invitationId: string }
   | { type: "rate_limited"; action: RateLimitAction; key: string }
 );
 
@@ -153,7 +172,7 @@ export interface AuthloomConfig {
   rateLimit?: {
     /** Default: in-memory limiter. Pass false to disable. */
     limiter?: RateLimiter | false;
-    /** Per-action limits. Defaults: signIn 10/15min, signUp 5/hour, passwordReset 5/hour, emailVerification 5/hour, magicLink 5/hour, mfa 10/15min, clientAuth 300/min (per IP on every attempt, per client on failures only), apiKey 60/min (per IP, failed verifications only). */
+    /** Per-action limits. Defaults: signIn 10/15min, signUp 5/hour, passwordReset 5/hour, emailVerification 5/hour, magicLink 5/hour, mfa 10/15min, clientAuth 300/min (per IP on every attempt, per client on failures only), apiKey 60/min (per IP, failed verifications only), invitation 10/15min (per IP, every accept attempt). */
     limits?: Partial<Record<RateLimitAction, { limit: number; windowSeconds: number }>>;
   };
   hooks?: {
@@ -161,8 +180,15 @@ export interface AuthloomConfig {
     sendPasswordResetEmail?: (args: { tenantId: string; user: PublicUser; token: string }) => Promise<void> | void;
     /** `user` is null when the link would sign up a new email (allowSignUp). */
     sendMagicLink?: (args: { tenantId: string; email: string; user: PublicUser | null; token: string }) => Promise<void> | void;
+    /** Deliver an invitation. `token` is the single-use secret for `invitations.accept`; it is never stored or put in events, so this is the only place to read it. */
+    sendInvitation?: (args: { tenantId: string; invitation: PublicInvitation; token: string }) => Promise<void> | void;
     onEvent?: (event: AuthloomEvent) => Promise<void> | void;
   };
+  /**
+   * DNS resolver for verifying tenant domains (`tenant.domains.verify`). Default: `resolveTxt` from
+   * node:dns/promises, imported on first use. Pass your own for tests or a DNS-over-HTTPS client.
+   */
+  dns?: { resolveTxt(name: string): Promise<string[][]> };
   /** Injectable clock for tests. */
   now?: () => Date;
 }
@@ -310,6 +336,57 @@ export interface ApiKeys {
   verify(key: string, opts?: { scopes?: string[]; ip?: string | null }): Promise<ApiKeyVerifyResult>;
 }
 
+export interface InvitationCreateInput {
+  email: string;
+  /** Role names that exist in the tenant, assigned on acceptance. Default []. */
+  roles?: string[];
+  /** The inviting user, who must belong to the tenant. */
+  invitedBy?: string | null;
+  /** Lifetime in seconds. Default 7 days, at most 90 days. */
+  expiresInSeconds?: number;
+}
+
+/** What `invitations.accept` returns: the session (or an MFA challenge for an existing user with MFA on) plus whether the user was created. */
+export type AcceptInvitationResult = SignInResult & { user: PublicUser; created: boolean };
+
+export interface Invitations {
+  /** Throws CONFIG_ERROR without hooks.sendInvitation. The token goes to that hook only; it is not returned. Throws INVITATION_EXISTS while a pending invitation for the email exists. */
+  create(input: InvitationCreateInput): Promise<PublicInvitation>;
+  /** Every invitation of the tenant, oldest first, with its status. */
+  list(opts?: { status?: InvitationStatus }): Promise<PublicInvitation[]>;
+  /** Idempotent. Throws INVITATION_NOT_FOUND (also for another tenant's id) and INVALID_REQUEST for an accepted invitation. */
+  revoke(id: string): Promise<PublicInvitation>;
+  /** Issues a new token and expiry for a pending (or expired, not accepted or revoked) invitation and sends it again. The old token stops working. */
+  resend(id: string, opts?: { expiresInSeconds?: number }): Promise<PublicInvitation>;
+  /**
+   * Single use, atomic. Creates the user (email verified, password optional) or adds the roles to the existing
+   * user of that email, then signs in like a magic link (an existing user with MFA gets an MfaChallenge).
+   * Unknown, expired, revoked, used and other-tenant tokens all throw the same INVALID_TOKEN.
+   */
+  accept(token: string, input?: { password?: string; name?: string }, ctx?: RequestContext): Promise<AcceptInvitationResult>;
+}
+
+export interface DomainTxtRecord {
+  /** `_authloom.<domain>` */
+  name: string;
+  /** `authloom-verification=<token>` */
+  value: string;
+}
+
+export interface Domains {
+  /** Claims a domain for the tenant (idempotent: claiming it again returns the same record). Nothing is checked yet; publish the TXT record, then call verify. */
+  add(domain: string): Promise<{ domain: TenantDomain; txtRecord: DomainTxtRecord }>;
+  /**
+   * Looks up the TXT record and, when it matches, marks the claim verified. `verified: false` when the record is
+   * not (yet) there. Throws DOMAIN_TAKEN when another tenant already verified the domain.
+   */
+  verify(id: string): Promise<{ verified: boolean; domain: TenantDomain }>;
+  /** Pending and verified claims of this tenant. */
+  list(): Promise<TenantDomain[]>;
+  /** Drops a claim, verified or not. Idempotent. */
+  remove(id: string): Promise<void>;
+}
+
 /** Everything that operates inside one tenant. */
 export interface AuthloomTenant {
   readonly tenantId: string;
@@ -363,6 +440,22 @@ export interface AuthloomTenant {
   magicLinks: MagicLinks;
   passkeys: Passkeys;
   apiKeys: ApiKeys;
+  invitations: Invitations;
+  domains: Domains;
+}
+
+/** A partial update of TenantSettings; `autoJoin` is merged field by field. */
+export interface TenantSettingsPatch {
+  signUpPolicy?: SignUpPolicy;
+  allowedDomains?: string[];
+  enforceSso?: boolean;
+  autoJoin?: { enabled?: boolean; roles?: string[] };
+}
+
+export interface Discovery {
+  tenantId: string;
+  /** The tenant's SSO connection for this domain. Always null until SSO connections exist. */
+  ssoConnectionId: string | null;
 }
 
 export interface TenantAdmin {
@@ -370,6 +463,11 @@ export interface TenantAdmin {
   get(id: string): Promise<Tenant | null>;
   list(): Promise<Tenant[]>;
   update(id: string, patch: { name?: string; metadata?: Record<string, Json> }): Promise<Tenant>;
+  /**
+   * Merges and validates settings: domains are lowercased hostnames, autoJoin roles must exist in the tenant,
+   * unknown keys are rejected (INVALID_REQUEST). `enforceSso` is stored but not enforced yet.
+   */
+  updateSettings(id: string, patch: TenantSettingsPatch): Promise<Tenant>;
   /** Deletes the tenant and everything in it. The default tenant cannot be deleted. */
   delete(id: string): Promise<void>;
 }
@@ -380,6 +478,11 @@ export interface Authloom extends AuthloomTenant {
   /** Scoped API for a tenant. Throws TENANT_NOT_FOUND lazily (on first call) if it doesn't exist. */
   tenant(tenantId: string): AuthloomTenant;
   tenants: TenantAdmin;
+  /**
+   * Which tenant owns the domain of this email? Only verified domains count. Resolves null for an unknown
+   * domain or an invalid email. Not tenant scoped, so a login page can route the user before they pick a tenant.
+   */
+  discover(email: string): Promise<Discovery | null>;
   /** Public JWKS for asymmetric algs (empty keys array for HS256). Shared by all tenants. */
   getJwks(): Promise<{ keys: Record<string, unknown>[] }>;
 }

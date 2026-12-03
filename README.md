@@ -91,6 +91,35 @@ const acme = auth.tenant("acme"); // same API, isolated users, roles, sessions a
 await acme.signUp({ email, password });
 ```
 
+### B2B organizations
+
+Invitations, sign-up policy, verified domains and auto-join, all per tenant. Management is programmatic; the only HTTP routes are `POST /invitations/accept` and `POST /discover`.
+
+```ts
+// Invitations: the token goes to your `hooks.sendInvitation`, and only a hash is stored.
+const acme = auth.tenant("acme");
+await acme.invitations.create({ email: "new@acme.com", roles: ["member"], invitedBy: admin.id, expiresInSeconds: 3 * 86400 }); // default 7 days
+await acme.invitations.list({ status: "pending" });
+await acme.invitations.resend(id); // new token and expiry, the old token stops working
+await acme.invitations.revoke(id);
+// Single use and atomic. Creates a user with a verified email, or adds the roles to the existing one.
+const result = await acme.invitations.accept(token, { password, name }); // like signIn: may return an MFA challenge
+
+// Settings. signUpPolicy: "open" (default) | "invite-only" | "domain"
+await auth.tenants.updateSettings("acme", {
+  signUpPolicy: "domain",
+  allowedDomains: ["acme.com"],
+  autoJoin: { enabled: true, roles: ["member"] }, // roles for users whose email is verified and whose domain is verified for this tenant
+});
+
+// Verified domains: publish the TXT record, then verify. A verified domain belongs to one tenant in the whole deployment.
+const { domain, txtRecord } = await acme.domains.add("acme.com"); // txtRecord: { name: "_authloom.acme.com", value: "authloom-verification=..." }
+const { verified } = await acme.domains.verify(domain.id);
+await auth.discover("bob@acme.com"); // { tenantId: "acme", ssoConnectionId: null } or null, to route a login page
+```
+
+The policy gates creating accounts only (password sign-up, magic links, OAuth); existing users keep signing in, and an invitation always works. Refusals throw `SIGNUP_NOT_ALLOWED` (403); a magic-link request for a refused address stays silent. Under `domain`, OAuth also needs a provider-verified email. `enforceSso` is stored and validated, and is enforced once a tenant has an SSO connection. Domain verification uses `node:dns` by default; pass `dns: { resolveTxt }` to the config to use your own resolver. Public mailbox domains (gmail.com and similar) cannot be claimed. Accepting an invitation or signing in with a magic link for an address that an unverified account already holds removes that account's password, second factors, passkeys, sessions, linked OAuth identities, user-bound API keys and unredeemed authorization codes first, the same defence OAuth linking uses. Attempts to accept are rate limited per IP (`invitation` action).
+
 ### MFA and passkeys
 
 ```ts

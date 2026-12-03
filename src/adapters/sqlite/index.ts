@@ -36,6 +36,7 @@ import {
   mapClient,
   mapApiKey,
   mapConsent,
+  mapInvitation,
   mapMfaFactor,
   mapPasskey,
   mapRecoveryCode,
@@ -43,6 +44,7 @@ import {
   mapRole,
   mapSession,
   mapTenant,
+  mapTenantDomain,
   mapUser,
   mapVerification,
   ms,
@@ -146,14 +148,14 @@ export function sqliteAdapter(opts: SqliteAdapterOptions): DatabaseAdapter {
     // ── tenants
     createTenant: async (t) =>
       insert(
-        `INSERT INTO ${T("tenants")} (id, name, metadata, created_at, updated_at) VALUES (?,?,?,?,?) RETURNING *`,
-        [t.id, t.name, jsonText(t.metadata), ms(t.createdAt), ms(t.updatedAt)],
+        `INSERT INTO ${T("tenants")} (id, name, metadata, settings, created_at, updated_at) VALUES (?,?,?,?,?,?) RETURNING *`,
+        [t.id, t.name, jsonText(t.metadata), jsonText(t.settings), ms(t.createdAt), ms(t.updatedAt)],
         mapTenant,
       ),
     getTenant: async (id) => one(`SELECT * FROM ${T("tenants")} WHERE id = ?`, [id], mapTenant),
     listTenants: async () => many(`SELECT * FROM ${T("tenants")} ORDER BY created_at, id`, [], mapTenant),
     updateTenant: async (id, patch) =>
-      update("tenants", id, patch, { name: ["name", plain], metadata: ["metadata", json], updatedAt: ["updated_at", date] }, mapTenant),
+      update("tenants", id, patch, { name: ["name", plain], metadata: ["metadata", json], settings: ["settings", json], updatedAt: ["updated_at", date] }, mapTenant),
     async deleteTenant(id) {
       write(`DELETE FROM ${T("tenants")} WHERE id = ?`, [id]);
     },
@@ -161,14 +163,16 @@ export function sqliteAdapter(opts: SqliteAdapterOptions): DatabaseAdapter {
     // ── users
     createUser: async (u) =>
       insert(
-        `INSERT INTO ${T("users")} (id, tenant_id, email, email_verified_at, password_hash, name, image, metadata, mfa_enabled, disabled_at, created_at, updated_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *`,
-        [u.id, u.tenantId, u.email, ms(u.emailVerifiedAt), u.passwordHash, u.name, u.image, jsonText(u.metadata), bit(u.mfaEnabled), ms(u.disabledAt), ms(u.createdAt), ms(u.updatedAt)],
+        `INSERT INTO ${T("users")} (id, tenant_id, email, email_verified_at, password_hash, name, image, metadata, mfa_enabled, disabled_at, external_id, created_at, updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *`,
+        [u.id, u.tenantId, u.email, ms(u.emailVerifiedAt), u.passwordHash, u.name, u.image, jsonText(u.metadata), bit(u.mfaEnabled), ms(u.disabledAt), u.externalId ?? null, ms(u.createdAt), ms(u.updatedAt)],
         mapUser,
       ),
     getUserById: async (id) => one(`SELECT * FROM ${T("users")} WHERE id = ?`, [id], mapUser),
     getUserByEmail: async (tenantId, email) =>
       one(`SELECT * FROM ${T("users")} WHERE tenant_id = ? AND email = ?`, [tenantId, email], mapUser),
+    getUserByExternalId: async (tenantId, externalId) =>
+      one(`SELECT * FROM ${T("users")} WHERE tenant_id = ? AND external_id = ?`, [tenantId, externalId], mapUser),
     updateUser: async (id, patch) =>
       update(
         "users",
@@ -183,6 +187,7 @@ export function sqliteAdapter(opts: SqliteAdapterOptions): DatabaseAdapter {
           metadata: ["metadata", json],
           mfaEnabled: ["mfa_enabled", flag],
           disabledAt: ["disabled_at", date],
+          externalId: ["external_id", plain],
           updatedAt: ["updated_at", date],
         },
         mapUser,
@@ -491,6 +496,9 @@ export function sqliteAdapter(opts: SqliteAdapterOptions): DatabaseAdapter {
         [usedAt.getTime(), familyId, codeHash],
         mapAuthCode,
       ),
+    async invalidateAuthorizationCodesByUser(userId, usedAt) {
+      return write(`UPDATE ${T("authorization_codes")} SET used_at = ? WHERE user_id = ? AND used_at IS NULL`, [usedAt.getTime(), userId]);
+    },
     async deleteExpiredAuthorizationCodes(now) {
       return write(`DELETE FROM ${T("authorization_codes")} WHERE expires_at <= ?`, [now.getTime()]);
     },
@@ -529,6 +537,62 @@ export function sqliteAdapter(opts: SqliteAdapterOptions): DatabaseAdapter {
     },
     revokeApiKey: async (id, revokedAt) =>
       one(`UPDATE ${T("api_keys")} SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ? RETURNING *`, [ms(revokedAt), id], mapApiKey),
+
+    // ── invitations
+    createInvitation: async (i) =>
+      insert(
+        `INSERT INTO ${T("invitations")} (id, tenant_id, email, roles, invited_by, token_hash, expires_at, accepted_at, accepted_user_id, revoked_at, created_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING *`,
+        [i.id, i.tenantId, i.email, jsonText(i.roles), i.invitedBy, i.tokenHash, ms(i.expiresAt), ms(i.acceptedAt), i.acceptedUserId, ms(i.revokedAt), ms(i.createdAt)],
+        mapInvitation,
+      ),
+    getInvitation: async (id) => one(`SELECT * FROM ${T("invitations")} WHERE id = ?`, [id], mapInvitation),
+    getInvitationByTokenHash: async (h) => one(`SELECT * FROM ${T("invitations")} WHERE token_hash = ?`, [h], mapInvitation),
+    listInvitations: async (tenantId, o) =>
+      o?.email !== undefined
+        ? many(`SELECT * FROM ${T("invitations")} WHERE tenant_id = ? AND email = ? ORDER BY created_at, id`, [tenantId, o.email], mapInvitation)
+        : many(`SELECT * FROM ${T("invitations")} WHERE tenant_id = ? ORDER BY created_at, id`, [tenantId], mapInvitation),
+    consumeInvitation: async (tokenHash, now) =>
+      one(
+        `UPDATE ${T("invitations")} SET accepted_at = ?
+         WHERE token_hash = ? AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ? RETURNING *`,
+        [ms(now), tokenHash, ms(now)],
+        mapInvitation,
+      ),
+    async setInvitationAcceptedUser(id, userId) {
+      write(`UPDATE ${T("invitations")} SET accepted_user_id = ? WHERE id = ? AND accepted_at IS NOT NULL AND accepted_user_id IS NULL`, [userId, id]);
+    },
+    rotateInvitation: async (id, tokenHash, expiresAt) =>
+      one(
+        `UPDATE ${T("invitations")} SET token_hash = ?, expires_at = ? WHERE id = ? AND accepted_at IS NULL AND revoked_at IS NULL RETURNING *`,
+        [tokenHash, ms(expiresAt), id],
+        mapInvitation,
+      ),
+    async revokeInvitation(id, revokedAt) {
+      write(`UPDATE ${T("invitations")} SET revoked_at = ? WHERE id = ? AND accepted_at IS NULL AND revoked_at IS NULL`, [ms(revokedAt), id]);
+      return one(`SELECT * FROM ${T("invitations")} WHERE id = ?`, [id], mapInvitation);
+    },
+
+    // ── verified domains
+    createTenantDomain: async (d) =>
+      insert(
+        `INSERT INTO ${T("tenant_domains")} (id, tenant_id, domain, verification_token, verified_at, created_at) VALUES (?,?,?,?,?,?) RETURNING *`,
+        [d.id, d.tenantId, d.domain, d.verificationToken, ms(d.verifiedAt), ms(d.createdAt)],
+        mapTenantDomain,
+      ),
+    getTenantDomain: async (id) => one(`SELECT * FROM ${T("tenant_domains")} WHERE id = ?`, [id], mapTenantDomain),
+    getTenantDomainByName: async (tenantId, domain) =>
+      one(`SELECT * FROM ${T("tenant_domains")} WHERE tenant_id = ? AND domain = ?`, [tenantId, domain], mapTenantDomain),
+    getVerifiedTenantDomain: async (domain) =>
+      one(`SELECT * FROM ${T("tenant_domains")} WHERE domain = ? AND verified_at IS NOT NULL`, [domain], mapTenantDomain),
+    listTenantDomains: async (tenantId) =>
+      many(`SELECT * FROM ${T("tenant_domains")} WHERE tenant_id = ? ORDER BY created_at, id`, [tenantId], mapTenantDomain),
+    // The partial unique index makes a second verified claim of the same domain fail (mapped to a "domain" conflict).
+    markTenantDomainVerified: async (id, verifiedAt) =>
+      one(`UPDATE ${T("tenant_domains")} SET verified_at = COALESCE(verified_at, ?) WHERE id = ? RETURNING *`, [ms(verifiedAt), id], mapTenantDomain),
+    async deleteTenantDomain(id) {
+      write(`DELETE FROM ${T("tenant_domains")} WHERE id = ?`, [id]);
+    },
   };
   return adapter;
 }

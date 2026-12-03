@@ -1,4 +1,5 @@
 import { AdapterConflictError } from "../../adapter.js";
+import { resolveTenantSettings } from "../../settings.js";
 import type {
   Account,
   ApiKey,
@@ -7,6 +8,7 @@ import type {
   ClientAuthMethod,
   Consent,
   GrantType,
+  Invitation,
   MfaFactor,
   OAuthClient,
   Passkey,
@@ -15,6 +17,7 @@ import type {
   Role,
   Session,
   Tenant,
+  TenantDomain,
   User,
   UserRole,
   VerificationToken,
@@ -40,10 +43,15 @@ export const INDEX_FIELDS: Record<string, string> = {
   uq_roles_tenant_name: "name",
   uq_recovery_codes_user_code: "codeHash",
   uq_api_keys_public_id: "publicId",
+  uq_users_tenant_external_id: "externalId",
+  uq_invitations_token_hash: "tokenHash",
+  uq_invitations_open_email: "email",
+  uq_tenant_domains_tenant_domain: "domain",
+  uq_tenant_domains_verified_domain: "domain",
 };
 
 /** Field priority when deriving the conflict field from a key pattern. */
-const KEY_FIELDS = ["email", "providerAccountId", "tokenHash", "name", "codeHash", "publicId"];
+const KEY_FIELDS = ["email", "providerAccountId", "tokenHash", "name", "codeHash", "publicId", "externalId", "domain"];
 
 export const isDuplicateKey = (err: unknown): boolean => (err as { code?: number } | null)?.code === 11000;
 
@@ -88,6 +96,7 @@ export const tenantDoc = (t: Tenant): Doc => ({
   _id: t.id,
   name: t.name,
   metadata: obj(t.metadata),
+  settings: obj(resolveTenantSettings(t.settings)),
   createdAt: reqDate(t.createdAt),
   updatedAt: reqDate(t.updatedAt),
 });
@@ -102,6 +111,8 @@ export const userDoc = (u: User): Doc => ({
   metadata: obj(u.metadata),
   mfaEnabled: u.mfaEnabled,
   disabledAt: dateOrNull(u.disabledAt),
+  // null (not absent) when unset; the unique index only covers string values.
+  externalId: u.externalId ?? null,
   createdAt: reqDate(u.createdAt),
   updatedAt: reqDate(u.updatedAt),
 });
@@ -236,6 +247,8 @@ export const mapTenant = (d: Row): Tenant => ({
   id: d._id as string,
   name: d.name as string,
   metadata: obj(d.metadata),
+  // A missing field (a tenant created before settings existed) reads as the defaults.
+  settings: resolveTenantSettings(d.settings),
   createdAt: reqDate(d.createdAt),
   updatedAt: reqDate(d.updatedAt),
 });
@@ -250,6 +263,7 @@ export const mapUser = (d: Row): User => ({
   metadata: obj(d.metadata),
   mfaEnabled: d.mfaEnabled as boolean,
   disabledAt: date(d.disabledAt),
+  externalId: str(d.externalId),
   createdAt: reqDate(d.createdAt),
   updatedAt: reqDate(d.updatedAt),
 });
@@ -410,5 +424,49 @@ export const mapApiKey = (d: Row): ApiKey => ({
   expiresAt: date(d.expiresAt),
   lastUsedAt: date(d.lastUsedAt),
   revokedAt: date(d.revokedAt),
+  createdAt: reqDate(d.createdAt),
+});
+
+export const invitationDoc = (i: Invitation): Doc => ({
+  _id: i.id,
+  tenantId: i.tenantId,
+  email: i.email,
+  roles: [...i.roles],
+  invitedBy: i.invitedBy ?? null,
+  tokenHash: i.tokenHash,
+  expiresAt: reqDate(i.expiresAt),
+  acceptedAt: dateOrNull(i.acceptedAt),
+  acceptedUserId: i.acceptedUserId ?? null,
+  revokedAt: dateOrNull(i.revokedAt),
+  createdAt: reqDate(i.createdAt),
+});
+export const mapInvitation = (d: Row): Invitation => ({
+  id: d._id as string,
+  tenantId: d.tenantId as string,
+  email: d.email as string,
+  roles: strs(d.roles),
+  invitedBy: str(d.invitedBy),
+  tokenHash: d.tokenHash as string,
+  expiresAt: reqDate(d.expiresAt),
+  acceptedAt: date(d.acceptedAt),
+  acceptedUserId: str(d.acceptedUserId),
+  revokedAt: date(d.revokedAt),
+  createdAt: reqDate(d.createdAt),
+});
+
+export const tenantDomainDoc = (t: TenantDomain): Doc => ({
+  _id: t.id,
+  tenantId: t.tenantId,
+  domain: t.domain,
+  verificationToken: t.verificationToken,
+  verifiedAt: dateOrNull(t.verifiedAt),
+  createdAt: reqDate(t.createdAt),
+});
+export const mapTenantDomain = (d: Row): TenantDomain => ({
+  id: d._id as string,
+  tenantId: d.tenantId as string,
+  domain: d.domain as string,
+  verificationToken: d.verificationToken as string,
+  verifiedAt: date(d.verifiedAt),
   createdAt: reqDate(d.createdAt),
 });

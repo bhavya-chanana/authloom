@@ -2,6 +2,7 @@ import type { DatabaseSync as Db } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { AdapterConflictError } from "../../src/adapter.js";
 import { migrations, sqliteAdapter } from "../../src/adapters/sqlite/index.js";
+import { defaultTenantSettings } from "../../src/settings.js";
 import type { Tenant, User } from "../../src/types.js";
 import { runAdapterConformance } from "./adapter-conformance.js";
 
@@ -11,7 +12,7 @@ const DatabaseSync = sqliteModule?.DatabaseSync as typeof Db;
 const suite = sqliteModule ? describe : describe.skip;
 
 const now = new Date("2026-01-01T00:00:00.000Z");
-const tenant = (id = "t1"): Tenant => ({ id, name: id, metadata: {}, createdAt: now, updatedAt: now });
+const tenant = (id = "t1"): Tenant => ({ id, name: id, metadata: {}, settings: defaultTenantSettings(), createdAt: now, updatedAt: now });
 const user = (id: string, tenantId = "t1"): User => ({
   id,
   tenantId,
@@ -23,6 +24,7 @@ const user = (id: string, tenantId = "t1"): User => ({
   metadata: {},
   mfaEnabled: false,
   disabledAt: null,
+  externalId: null,
   createdAt: now,
   updatedAt: now,
 });
