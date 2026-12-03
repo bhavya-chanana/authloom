@@ -451,6 +451,11 @@ async function commit(ctx: ScimCtx, before: User, s: UserState): Promise<User> {
   const activate = s.active === true && !wasActive;
 
   if (deactivate) await ctx.tenant.disableUser(before.id);
+  if (patch.email !== undefined && before.emailVerifiedAt === null) {
+    // The rename marks the address verified. Credentials set up while it was unverified may belong to whoever
+    // pre-registered it, so they go first, as in the invitation and magic-link flows.
+    await scrubUnverifiedCredentials(internals, before.id);
+  }
   if (Object.keys(patch).length > 0) {
     try {
       await adapter.updateUser(before.id, { ...patch, updatedAt: t });
@@ -466,7 +471,12 @@ async function commit(ctx: ScimCtx, before: User, s: UserState): Promise<User> {
   }
   if (activate) await ctx.tenant.enableUser(before.id);
 
-  const after = (await adapter.getUserById(before.id)) ?? before;
+  let after = (await adapter.getUserById(before.id)) ?? before;
+  if ((fields.length > 0 || deactivate || activate) && after.updatedAt.getTime() <= before.updatedAt.getTime()) {
+    // The ETag is updatedAt in ms: a change within the same millisecond (or after the clock stepped back) must still
+    // produce a new version, or a stale If-Match would pass.
+    after = (await adapter.updateUser(before.id, { updatedAt: new Date(before.updatedAt.getTime() + 1) })) ?? after;
+  }
   if (activate) fields.push("active");
   if (fields.length > 0) {
     await internals.emit({ type: "scim.user.updated", tenantId, userId: before.id, fields, apiKeyPublicId: ctx.apiKeyPublicId });

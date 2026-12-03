@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createScimHandler } from "../../src/scim/index.js";
-import { code, setup } from "../core/helpers.js";
+import { code, PW, setup } from "../core/helpers.js";
 
 const BASE = "https://app.test/t/acme/scim/v2";
 const PATCH = "urn:ietf:params:scim:api:messages:2.0:PatchOp";
@@ -224,6 +224,33 @@ describe("SCIM users", () => {
     expect((await w.patch(`/Users/${u.id}`, [{ op: "replace", path: "userName", value: "new@example.com" }])).status).toBe(200);
     expect(await code(w.acme.resetPassword(reset, "a brand new password"))).toBe("INVALID_TOKEN");
     expect(await code(w.acme.magicLinks.verify(magic))).toBe("INVALID_TOKEN");
+  });
+
+  it("scrubs credentials of an unverified account before a rename marks it verified", async () => {
+    const w = await world();
+    const self = (await w.acme.signUp({ email: "pre@example.com", password: PW })).user;
+    expect(self.emailVerifiedAt).toBeNull();
+    const r = await w.patch(`/Users/${self.id}`, [{ op: "replace", path: "userName", value: "real@example.com" }]);
+    expect(r.status).toBe(200);
+    const after = (await w.adapter.getUserById(self.id))!;
+    expect(after.emailVerifiedAt).not.toBeNull();
+    expect(after.passwordHash).toBeNull();
+    expect(await code(w.acme.signIn({ email: "real@example.com", password: PW }))).not.toBe("ok");
+  });
+
+  it("gives every change a new version, even within the same millisecond", async () => {
+    const w = await world();
+    const u = await w.mk("ms@example.com");
+    const r1 = await w.patch(`/Users/${u.id}`, [{ op: "replace", path: "displayName", value: "one" }]);
+    expect(r1.body.meta.version).not.toBe(u.meta.version);
+    const stale = await w.call(`/Users/${u.id}`, {
+      method: "PATCH",
+      headers: { "if-match": u.meta.version },
+      body: { schemas: [PATCH], Operations: [{ op: "replace", path: "displayName", value: "two" }] },
+    });
+    expect(stale.status).toBe(412);
+    const deact = await w.patch(`/Users/${u.id}`, [{ op: "replace", path: "active", value: false }]);
+    expect(deact.body.meta.version).not.toBe(r1.body.meta.version);
   });
 
   it("lets only one of two concurrent writes with the same If-Match through", async () => {
