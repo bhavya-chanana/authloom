@@ -151,6 +151,8 @@ export interface B2bStack {
   outboxDir: string;
   /** A JSON file of TXT records the auth server's domain verification reads in place of DNS. */
   dnsFile: string;
+  /** The auth server's SQLite file, for tests that need to age a session or clear a password. */
+  authDb: string;
   /** The password of both seeded org admins (admin@acme.example, admin@globex.example). */
   adminPassword: string;
   /** Client ids of the public probe clients, one per organization (see probe-b2b-clients.ts). */
@@ -210,6 +212,7 @@ export async function startB2bStack(): Promise<B2bStack> {
       app,
       outboxDir,
       dnsFile,
+      authDb: authEnv.DATABASE,
       adminPassword,
       probe,
       probeRedirectUri: "http://localhost/e2e-probe/callback",

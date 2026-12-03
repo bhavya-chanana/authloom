@@ -409,7 +409,10 @@ export function createApp(config: Config, { auth, provider }: Services): express
   const recentSignIn: RequestHandler = (req, res, next) => {
     const a = adminOf(res);
     if (recentlyAuthenticated(a.session)) return next();
-    html(res, 403, v.signInPage({ ...formCtx(req, res, `${scope(res).base}/admin`), email: a.user.email, error: "For your security, sign in again to change organization settings." }));
+    // Not a password form: this admin may have no password (SSO or SCIM). The organization's normal sign-in start routes the
+    // work email to a password or to SSO, and the fresh session it creates counts as recent. The change is not made.
+    const sc = scope(res);
+    html(res, 403, o.reauthPage({ company: sc.company, base: sc.base, email: a.user.email }));
   };
   /** Admin POST: same-origin, CSRF, admin role, recent sign-in. */
   const change = (...handlers: RequestHandler[]): RequestHandler[] => [orgOnly, ...form, requireAdmin, recentSignIn, ...handlers];

@@ -84,6 +84,13 @@ ${c.isAdmin ? `<p><a href="${c.base}/admin">Organization admin</a></p>` : ""}
 <form method="post" action="${c.base}/sign-out">${hidden("_csrf", c.csrf)}<button type="submit">Sign out</button></form>`);
 }
 
+/** An admin change was refused because the sign-in is too old. Nothing was changed; the link re-authenticates and returns to the console. */
+export function reauthPage(c: Base & { email: string }): string {
+  const href = `${c.base}/sign-in${query({ returnTo: `${c.base}/admin`, login_hint: c.email })}`;
+  return layout(c.company, "Sign in again", `<p class="error" role="alert">For your security, sign in again to change organization settings. Your change was not saved.</p>
+<p><a href="${esc(href)}">Sign in again</a></p>`);
+}
+
 // ── admin console ──
 
 type Section = "members" | "domains" | "sso" | "scim";

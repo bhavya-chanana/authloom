@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Browser, submitForm, textOf } from "./support/browser.js";
 import type { Page } from "./support/browser.js";
@@ -334,6 +335,66 @@ describe("Acme: adding and verifying a domain", () => {
   });
 });
 
+// ── re-authentication for admin changes ──
+
+/** Runs SQL on the auth server's database (WAL, so a busy timeout rather than a lock error). */
+function authSql(sql: string, ...params: Array<string | number>): void {
+  const db = new DatabaseSync(stack.authDb);
+  try {
+    db.exec("PRAGMA busy_timeout = 5000");
+    db.prepare(sql).run(...params);
+  } finally {
+    db.close();
+  }
+}
+/** Makes every session of `email` look `minutes` old, as if the admin had signed in that long ago. */
+const ageSessions = (email: string, minutes: number) =>
+  authSql(`UPDATE authloom_sessions SET created_at = created_at - ? WHERE user_id IN (SELECT id FROM authloom_users WHERE email = ?)`, minutes * 60_000, email);
+
+/** Invites `email` as an Acme admin, accepts with a password, and returns that admin's browser (signed in at the auth server). */
+async function newAcmeAdmin(email: string): Promise<Browser> {
+  const page = await acmeAdmin.get(`${stack.idp}/t/acme/admin`);
+  await submitForm(acmeAdmin, page, "/admin/invitations", { email, role: "admin" });
+  const b = new Browser();
+  const accept = await b.get(outboxLink("invitation", email));
+  const home = await b.submit(accept, { name: "Stale Admin", password: PASSWORD });
+  expect(textOf(home.text)).toContain("Organization admin");
+  return b;
+}
+
+/** An admin POST from a stale session: refused with a way to re-authenticate, and nothing is changed. */
+async function staleAdminPost(b: Browser, domain: string): Promise<{ link: string }> {
+  const page = await b.get(`${stack.idp}/t/acme/admin/domains`); // reading is allowed; changing needs a recent sign-in
+  expect(page.status).toBe(200);
+  const refused = await submitForm(b, page, "/admin/domains", { domain });
+  expect(refused.status).toBe(403);
+  expect(textOf(refused.text)).toContain("Your change was not saved");
+  expect(refused.text).not.toContain('name="password"'); // not a password form: this admin may have none
+  expect(textOf((await acmeAdmin.get(`${stack.idp}/t/acme/admin/domains`)).text)).not.toContain(domain);
+  const link = /href="(\/t\/acme\/sign-in\?[^"]+)"/.exec(refused.text)![1]!.replace(/&amp;/g, "&");
+  expect(new URL(link, stack.idp).searchParams.get("returnTo")).toBe("/t/acme/admin");
+  return { link };
+}
+
+describe("Acme: an admin session older than ten minutes must sign in again to change settings", () => {
+  it("sends a password admin through the work-email step, and the new session counts as recent", async () => {
+    const email = unique("pw-admin", "acme.example");
+    const b = await newAcmeAdmin(email);
+    ageSessions(email, 20);
+    const domain = `${randomBytes(3).toString("hex")}-stale.example`;
+    const { link } = await staleAdminPost(b, domain);
+
+    const form = await b.get(new URL(link, stack.idp)); // login_hint: straight to the password form, email prefilled
+    expect(form.text).toContain('name="password"');
+    expect(form.text).toContain(email);
+    const back = await b.submit(form, { email, password: PASSWORD });
+    expect(back.url.pathname).toBe("/t/acme/admin");
+    const domains = await b.get(`${stack.idp}/t/acme/admin/domains`);
+    const added = await submitForm(b, domains, "/admin/domains", { domain });
+    expect(textOf(added.text)).toContain("Domain added");
+  });
+});
+
 // ── isolation ──
 
 describe("two organizations, one app and one auth server", () => {
@@ -537,6 +598,27 @@ describe("Acme: SSO and SCIM provisioning", () => {
     const revoked = await submitForm(acmeAdmin, page, "/revoke");
     expect(textOf(revoked.text)).toContain("revoked");
     expect((await scim("/Users")).status).toBe(401);
+  });
+});
+
+describe("Acme: an admin with no password re-authenticates through SSO", () => {
+  it("is routed to the identity provider, returns to the console, and can then make the change", async () => {
+    const email = unique("sso-admin", "acme.example");
+    const b = await newAcmeAdmin(email);
+    // An SSO-only or SCIM-provisioned admin has no password: a password form could never succeed for them.
+    authSql(`UPDATE authloom_users SET password_hash = NULL WHERE email = ?`, email);
+    ageSessions(email, 20);
+    const domain = `${randomBytes(3).toString("hex")}-sso-stale.example`;
+    const { link } = await staleAdminPost(b, domain);
+
+    fakeIdp.signInAs({ email, name: "Stale Admin" });
+    const back = await b.get(new URL(link, stack.idp));
+    expect(back.chain.some((u) => /^\/t\/acme\/sso\/[^/]+$/.test(u.pathname))).toBe(true);
+    expect(back.chain.some((u) => u.href.startsWith(fakeIdp.issuer))).toBe(true);
+    expect(back.url.pathname).toBe("/t/acme/admin");
+    const domains = await b.get(`${stack.idp}/t/acme/admin/domains`);
+    const added = await submitForm(b, domains, "/admin/domains", { domain });
+    expect(textOf(added.text)).toContain("Domain added");
   });
 });
 
