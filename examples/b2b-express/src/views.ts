@@ -26,7 +26,19 @@ function layout(title: string, body: string, org?: { id: string; name: string })
 const hidden = (name: string, value: string): string => `<input type="hidden" name="${esc(name)}" value="${esc(value)}">`;
 const errorBox = (error?: string): string => (error ? `<p class="error" role="alert">${esc(error)}</p>` : "");
 
-export function homePage(c: { csrf: string; email?: string; error?: string }): string {
+/** "Enter your workspace": for people whose address is not at a verified domain of their organization (invited guests). The organizations are never listed. */
+function orgForm(csrf: string, email?: string, error?: string): string {
+  return `<h2>Sign in to a specific organization</h2>
+${errorBox(error)}<form method="post" action="/sign-in/org">
+  ${hidden("_csrf", csrf)}${email ? hidden("login_hint", email) : ""}
+  <label for="org">Organization ID</label>
+  <input id="org" name="org" autocomplete="off" required maxlength="63">
+  <p class="muted">Invited with an address at another domain? Enter your organization's ID. Your admin can tell you.</p>
+  <button type="submit">Continue</button>
+</form>`;
+}
+
+export function homePage(c: { csrf: string; email?: string; error?: string; orgError?: string; orgHint?: string }): string {
   return layout("Sign in", `${errorBox(c.error)}
 <p>Projects for your whole team. Enter your work email and we will find your organization.</p>
 <form method="post" action="/sign-in">
@@ -34,7 +46,14 @@ export function homePage(c: { csrf: string; email?: string; error?: string }): s
   <label for="email">Work email</label>
   <input id="email" name="email" type="email" autocomplete="username" required autofocus value="${esc(c.email ?? "")}">
   <button type="submit">Continue</button>
-</form>`);
+</form>
+${orgForm(c.csrf, c.orgHint, c.orgError)}`);
+}
+
+export function notFoundPage(c: { csrf: string; email: string; orgError?: string }): string {
+  const domain = c.email.slice(c.email.lastIndexOf("@") + 1);
+  return layout("We could not find your organization", `<p>${esc(domain)} is not linked to an organization. Ask your admin to verify your domain. If you were invited with this address, enter your organization's ID below (your admin can tell you).</p>
+${orgForm(c.csrf, c.email, c.orgError)}`);
 }
 
 export function messagePage(title: string, message: string, link: { href: string; label: string } = { href: "/", label: "Home" }): string {

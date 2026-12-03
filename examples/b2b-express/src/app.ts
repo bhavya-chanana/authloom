@@ -14,7 +14,8 @@ import { PROVIDER_ID, type Services } from "./services.js";
 import * as v from "./views.js";
 
 const STATE_SECONDS = 600;
-const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+const ORG_ID = /^[a-z0-9][a-z0-9_-]{0,62}$/; // the shape config.ts accepts
+const EMAIL =/^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
 interface Org {
   id: string;
@@ -105,11 +106,24 @@ export function createApp(config: Config, { auth, oauthFor, resources, projects 
     if (!EMAIL.test(email) || email.length > 254) return html(res, 400, v.homePage({ csrf: csrfToken, email: email.slice(0, 254), error: "Enter your work email address." }));
     const found = await discover(email);
     if (found === "unavailable") return html(res, 502, v.homePage({ csrf: csrfToken, email, error: "The sign-in service is not reachable right now. Try again." }));
-    if (!found) {
-      return html(res, 200, v.messagePage("We could not find your organization", `${email.slice(email.lastIndexOf("@") + 1)} is not linked to an organization. Ask your admin to invite you or to verify your domain.`));
-    }
+    if (!found) return html(res, 200, v.notFoundPage({ csrf: csrfToken, email }));
     if (!hasOrg(found.tenantId)) return html(res, 200, v.messagePage("Not available yet", "Your organization does not use Acme Projects yet. Ask your admin."));
     res.redirect(303, `/t/${found.tenantId}/auth/start?${new URLSearchParams({ login_hint: email })}`);
+  });
+
+  // "Enter your workspace": discovery only knows verified domains, so an invited guest at another domain names their
+  // organization instead. The organizations are never listed (that would be the customer list); an unknown ID gets one
+  // neutral answer.
+  app.post("/sign-in/org", ...form, (req, res) => {
+    const id = field(req, "org").trim().toLowerCase();
+    const hint = field(req, "login_hint").trim().toLowerCase();
+    const email = EMAIL.test(hint) && hint.length <= 254 ? hint : "";
+    if (!ORG_ID.test(id) || !hasOrg(id)) {
+      const error = "No organization with that ID uses Acme Projects.";
+      const csrfToken = csrf.token(req, res);
+      return html(res, 404, email ? v.notFoundPage({ csrf: csrfToken, email, orgError: error }) : v.homePage({ csrf: csrfToken, orgError: error }));
+    }
+    res.redirect(303, `/t/${id}/auth/start${email ? `?${new URLSearchParams({ login_hint: email })}` : ""}`);
   });
 
   // ── per-organization routes ──

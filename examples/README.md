@@ -41,6 +41,8 @@ cd examples/b2b-express && npm start     # http://localhost:3100 (restart the au
 
 Open http://localhost:3100 and enter `admin@acme.example` or `admin@globex.example` (password `admin-password-123`, or `ADMIN_PASSWORD`). The admin console is at http://localhost:4000/t/acme/admin. There is no mail server: invitation and confirmation links are written to `data/outbox/` (JSON files, mode 0600, gitignored). To verify a domain without DNS, set `DEV_DNS_FILE` to a JSON file of TXT records (`{"_authloom.example.com": ["authloom-verification=..."]}`); it is refused when `NODE_ENV=production`.
 
+Discovery only knows verified domains, so an invited guest at another domain uses the second form on the home page ("Sign in to a specific organization", an organization ID their admin gives them). The organizations are never listed.
+
 Notes: the auth server has one session cookie, so a browser signed in to one organization and then sent to another is signed out of the first (use separate browsers). Access tokens carry no roles; roles are in the ID token and userinfo, so the API asks userinfo on each request, which also cuts a deactivated user off immediately.
 
 ## Tests

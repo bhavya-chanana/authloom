@@ -3,7 +3,7 @@ import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { Browser, submitForm, textOf } from "./support/browser.js";
+import { Browser, hiddenFields, submitForm, textOf } from "./support/browser.js";
 import type { Page } from "./support/browser.js";
 import { startFakeIdp } from "./support/fake-idp.js";
 import type { FakeIdp } from "./support/fake-idp.js";
@@ -359,6 +359,57 @@ describe("Acme: adding and verifying a domain", () => {
     expect(routed.chain.some((u) => u.pathname === "/t/acme/oauth2/authorize")).toBe(true);
     expect(routed.url.pathname).toBe("/t/acme/sign-in");
     expect(routed.text).toContain('name="password"');
+  });
+});
+
+// ── invited guests at other domains: "enter your organization's ID" ──
+
+describe("Acme Projects: an invited guest outside the verified domains", () => {
+  const guest = unique("gus", "outside.example");
+
+  it("reaches the organization through its ID, then signs in with the password", async () => {
+    const admin = await acmeAdmin.get(`${stack.idp}/t/acme/admin`);
+    await submitForm(acmeAdmin, admin, "/admin/invitations", { email: guest, role: "member" });
+    const ab = new Browser();
+    const accept = await ab.get(outboxLink("invitation", guest));
+    expect(textOf((await ab.submit(accept, { name: "Gus Guest", password: PASSWORD })).text)).toContain(`Signed in as ${guest}`);
+
+    // A fresh browser: home, the work email (discovery only knows verified domains), then the organization ID.
+    const b = new Browser();
+    const home = await b.get(stack.app);
+    const notFound = await b.submit(home, { email: guest });
+    expect(textOf(notFound.text)).toContain("We could not find your organization");
+    expect(textOf(notFound.text)).toContain("enter your organization's ID");
+    expect(notFound.text).not.toMatch(/globex|<option|\/t\/acme/i); // the organizations are never listed
+
+    const ask = await submitForm(b, notFound, "/sign-in/org", { org: " Acme " }); // trimmed and lowercased
+    expect(ask.chain.some((u) => u.origin === stack.app && u.pathname === "/t/acme/auth/start" && u.searchParams.get("login_hint") === guest)).toBe(true);
+    expect(ask.chain.some((u) => u.pathname === "/t/acme/oauth2/authorize")).toBe(true);
+    // The auth server's own guest fallback: this address has no verified domain, so it offers the password sign-in.
+    expect(ask.url.origin).toBe(stack.idp);
+    const link = /href="(\/t\/acme\/sign-in\/password\?[^"]+)"/.exec(ask.text)![1]!.replace(/&amp;/g, "&");
+    const form = await b.get(new URL(link, stack.idp));
+    const dashboard = await b.submit(form, { email: guest, password: PASSWORD });
+    expect(dashboard.url.href).toBe(`${stack.app}/t/acme`);
+    expect(textOf(dashboard.text)).toContain(`Signed in as ${guest} (member)`);
+  });
+
+  it("answers an unknown organization ID with one neutral error and no redirect", async () => {
+    const b = new Browser();
+    const home = await b.get(stack.app);
+    const res = await b.request(new URL("/sign-in/org", stack.app), { form: { ...hiddenFields(home.text), org: "initech" } });
+    expect(res.chain).toHaveLength(1);
+    expect(res.status).toBe(404);
+    expect(textOf(res.text)).toContain("No organization with that ID uses Acme Projects.");
+    const odd = await b.request(new URL("/sign-in/org", stack.app), { form: { ...hiddenFields(home.text), org: "../admin?x" } });
+    expect(odd.chain).toHaveLength(1);
+    expect(textOf(odd.text)).toContain("No organization with that ID");
+  });
+
+  it("refuses the organization ID form without a CSRF token", async () => {
+    const res = await new Browser().request(`${stack.app}/sign-in/org`, { form: { org: "acme" } });
+    expect(res.status).toBe(403);
+    expect(res.chain).toHaveLength(1);
   });
 });
 
