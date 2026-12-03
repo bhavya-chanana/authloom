@@ -291,12 +291,25 @@ export function createApp(config: Config, { auth, provider }: Services): express
     const token = field(req, "token");
     const name = field(req, "name").trim();
     const password = field(req, "password");
+    // Set by the "single sign-on required" page below: accept without a password. That is only offered after the
+    // organization said it enforces SSO for this address (authloom refuses a password there before using the invitation).
+    const viaSso = field(req, "sso") === "1" && !password;
     try {
       const r = await sc.auth.invitations.accept(token, { ...(password ? { password } : {}), ...(name ? { name } : {}) }, ctx(req));
       if (r.mfaRequired) return html(res, 200, v.totpPage({ ...formCtx(req, res, null), mfaToken: r.mfaToken }));
+      if (viaSso) {
+        const found = await auth.discover(r.user.email);
+        if (found?.tenantId === sc.id && found.ssoConnectionId) {
+          // The invitation is used and its roles are granted. Proving the inbox is not signing in: single sign-on is what
+          // this organization requires, so end the session accepting created and send the person to their identity provider.
+          await sc.auth.signOut(r.sessionToken);
+          return res.redirect(303, `${sc.base}/sso/${encodeURIComponent(found.ssoConnectionId)}`);
+        }
+      }
       await finishSignIn(req, res, r, null);
     } catch (e) {
-      if (ssoConnectionOf(e)) return message(res, 403, "Single sign-on required", `${sc.company} requires single sign-on for this address. Ask an admin, or open the app and continue with single sign-on.`);
+      const connectionId = ssoConnectionOf(e);
+      if (connectionId) return html(res, 403, o.ssoInvitationPage({ ...formCtx(req, res, null), token, name }));
       html(res, statusOf(e), o.acceptInvitationPage({ ...base(req, res), token, error: messageOf(e) }));
     }
   });

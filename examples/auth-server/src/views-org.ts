@@ -67,6 +67,15 @@ export function acceptInvitationPage(c: Form & { token: string }): string {
 </form>`);
 }
 
+/** The organization requires single sign-on for the invitee's address: accept the invitation without a password, then sign in at the identity provider. */
+export function ssoInvitationPage(c: Form & { token: string; name: string }): string {
+  return layout(c.company, "Single sign-on required", `<p>${esc(c.company)} requires single sign-on for your address, so you do not choose a password. Accepting uses your invitation and gives you your role; you then sign in with your organization's identity provider.</p>
+<form method="post" action="${c.base}/invitations/accept">
+  ${hidden("_csrf", c.csrf)}${hidden("token", c.token)}${hidden("name", c.name)}${hidden("sso", "1")}
+  <button type="submit">Accept and continue with single sign-on</button>
+</form>`);
+}
+
 export function verifyEmailPage(c: Form & { token: string }): string {
   return layout(c.company, "Confirm your email", `${errorBox(c.error)}
 <form method="post" action="${c.base}/verify-email">

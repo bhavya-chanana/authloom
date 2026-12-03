@@ -288,6 +288,33 @@ describe("Globex: verified-domain sign-up and auto-join", () => {
     expect(textOf(dashboard.text)).toContain(`Signed in as ${user.email} (member)`);
   });
 
+  it("shows an unconfirmed sign-up nothing: refused on the dashboard and the read API until the email is confirmed", async () => {
+    const email = unique("una", "globex.example");
+    const ub = new Browser();
+    const form = await ub.get(`${stack.idp}/t/globex/sign-up`);
+    expect((await ub.submit(form, { name: "Una Unconfirmed", email, password: PASSWORD })).status).toBeLessThan(400); // signed in already
+
+    const dash = await signInToApp(ub, email);
+    expect(dash.url.href).toBe(`${stack.app}/t/globex`);
+    expect(dash.status).toBe(403);
+    expect(textOf(dash.text)).toContain("Confirm your email address");
+    expect(textOf(dash.text)).not.toContain("Projects for");
+
+    const unverified = (await tokensFor(ub, "globex")).accessToken; // a valid token: signature, issuer, audience, scope all fine
+    const res = await api("/api/projects", unverified);
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as { error: string }).error).toBe("insufficient_role");
+    expect((await api("/api/projects", unverified, { method: "POST", body: { name: "Nope" } })).status).toBe(403);
+    expect((await api("/api/orgs/globex/projects", unverified)).status).toBe(403);
+    expect((await ub.get(`${stack.app}/t/globex/members`)).status).toBe(403);
+
+    // Confirming the email auto-joins the member; the very same token and session are then accepted.
+    const confirm = await ub.get(outboxLink("verification", email));
+    expect(textOf((await ub.submit(confirm)).text)).toContain("Email confirmed");
+    expect((await api("/api/projects", unverified)).status).toBe(200);
+    expect(textOf((await ub.get(`${stack.app}/t/globex`)).text)).toContain(`Signed in as ${email} (member)`);
+  });
+
   it("tells an unknown domain to ask an admin, at the app and at the auth server", async () => {
     const res = await fillIn(stack.app, { email: unique("nobody", "unknown.example") });
     expect(textOf(res.text)).toContain("We could not find your organization");
@@ -521,6 +548,13 @@ describe("Acme: SSO and SCIM provisioning", () => {
     const body = (await res.json()) as { id: string; active: boolean };
     scimId = body.id;
     expect(body.active).toBe(true);
+    // SCIM gives the account, a SCIM group gives the role (a group is an RBAC role): without one the user is not a member.
+    const groups = (await (await scim(`/Groups?filter=${encodeURIComponent('displayName eq "member"')}`)).json()) as { Resources: Array<{ id: string }> };
+    const grant = await scim(`/Groups/${groups.Resources[0]!.id}`, {
+      method: "PATCH",
+      body: { schemas: ["urn:ietf:params:scim:api:messages:2.0:PatchOp"], Operations: [{ op: "add", path: "members", value: [{ value: scimId }] }] },
+    });
+    expect(grant.status, await grant.clone().text()).toBeLessThan(300);
     // Not a member of the other organization.
     const inGlobex = await fetch(`${stack.idp}/t/globex/scim/v2/Users/${scimId}`, { headers: { authorization: `Bearer ${scimKey}` } });
     expect(inGlobex.status).toBe(401);
@@ -641,6 +675,36 @@ describe("Globex: SSO required", () => {
     // Nor can anyone sign up with a password.
     const up = await fillIn(`${stack.idp}/t/globex/sign-up`, { name: "Pw", email: unique("pw", "globex.example"), password: PASSWORD });
     expect(up.status).toBeGreaterThanOrEqual(400);
+  });
+
+  it("lets an invitee accept without a password under enforced SSO: roles granted, then sign-in at the IdP", async () => {
+    const email = unique("invited", "globex.example");
+    const page = await globexAdmin.get(`${stack.idp}/t/globex/admin`);
+    await submitForm(globexAdmin, page, "/admin/invitations", { email, role: "admin" });
+    const ib = new Browser();
+    const accept = await ib.get(outboxLink("invitation", email));
+    // A password is refused up front (before the invitation is used); the page offers the passwordless path.
+    const refused = await ib.submit(accept, { name: "Ivy Invited", password: PASSWORD });
+    expect(refused.status).toBe(403);
+    expect(textOf(refused.text)).toContain("Accept and continue with single sign-on");
+    expect(refused.text).not.toContain('name="password"');
+
+    fakeIdp.signInAs({ email, name: "Ivy Invited" });
+    const done = await ib.submit(refused);
+    expect(done.chain.some((u) => /^\/t\/globex\/sso\/[^/]+$/.test(u.pathname))).toBe(true);
+    expect(done.chain.some((u) => u.href.startsWith(fakeIdp.issuer))).toBe(true);
+    expect(textOf(done.text)).toContain(`Signed in as ${email}`);
+    expect(done.text).toContain("Organization admin"); // the invitation's role was granted
+
+    const invitations = await globexAdmin.get(`${stack.idp}/t/globex/admin`);
+    expect(textOf(invitations.text)).toMatch(new RegExp(`${email}\\s*admin\\s*accepted`));
+    const dashboard = await signInToApp(ib, email);
+    expect(dashboard.url.href).toBe(`${stack.app}/t/globex`);
+    expect(textOf(dashboard.text)).toMatch(new RegExp(`Signed in as ${email} \\(admin(, member)?\\)`)); // Globex auto-join adds member
+    expect(dashboard.text).toContain("New project"); // admin: may create
+    // The link is single use.
+    const again = await fillIn(outboxLink("invitation", email), { name: "Ivy", password: PASSWORD });
+    expect(again.status).toBeGreaterThanOrEqual(400);
   });
 
   it("signs a new person in just in time through the enterprise IdP, and into the app", async () => {
