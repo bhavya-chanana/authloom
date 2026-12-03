@@ -8,6 +8,9 @@ import { csrf as makeCsrf, parseCookies, safeReturnTo, sameOriginPosts, security
 import type { Services } from "./services.js";
 import * as v from "./views.js";
 
+/** How recent a sign-in must be to change two-step verification without a second factor (same as authloom's HTTP API). */
+const RECENT_SESSION_SECONDS = 600;
+
 /** The OIDC endpoints the router serves. Its JSON auth API (sign-in, sign-up, ...) is deliberately not exposed. */
 const PROTOCOL_PATHS = /^\/(\.well-known\/(openid-configuration|jwks\.json)|oauth2\/(authorize|token|userinfo|revoke|introspect|logout))$/;
 
@@ -45,6 +48,9 @@ export function createApp(config: Config, { auth, provider }: Services): express
       path: "/",
       maxAge: session.expiresAt.getTime() - session.lastUsedAt.getTime(),
     });
+
+  const recentlyAuthenticated = (session: Session) =>
+    session.amr.includes("otp") || session.amr.includes("hwk") || Date.now() - session.createdAt.getTime() < RECENT_SESSION_SECONDS * 1000;
 
   type Current = { token: string; user: PublicUser; session: Session };
   async function currentSession(req: Request, res: Response): Promise<Current | null> {
@@ -171,6 +177,11 @@ export function createApp(config: Config, { auth, provider }: Services): express
   app.post("/account/totp/start", ...form, async (req, res) => {
     const s = await currentSession(req, res);
     if (!s) return res.redirect(303, "/sign-in");
+    // Like authloom's own /mfa/totp/enroll: a session cookie alone is not enough to add a factor. Ask for the
+    // password again unless the session is under ten minutes old or was made with a second factor.
+    if (!recentlyAuthenticated(s.session)) {
+      return html(res, 403, v.signInPage({ company, csrf: csrf.token(req, res), returnTo: null, email: s.user.email, error: "For your security, sign in again to set up two-step verification." }));
+    }
     const e = await auth.mfa.enrollTotp(s.user.id, { label: s.user.email });
     html(res, 200, v.totpSetupPage({ company, csrf: csrf.token(req, res), factorId: e.factorId, secret: e.secret, otpauthUrl: e.otpauthUrl }));
   });
