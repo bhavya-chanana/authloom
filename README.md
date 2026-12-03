@@ -33,7 +33,7 @@ import { createAuthloom, generateKeyPairPem } from "authloom";
 import { postgresAdapter } from "authloom/adapters/postgres";
 
 const adapter = postgresAdapter({ pool: new Pool({ connectionString: process.env.DATABASE_URL }) });
-await adapter.migrate(); // tables live in the "authloom" schema
+await adapter.migrate?.(); // tables live in the "authloom" schema
 
 const auth = createAuthloom({
   adapter,
@@ -76,7 +76,7 @@ import { mongodbAdapter } from "authloom/adapters/mongodb";
 const client = new MongoClient(process.env.MONGODB_URL!);
 await client.connect();
 const adapter = mongodbAdapter({ client, dbName: "app" });
-await adapter.migrate(); // creates the unique indexes; run before first use
+await adapter.migrate?.(); // creates the unique indexes; run before first use
 
 // SQLite: pass a synchronous driver. No extra dependency; node:sqlite (Node 22.5+) or better-sqlite3 both work.
 import { DatabaseSync } from "node:sqlite"; // or: import Database from "better-sqlite3"
@@ -195,9 +195,10 @@ await auth.apiKeys.list({ userId: user.id }); // never includes hashes
 await auth.apiKeys.revoke(apiKey.id);
 
 // Express: Authorization: Bearer alk_... or X-API-Key
-app.get("/v1/posts", kw.requireApiKey({ scopes: ["posts:read"] }), handler); // req.authloomApiKey (+ req.authloom for owned keys)
-app.get("/v1/me", kw.requireApiAuth(), handler); // API key or access token
-// Next.js: kw.withApiKey(handler, { scopes }) / kw.withApiAuth(handler, { scopes })
+app.get("/v1/posts", a.requireApiKey({ scopes: ["posts:read"] }), handler); // req.authloomApiKey (+ req.authloom for owned keys)
+app.get("/v1/me", a.requireApiAuth(), handler); // API key or access token
+// (`a` is the authloomExpress(...) router from the Express section below)
+// Next.js: authHttp.withApiKey(handler, { scopes }) / authHttp.withApiAuth(handler, { scopes })
 ```
 
 `verify` throws the same `INVALID_API_KEY` (401) for malformed, unknown, wrong-secret, revoked, expired, other-tenant and disabled-owner keys, and `INSUFFICIENT_SCOPE` (403) for a valid key without the scopes. Failed attempts are rate limited per IP (`apiKey` action, 60 per minute by default). Scopes support the same `*` and `a:*` wildcards as RBAC. When scopes are required, `requireApiAuth` checks them against the access token's `scope` claim, and a token without one gets 403. Leave `scopes` out on routes that should accept plain first-party user tokens, and check permissions there with RBAC.
