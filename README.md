@@ -218,6 +218,8 @@ const oauth = createOAuth(auth, {
 
 Identities link to an existing user only when the provider says the email is verified. The framework adapters handle the redirect, state cookie and callback for you.
 
+The redirect URIs must match where you mount the adapter: `/auth/oauth/<provider>/callback` for the Express example below, `/api/auth/oauth/<provider>/callback` for the Next.js one. Register those exact values with each provider.
+
 ## Express
 
 ```ts

@@ -666,7 +666,22 @@ export const a = authloomExpress(auth, {
 // <a href="/auth/oauth/google">Continue with Google</a>
 ```
 
-On the Next.js adapter pass the same `oauth` option; the routes are `/api/auth/oauth/google` and `/api/auth/oauth/google/callback`.
+On the Next.js adapter pass the same `oauth` option, but the routes live under `basePath`: `/api/auth/oauth/google` and `/api/auth/oauth/google/callback`. The redirect URI must match that mount, so build it from the mount path and register these exact values with each provider:
+
+```ts
+// file: lib/oauth.next.ts
+import { createOAuth, github, google } from "authloom/oauth";
+import { auth, APP_URL } from "./authloom.js";
+import { required } from "./env.js";
+
+// Same as lib/oauth.ts, with redirect URIs under /api/auth (the basePath of lib/auth-http.ts).
+export const oauth = createOAuth(auth, {
+  providers: [
+    google({ clientId: required("GOOGLE_CLIENT_ID"), clientSecret: required("GOOGLE_CLIENT_SECRET"), redirectUri: `${APP_URL}/api/auth/oauth/google/callback` }),
+    github({ clientId: required("GITHUB_CLIENT_ID"), clientSecret: required("GITHUB_CLIENT_SECRET"), redirectUri: `${APP_URL}/api/auth/oauth/github/callback` }),
+  ],
+});
+```
 
 How it behaves:
 
@@ -1231,7 +1246,66 @@ With a valid `id_token_hint` the router signs the user out of the login service 
 
 ### 2.6 One login service, several brands (optional)
 
-Every tenant is its own issuer: the default tenant is `ISSUER`, others are `ISSUER/t/<tenantId>`, each with its own users, clients and discovery document. `provider.tenant("acme").clients.create(...)` registers a client in tenant `acme`. Apps of that tenant use `ISSUER/t/acme` as their issuer. Tenants are the building block of the next section.
+Every tenant is its own issuer: the default tenant is `ISSUER`, others are `ISSUER/t/<tenantId>`, each with its own users, clients and discovery document. `provider.tenant("acme").clients.create(...)` registers a client in tenant `acme`. Apps of that tenant use `ISSUER/t/acme` as their issuer.
+
+The 2.1 setup does not work for those tenants as it is. Two things differ:
+
+- `loginUrl` and `consentUrl` receive a `tenantId`, but 2.1 ignores it and sends everyone to `/login` and `/consent`. Those pages post to `/sign-in` and `/mfa/verify`, which always act on the default tenant. They set a session for the default tenant, and `/t/acme/oauth2/authorize` rejects it, so the user is sent back to the login page again.
+- The router serves only the OIDC routes (`/oauth2/*`, discovery, JWKS) under `/t/<tenantId>`. Sign-in and the other JSON routes exist only at the mount root. They pick the tenant from the adapter's `tenant` option, which you must set.
+
+So the login URL has to carry the tenant, and the pages have to tell the router which tenant to use. This keeps one set of pages for all tenants: it puts the tenant in the page path (`/t/acme/login`) and sends it to the router in an `x-tenant` header.
+
+```ts
+// file: auth-server/tenants.ts
+import type { Request } from "express";
+import { isValidTenantId } from "authloom";
+import type { ProviderOptions } from "authloom/provider";
+
+/** authloom's `defaultTenantId`, "default" unless you changed it. The default tenant keeps the root paths. */
+export const DEFAULT_TENANT = "default";
+
+/** "" for the default tenant, "/t/acme" for tenant acme. */
+export const tenantBase = (tenantId: string): string => (tenantId === DEFAULT_TENANT ? "" : `/t/${encodeURIComponent(tenantId)}`);
+
+export const loginUrl: ProviderOptions["loginUrl"] = ({ tenantId, returnTo, loginHint }) =>
+  `${tenantBase(tenantId)}/login?${new URLSearchParams({ returnTo, ...(loginHint ? { login_hint: loginHint } : {}) })}`;
+
+export const consentUrl: ProviderOptions["consentUrl"] = ({ tenantId, consentToken }) =>
+  `${tenantBase(tenantId)}/consent?${new URLSearchParams({ token: consentToken })}`;
+
+/** For the adapter's `tenant` option: which tenant the root routes (/sign-in, /mfa/verify, ...) act on. */
+export function tenantOf(req: Request): string | undefined {
+  const id = req.get("x-tenant");
+  return isValidTenantId(id) && id !== DEFAULT_TENANT ? id : undefined;
+}
+```
+
+```ts
+// file: auth-server/tenant-pages.ts
+import type { Express } from "express";
+import { consentPage, loginPage } from "./pages.js";
+
+// The same two pages, at the root and under every tenant. The page reads the tenant from its own path.
+export function mountTenantPages(app: Express): void {
+  app.get(["/login", "/t/:tenantId/login"], (_req, res) => void res.type("html").send(loginPage()));
+  app.get(["/consent", "/t/:tenantId/consent"], (_req, res) => void res.type("html").send(consentPage()));
+}
+```
+
+Then change 2.1 in four places:
+
+- In `auth-server/provider.ts`, import `loginUrl` and `consentUrl` from `./tenants.js` and pass them to `createProvider` in place of the two inline functions.
+- In `auth-server/server.ts`, add `tenant: tenantOf` to the `authloomExpress` options and call `mountTenantPages(app)` in place of the two `app.get("/login" ...)` and `app.get("/consent" ...)` lines.
+- In both page scripts, add these two lines at the top. The pages use `base` and `tenantHeaders` below.
+
+```js
+const base = location.pathname.replace(/\/(login|consent)$/, ""); // "" or "/t/acme"
+const tenantHeaders = base ? { "x-tenant": base.split("/")[2] } : {};
+```
+
+- In the login page, add `...tenantHeaders` to the `headers` of `post()`, so `/sign-in` and `/mfa/verify` act on the right tenant. In the consent page, use `base + "/oauth2/consent"` for both fetches. That route is served under `/t/<tenantId>`, so it needs no header.
+
+Two limits to know. One session cookie name serves every tenant, and a session only works in the tenant it was made in, so signing in to another tenant replaces it. And the `/oauth2/logout` handlers in 2.1 cover the default tenant only: add the same two handlers under `/t/:tenantId/oauth2/logout` before you offer logout to tenant apps. `examples/auth-server/src/app.ts` on the `examples/b2b-express` branch shows a full version, with its own sign-in routes per tenant instead of the header. Tenants are the building block of the next section.
 
 ---
 
