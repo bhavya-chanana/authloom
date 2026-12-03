@@ -1296,10 +1296,10 @@ Then change 2.1 in four places:
 
 - In `auth-server/provider.ts`, import `loginUrl` and `consentUrl` from `./tenants.js` and pass them to `createProvider` in place of the two inline functions.
 - In `auth-server/server.ts`, add `tenant: tenantOf` to the `authloomExpress` options and call `mountTenantPages(app)` in place of the two `app.get("/login" ...)` and `app.get("/consent" ...)` lines.
-- In both page scripts, add these two lines at the top. The pages use `base` and `tenantHeaders` below.
+- In both page scripts, add these two lines at the top. The pages use `base` and `tenantHeaders` below. The scripts sit inside template literals, so avoid backslashes, backticks and `${` in anything you add there.
 
 ```js
-const base = location.pathname.replace(/\/(login|consent)$/, ""); // "" or "/t/acme"
+const base = location.pathname.slice(0, location.pathname.lastIndexOf("/")); // "" or "/t/acme"
 const tenantHeaders = base ? { "x-tenant": base.split("/")[2] } : {};
 ```
 
