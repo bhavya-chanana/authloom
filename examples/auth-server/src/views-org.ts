@@ -42,9 +42,11 @@ export function askAdminPage(c: Base & { email: string; domain: string; returnTo
 <p class="muted">If an admin already invited you with this address, <a href="${c.base}/sign-in/password${esc(query({ email: c.email, returnTo: c.returnTo }))}">sign in with your password</a>.</p>`);
 }
 
-export function wrongOrgPage(c: Base & { email: string; otherName: string; otherBase: string }): string {
+export function wrongOrgPage(c: Base & { email: string; otherName: string; otherBase: string; returnTo: string | null }): string {
+  // returnTo belongs to THIS organization's authorization request, so only the guest link carries it, never the link to the other organization.
   return layout(c.company, "Another organization", `<p>That email address belongs to <strong>${esc(c.otherName)}</strong>, not ${esc(c.company)}.</p>
-<p><a href="${esc(c.otherBase)}/sign-in${esc(query({ login_hint: c.email }))}">Sign in to ${esc(c.otherName)}</a></p>`);
+<p><a href="${esc(c.otherBase)}/sign-in${esc(query({ login_hint: c.email }))}">Sign in to ${esc(c.otherName)}</a></p>
+<p class="muted">If an admin of ${esc(c.company)} invited you with this address, <a href="${c.base}/sign-in/password${esc(query({ email: c.email, returnTo: c.returnTo }))}">sign in with your password</a>.</p>`);
 }
 
 export function ssoRequiredPage(c: Base & { connectionId: string; returnTo: string | null }): string {

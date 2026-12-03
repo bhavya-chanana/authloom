@@ -185,7 +185,7 @@ export function createApp(config: Config, { auth, provider }: Services): express
     if (!found) return html(res, 200, o.askAdminPage({ company: sc.company, base: sc.base, email, domain: email.slice(email.lastIndexOf("@") + 1), returnTo }));
     if (found.tenantId !== sc.id) {
       const other = await auth.tenants.get(found.tenantId);
-      return html(res, 200, o.wrongOrgPage({ company: sc.company, base: sc.base, email, otherName: other?.name ?? found.tenantId, otherBase: `/t/${found.tenantId}` }));
+      return html(res, 200, o.wrongOrgPage({ company: sc.company, base: sc.base, email, otherName: other?.name ?? found.tenantId, otherBase: `/t/${found.tenantId}`, returnTo }));
     }
     if (found.ssoConnectionId) {
       const q = returnTo ? `?${new URLSearchParams({ returnTo })}` : "";
@@ -291,21 +291,26 @@ export function createApp(config: Config, { auth, provider }: Services): express
     const token = field(req, "token");
     const name = field(req, "name").trim();
     const password = field(req, "password");
-    // Set by the "single sign-on required" page below: accept without a password. That is only offered after the
-    // organization said it enforces SSO for this address (authloom refuses a password there before using the invitation).
-    const viaSso = field(req, "sso") === "1" && !password;
+    // A passwordless accept is only for invitees whose address requires single sign-on, and that is decided here from the
+    // organization's policy, never from the form (the "sso" field the SSO page posts is a UI hint and decides nothing).
+    // The library cannot tell us the invitee's address from the token without using the invitation, so before using it we
+    // refuse a passwordless accept at an organization that enforces SSO nowhere.
+    const passwordless = !password;
     try {
-      const r = await sc.auth.invitations.accept(token, { ...(password ? { password } : {}), ...(name ? { name } : {}) }, ctx(req));
-      if (r.mfaRequired) return html(res, 200, v.totpPage({ ...formCtx(req, res, null), mfaToken: r.mfaToken }));
-      if (viaSso) {
-        const found = await auth.discover(r.user.email);
-        if (found?.tenantId === sc.id && found.ssoConnectionId) {
-          // The invitation is used and its roles are granted. Proving the inbox is not signing in: single sign-on is what
-          // this organization requires, so end the session accepting created and send the person to their identity provider.
-          await sc.auth.signOut(r.sessionToken);
-          return res.redirect(303, `${sc.base}/sso/${encodeURIComponent(found.ssoConnectionId)}`);
-        }
+      if (passwordless && !(await auth.tenants.get(sc.id))?.settings.enforceSso) {
+        return html(res, 400, o.acceptInvitationPage({ ...base(req, res), token, error: "Choose a password to accept your invitation." }));
       }
+      const r = await sc.auth.invitations.accept(token, { ...(password ? { password } : {}), ...(name ? { name } : {}) }, ctx(req));
+      if (passwordless) {
+        // The invitation is used and its roles are granted. Proving the inbox is not signing in: when single sign-on is
+        // required for this address, the session accepting created is ended and the person goes to their identity provider.
+        // Otherwise there is no password and no SSO to sign in with, so no session either (the form never offers this).
+        if (!r.mfaRequired) await sc.auth.signOut(r.sessionToken);
+        const found = await auth.discover(r.user.email);
+        if (found?.tenantId === sc.id && found.ssoConnectionId) return res.redirect(303, `${sc.base}/sso/${encodeURIComponent(found.ssoConnectionId)}`);
+        return message(res, 200, "Invitation accepted", "Your invitation was accepted, but no password was set and single sign-on does not apply to your address. Ask an admin for help signing in.");
+      }
+      if (r.mfaRequired) return html(res, 200, v.totpPage({ ...formCtx(req, res, null), mfaToken: r.mfaToken }));
       await finishSignIn(req, res, r, null);
     } catch (e) {
       const connectionId = ssoConnectionOf(e);

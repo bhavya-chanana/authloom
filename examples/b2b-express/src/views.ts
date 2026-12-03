@@ -38,7 +38,7 @@ ${errorBox(error)}<form method="post" action="/sign-in/org">
 </form>`;
 }
 
-export function homePage(c: { csrf: string; email?: string; error?: string; orgError?: string; orgHint?: string }): string {
+export function homePage(c: { csrf: string; email?: string; error?: string; orgError?: string }): string {
   return layout("Sign in", `${errorBox(c.error)}
 <p>Projects for your whole team. Enter your work email and we will find your organization.</p>
 <form method="post" action="/sign-in">
@@ -47,7 +47,7 @@ export function homePage(c: { csrf: string; email?: string; error?: string; orgE
   <input id="email" name="email" type="email" autocomplete="username" required autofocus value="${esc(c.email ?? "")}">
   <button type="submit">Continue</button>
 </form>
-${orgForm(c.csrf, c.orgHint, c.orgError)}`);
+${orgForm(c.csrf, undefined, c.orgError)}`);
 }
 
 export function notFoundPage(c: { csrf: string; email: string; orgError?: string }): string {

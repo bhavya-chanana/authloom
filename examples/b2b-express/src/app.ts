@@ -15,7 +15,7 @@ import * as v from "./views.js";
 
 const STATE_SECONDS = 600;
 const ORG_ID = /^[a-z0-9][a-z0-9_-]{0,62}$/; // the shape config.ts accepts
-const EMAIL =/^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
 interface Org {
   id: string;

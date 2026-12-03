@@ -394,6 +394,51 @@ describe("Acme Projects: an invited guest outside the verified domains", () => {
     expect(textOf(dashboard.text)).toContain(`Signed in as ${guest} (member)`);
   });
 
+  it("reaches the organization through its ID when the address belongs to another organization's verified domain", async () => {
+    const guestEmail = unique("gwen", "globex.example"); // Globex's domain, but Acme's invitation
+    const admin = await acmeAdmin.get(`${stack.idp}/t/acme/admin`);
+    await submitForm(acmeAdmin, admin, "/admin/invitations", { email: guestEmail, role: "member" });
+    const ab = new Browser();
+    const accept = await ab.get(outboxLink("invitation", guestEmail));
+    expect(textOf((await ab.submit(accept, { name: "Gwen Guest", password: PASSWORD })).text)).toContain(`Signed in as ${guestEmail}`);
+
+    const b = new Browser();
+    const notFound = await b.submit(await b.get(stack.app), { email: guestEmail });
+    // Discovery finds Globex for this domain, so the app starts there; the guest names Acme instead.
+    expect(notFound.chain.some((u) => u.pathname.startsWith("/t/globex/"))).toBe(true);
+    const home = await b.get(stack.app);
+    const wrong = await submitForm(b, home, "/sign-in/org", { org: "acme", login_hint: guestEmail });
+    expect(wrong.url.origin).toBe(stack.idp);
+    expect(textOf(wrong.text)).toContain("belongs to Globex");
+    // The other organization's link must not carry Acme's authorization request; the guest link must.
+    const links = [...wrong.text.matchAll(/href="([^"]+)"/g)].map((m) => m[1]!.replace(/&amp;/g, "&"));
+    expect(links.find((l) => l.startsWith("/t/globex/sign-in"))).not.toContain("returnTo");
+    const guestLink = links.find((l) => l.startsWith("/t/acme/sign-in/password"))!;
+    expect(new URL(guestLink, stack.idp).searchParams.get("returnTo")).toContain("/t/acme/oauth2/authorize");
+
+    const form = await b.get(new URL(guestLink, stack.idp));
+    const dashboard = await b.submit(form, { email: guestEmail, password: PASSWORD });
+    expect(dashboard.chain.some((u) => u.pathname === "/t/acme/oauth2/authorize")).toBe(true); // the authorization flow resumed
+    expect(dashboard.url.href).toBe(`${stack.app}/t/acme`);
+    expect(textOf(dashboard.text)).toContain(`Signed in as ${guestEmail} (member)`);
+  });
+
+  it("refuses a passwordless invitation POST where single sign-on is not enforced, without using the invitation", async () => {
+    const email = unique("pwless", "acme.example");
+    const admin = await acmeAdmin.get(`${stack.idp}/t/acme/admin`);
+    await submitForm(acmeAdmin, admin, "/admin/invitations", { email, role: "member" });
+    const b = new Browser();
+    const accept = await b.get(outboxLink("invitation", email));
+    for (const extra of [{}, { sso: "1" }] as Array<Record<string, string>>) {
+      const res = await b.request(new URL("/t/acme/invitations/accept", stack.idp), { form: { ...hiddenFields(accept.text), name: "Pw Less", ...extra } });
+      expect(res.status).toBe(400);
+      expect(textOf(res.text)).toContain("Choose a password");
+      expect(b.cookie("localhost", "idp.session")).toBeUndefined();
+    }
+    // The invitation is still unused: the real form works.
+    expect(textOf((await b.submit(accept, { name: "Pw Less", password: PASSWORD })).text)).toContain(`Signed in as ${email}`);
+  });
+
   it("answers an unknown organization ID with one neutral error and no redirect", async () => {
     const b = new Browser();
     const home = await b.get(stack.app);
@@ -756,6 +801,25 @@ describe("Globex: SSO required", () => {
     // The link is single use.
     const again = await fillIn(outboxLink("invitation", email), { name: "Ivy", password: PASSWORD });
     expect(again.status).toBeGreaterThanOrEqual(400);
+  });
+
+  it("sends a hand-made passwordless invitation POST to SSO, whatever the form said, and never signs it in", async () => {
+    const email = unique("forged", "globex.example");
+    const page = await globexAdmin.get(`${stack.idp}/t/globex/admin`);
+    await submitForm(globexAdmin, page, "/admin/invitations", { email, role: "member" });
+    const b = new Browser();
+    const accept = await b.get(outboxLink("invitation", email));
+    // Neither a password nor the "sso" field: the server decides from the organization's policy.
+    const res = await b.request(new URL("/t/globex/invitations/accept", stack.idp), {
+      form: { ...hiddenFields(accept.text), name: "Forged" },
+      stopAt: (u) => /^\/t\/globex\/sso\/[^/]+$/.test(u.pathname),
+    });
+    expect(res.status).toBe(303);
+    expect(res.url.pathname).toMatch(/^\/t\/globex\/sso\//);
+    expect(b.cookie("localhost", "idp.session")).toBeUndefined();
+    expect(textOf((await b.get(`${stack.idp}/t/globex/`)).text)).not.toContain("Signed in as");
+    // The invitation was used (roles granted), and the account is only reachable through the IdP.
+    expect(textOf((await globexAdmin.get(`${stack.idp}/t/globex/admin`)).text)).toMatch(new RegExp(`${email}\\s*member\\s*accepted`));
   });
 
   it("signs a new person in just in time through the enterprise IdP, and into the app", async () => {
