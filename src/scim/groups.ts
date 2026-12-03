@@ -318,7 +318,8 @@ export async function patchGroup(ctx: ScimCtx, id: string, body: Record<string, 
 export async function deleteGroup(ctx: ScimCtx, id: string, ifMatch: string | null): Promise<ScimReply> {
   const before = await requireGroup(ctx, id);
   checkVersion(ifMatch, before);
-  await guarded(ctx, before, ifMatch, () => ctx.tenant.rbac.deleteRole(before.role.name));
+  // By id: the name is mutable and could by now belong to another group.
+  await guarded(ctx, before, ifMatch, () => ctx.adapter.deleteRole(before.role.id));
   await ctx.internals.emit({ type: "scim.group.deleted", tenantId: ctx.tenantId, roleId: before.role.id, name: before.role.name, apiKeyPublicId: ctx.apiKeyPublicId });
   return { status: 204 };
 }

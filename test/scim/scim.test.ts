@@ -371,6 +371,27 @@ describe("SCIM users", () => {
 });
 
 describe("SCIM groups", () => {
+  it("deletes the group named by the URL even if its old name was taken meanwhile", async () => {
+    const w = await world();
+    const g = (await w.call("/Groups", { method: "POST", body: { schemas: [GROUP], displayName: "Ops" } })).body;
+    const original = w.adapter.getRoleById.bind(w.adapter);
+    let raced = false;
+    // Between the handler's lookup and its delete, the group is renamed and a new group takes its old name.
+    w.adapter.getRoleById = async (id: string) => {
+      const r = await original(id);
+      if (!raced && id === g.id) {
+        raced = true;
+        await w.adapter.updateRole(g.id, { name: "Ops (old)" });
+        await w.acme.rbac.createRole("Ops");
+      }
+      return r;
+    };
+    expect((await w.call(`/Groups/${g.id}`, { method: "DELETE" })).status).toBe(204);
+    w.adapter.getRoleById = original;
+    expect(await w.adapter.getRoleById(g.id)).toBeNull();
+    expect((await w.acme.rbac.listRoles()).map((r) => r.name)).toContain("Ops");
+  });
+
   it("creates a group as a role, with members", async () => {
     const w = await world();
     const a = await w.mk("a@example.com");
