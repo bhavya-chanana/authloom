@@ -311,10 +311,14 @@ export interface SsoConnection {
   clientSecret: string | null;
   /** Always contains "openid". */
   scopes: string[];
+  /** How the client secret is sent to the token endpoint. Ignored when there is no secret (public client). */
+  tokenEndpointAuthMethod: SsoTokenEndpointAuthMethod;
   enabled: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
+
+export type SsoTokenEndpointAuthMethod = "client_secret_basic" | "client_secret_post";
 
 /** SsoConnection shape returned by public core APIs: never includes the client secret, only whether there is one. */
 export type PublicSsoConnection = Omit<SsoConnection, "clientSecret"> & { hasClientSecret: boolean };

@@ -257,7 +257,7 @@ export interface DatabaseAdapter {
   /** The issuer, type and tenant never change. Returns null if missing. */
   updateSsoConnection(
     id: string,
-    patch: Partial<Pick<SsoConnection, "name" | "clientId" | "clientSecret" | "scopes" | "enabled" | "updatedAt">>,
+    patch: Partial<Pick<SsoConnection, "name" | "clientId" | "clientSecret" | "scopes" | "tokenEndpointAuthMethod" | "enabled" | "updatedAt">>,
   ): Promise<SsoConnection | null>;
   deleteSsoConnection(id: string): Promise<void>;
 }

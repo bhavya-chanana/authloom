@@ -295,6 +295,7 @@ CREATE TABLE ${t("sso_connections")} (
   -- Ciphertext produced by core (secret box purpose "sso-client"), never the plain secret.
   client_secret TEXT,
   scopes TEXT NOT NULL DEFAULT '[]',
+  token_endpoint_auth_method TEXT NOT NULL DEFAULT 'client_secret_basic',
   enabled INTEGER NOT NULL DEFAULT 1,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL

@@ -300,6 +300,7 @@ CREATE TABLE IF NOT EXISTS ${S}.sso_connections (
   -- Ciphertext produced by core (secret box purpose "sso-client"), never the plain secret.
   client_secret text,
   scopes text[] NOT NULL DEFAULT '{}',
+  token_endpoint_auth_method text NOT NULL DEFAULT 'client_secret_basic',
   enabled boolean NOT NULL DEFAULT true,
   created_at timestamptz NOT NULL,
   updated_at timestamptz NOT NULL

@@ -233,6 +233,7 @@ const mkSso = (tenantId: string, o: Partial<SsoConnection> = {}): SsoConnection 
   clientId: "client-1",
   clientSecret: "v1.ciphertext",
   scopes: ["openid", "email", "profile"],
+  tokenEndpointAuthMethod: "client_secret_basic",
   enabled: true,
   createdAt: at(0),
   updatedAt: at(0),
@@ -1532,8 +1533,25 @@ export function runAdapterConformance(
       });
       it("updates only the given mutable fields; a missing id returns null", async () => {
         const c = await a.createSsoConnection(mkSso(t.id));
-        const u = await a.updateSsoConnection(c.id, { name: "Entra", enabled: false, scopes: ["openid"], clientSecret: null, clientId: "c2", updatedAt: at(9) });
-        expect(u).toEqual({ ...c, name: "Entra", enabled: false, scopes: ["openid"], clientSecret: null, clientId: "c2", updatedAt: at(9) });
+        const u = await a.updateSsoConnection(c.id, {
+          name: "Entra",
+          enabled: false,
+          scopes: ["openid"],
+          clientSecret: null,
+          clientId: "c2",
+          tokenEndpointAuthMethod: "client_secret_post",
+          updatedAt: at(9),
+        });
+        expect(u).toEqual({
+          ...c,
+          name: "Entra",
+          enabled: false,
+          scopes: ["openid"],
+          clientSecret: null,
+          clientId: "c2",
+          tokenEndpointAuthMethod: "client_secret_post",
+          updatedAt: at(9),
+        });
         expect(await a.getSsoConnection(c.id)).toEqual(u);
         const same = await a.updateSsoConnection(c.id, { updatedAt: at(10) });
         expect(same).toMatchObject({ name: "Entra", issuer: c.issuer, tenantId: t.id, updatedAt: at(10) });

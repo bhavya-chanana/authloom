@@ -540,9 +540,9 @@ export function postgresAdapter(opts: PostgresAdapterOptions): DatabaseAdapter {
     // ── enterprise SSO
     createSsoConnection: (c) =>
       insert(
-        `INSERT INTO ${T("sso_connections")} (id, tenant_id, type, name, issuer, client_id, client_secret, scopes, enabled, created_at, updated_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
-        [c.id, c.tenantId, c.type, c.name, c.issuer, c.clientId, c.clientSecret, c.scopes, c.enabled, c.createdAt, c.updatedAt],
+        `INSERT INTO ${T("sso_connections")} (id, tenant_id, type, name, issuer, client_id, client_secret, scopes, token_endpoint_auth_method, enabled, created_at, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
+        [c.id, c.tenantId, c.type, c.name, c.issuer, c.clientId, c.clientSecret, c.scopes, c.tokenEndpointAuthMethod, c.enabled, c.createdAt, c.updatedAt],
         mapSsoConnection,
       ),
     getSsoConnection: (id) => one(`SELECT * FROM ${T("sso_connections")} WHERE id = $1`, [id], mapSsoConnection),
@@ -553,7 +553,15 @@ export function postgresAdapter(opts: PostgresAdapterOptions): DatabaseAdapter {
         "sso_connections",
         id,
         patch,
-        { name: "name", clientId: "client_id", clientSecret: "client_secret", scopes: "scopes", enabled: "enabled", updatedAt: "updated_at" },
+        {
+          name: "name",
+          clientId: "client_id",
+          clientSecret: "client_secret",
+          scopes: "scopes",
+          tokenEndpointAuthMethod: "token_endpoint_auth_method",
+          enabled: "enabled",
+          updatedAt: "updated_at",
+        },
         mapSsoConnection,
       ),
     async deleteSsoConnection(id) {

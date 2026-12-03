@@ -9,6 +9,7 @@ import type {
   PublicApiKey,
   PublicInvitation,
   PublicSsoConnection,
+  SsoTokenEndpointAuthMethod,
   PublicUser,
   RequestContext,
   Role,
@@ -408,6 +409,8 @@ export interface SsoConnectionInput {
   clientId: string;
   /** Encrypted at rest. Omit for a public client that relies on PKCE alone. */
   clientSecret?: string;
+  /** How the secret is sent to the token endpoint. Default "client_secret_basic", the OIDC default; match how the client is registered at the identity provider. */
+  tokenEndpointAuthMethod?: SsoTokenEndpointAuthMethod;
   /** Default `openid email profile`. `openid` is always requested. */
   scopes?: string[];
   /** Default true. */
@@ -419,6 +422,7 @@ export interface SsoConnectionPatch {
   clientId?: string;
   /** A string replaces the secret, null removes it. */
   clientSecret?: string | null;
+  tokenEndpointAuthMethod?: SsoTokenEndpointAuthMethod;
   scopes?: string[];
   enabled?: boolean;
 }

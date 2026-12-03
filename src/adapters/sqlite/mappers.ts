@@ -263,6 +263,7 @@ export const mapSsoConnection = (r: Row): SsoConnection => ({
   clientId: r.client_id as string,
   clientSecret: str(r.client_secret),
   scopes: parse<string[]>(r.scopes, []),
+  tokenEndpointAuthMethod: r.token_endpoint_auth_method as SsoConnection["tokenEndpointAuthMethod"],
   enabled: bool(r.enabled),
   createdAt: reqDate(r.created_at),
   updatedAt: reqDate(r.updated_at),

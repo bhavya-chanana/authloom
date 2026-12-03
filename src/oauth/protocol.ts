@@ -134,7 +134,11 @@ export function createOidcProtocol(options: OidcProtocolOptions): OidcProtocol {
 
   const clientFor = (p: OAuthProvider): o.Client => ({ client_id: p.config.clientId });
   const clientAuthFor = (p: OAuthProvider): o.ClientAuth =>
-    p.config.clientSecret ? o.ClientSecretPost(p.config.clientSecret) : o.None();
+    !p.config.clientSecret
+      ? o.None()
+      : p.config.tokenEndpointAuthMethod === "client_secret_basic"
+        ? o.ClientSecretBasic(p.config.clientSecret)
+        : o.ClientSecretPost(p.config.clientSecret);
 
   function scopesFor(p: OAuthProvider): string {
     return [...new Set([...p.defaultScopes, ...(p.config.scopes ?? [])])].join(" ");

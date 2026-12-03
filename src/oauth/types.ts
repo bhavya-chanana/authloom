@@ -28,6 +28,11 @@ export interface OAuthProviderConfig {
   redirectUri: string;
   /** Extra scopes on top of the provider defaults. */
   scopes?: string[];
+  /**
+   * How `clientSecret` is sent to the token endpoint. Default "client_secret_post" (accepted by Google, GitHub,
+   * Microsoft). Use "client_secret_basic" for clients registered with that method, the OIDC default.
+   */
+  tokenEndpointAuthMethod?: "client_secret_basic" | "client_secret_post";
 }
 
 /**

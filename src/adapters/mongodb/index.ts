@@ -636,7 +636,7 @@ export function mongodbAdapter(opts: MongodbAdapterOptions): DatabaseAdapter {
     getSsoConnection: (id) => getOne(ssoConnections, { _id: id }, mapSsoConnection),
     listSsoConnections: (tenantId) => list(ssoConnections, { tenantId }, mapSsoConnection),
     updateSsoConnection: (id, patch) =>
-      update(ssoConnections, id, patch, ["name", "clientId", "clientSecret", "scopes", "enabled", "updatedAt"], mapSsoConnection),
+      update(ssoConnections, id, patch, ["name", "clientId", "clientSecret", "scopes", "tokenEndpointAuthMethod", "enabled", "updatedAt"], mapSsoConnection),
     async deleteSsoConnection(id) {
       await ssoConnections.deleteOne({ _id: id });
     },

@@ -12,7 +12,7 @@ import { AuthloomError } from "../errors.js";
 import { isMultiTenantMicrosoftIssuer, MICROSOFT_LOGIN_HOST } from "../oauth/providers.js";
 import type { OAuthProvider } from "../oauth/types.js";
 import type { OidcProtocol } from "../oauth/protocol.js";
-import type { PublicSsoConnection, RequestContext, SsoConnection, User } from "../types.js";
+import type { PublicSsoConnection, RequestContext, SsoConnection, SsoTokenEndpointAuthMethod, User } from "../types.js";
 import type { AuthloomInternals } from "./context.js";
 import { isValidEmail, normalizeEmail } from "./email.js";
 import { applyAutoJoin, assertSignUpAllowed, emailDomain, scrubUnverifiedCredentials } from "./org.js";
@@ -29,7 +29,7 @@ const MAX_CONNECTIONS = 50;
 const DISCOVERY_TTL_MS = 3_600_000;
 /** RFC 6749 scope-token: visible ASCII without space, double quote and backslash. */
 const SCOPE_TOKEN = /^[\x21\x23-\x5B\x5D-\x7E]+$/;
-const UPDATE_KEYS = new Set(["name", "clientId", "clientSecret", "scopes", "enabled"]);
+const UPDATE_KEYS = new Set(["name", "clientId", "clientSecret", "tokenEndpointAuthMethod", "scopes", "enabled"]);
 
 const bad = (message: string): AuthloomError => new AuthloomError("INVALID_REQUEST", message);
 const notFound = (): AuthloomError => new AuthloomError("SSO_CONNECTION_NOT_FOUND", "SSO connection not found");
@@ -117,6 +117,10 @@ function clientSecret(v: unknown): string {
   if (typeof v !== "string" || v.length === 0 || v.length > MAX_SECRET) throw bad(`clientSecret must be a non-empty string of at most ${MAX_SECRET} characters`);
   return v;
 }
+function authMethod(v: unknown): SsoTokenEndpointAuthMethod {
+  if (v !== "client_secret_basic" && v !== "client_secret_post") throw bad('tokenEndpointAuthMethod must be "client_secret_basic" or "client_secret_post"');
+  return v;
+}
 function enabled(v: unknown): boolean {
   if (typeof v !== "boolean") throw bad("enabled must be a boolean");
   return v;
@@ -167,7 +171,12 @@ export function createSso(internals: AuthloomInternals, tenantId: string): Sso {
       type: "oidc",
       issuer: c.issuer,
       defaultScopes: ["openid"],
-      config: { clientId: c.clientId, ...(secret === undefined ? {} : { clientSecret: secret }), redirectUri, scopes: c.scopes },
+      config: {
+        clientId: c.clientId,
+        ...(secret === undefined ? {} : { clientSecret: secret, tokenEndpointAuthMethod: c.tokenEndpointAuthMethod }),
+        redirectUri,
+        scopes: c.scopes,
+      },
     };
   }
 
@@ -201,6 +210,7 @@ export function createSso(internals: AuthloomInternals, tenantId: string): Sso {
         clientId: clientId(input.clientId),
         secret: input.clientSecret === undefined ? undefined : clientSecret(input.clientSecret),
         scopes: input.scopes === undefined ? [...DEFAULT_SCOPES] : scopes(input.scopes),
+        authMethod: input.tokenEndpointAuthMethod === undefined ? ("client_secret_basic" as const) : authMethod(input.tokenEndpointAuthMethod),
         enabled: input.enabled === undefined ? true : enabled(input.enabled),
       };
       if ((await adapter.listSsoConnections(tenantId)).length >= MAX_CONNECTIONS) throw bad(`A tenant may have at most ${MAX_CONNECTIONS} SSO connections`);
@@ -215,6 +225,7 @@ export function createSso(internals: AuthloomInternals, tenantId: string): Sso {
         clientId: row.clientId,
         clientSecret: row.secret === undefined ? null : await box().encrypt(row.secret, id),
         scopes: row.scopes,
+        tokenEndpointAuthMethod: row.authMethod,
         enabled: row.enabled,
         createdAt: t,
         updatedAt: t,
@@ -244,6 +255,7 @@ export function createSso(internals: AuthloomInternals, tenantId: string): Sso {
       if (patch.name !== undefined) next.name = name(patch.name);
       if (patch.clientId !== undefined) next.clientId = clientId(patch.clientId);
       if (patch.scopes !== undefined) next.scopes = scopes(patch.scopes);
+      if (patch.tokenEndpointAuthMethod !== undefined) next.tokenEndpointAuthMethod = authMethod(patch.tokenEndpointAuthMethod);
       if (patch.enabled !== undefined) next.enabled = enabled(patch.enabled);
       if (patch.clientSecret !== undefined) {
         next.clientSecret = patch.clientSecret === null ? null : await box().encrypt(clientSecret(patch.clientSecret), before.id);

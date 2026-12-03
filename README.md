@@ -131,6 +131,7 @@ const conn = await acme.sso.create({
   issuer: "https://acme.okta.com", // https, or http only for localhost; Entra's multi-tenant endpoints (common, organizations, consumers) are refused
   clientId: "…",
   clientSecret: "…", // optional (public client with PKCE); encrypted at rest with `secret` or `kms`, bound to the connection id, never returned
+  tokenEndpointAuthMethod: "client_secret_basic", // default; "client_secret_post" if the IdP client is registered that way
   scopes: ["groups"], // default ["openid", "email", "profile"]; "openid" is always included
 });
 await acme.sso.list(); await acme.sso.get(conn.id);

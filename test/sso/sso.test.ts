@@ -164,7 +164,21 @@ describe("secret at rest", () => {
     await expect(box.decrypt(row.clientSecret!, "another-connection")).rejects.toThrow(); // AAD = connection id
     await expect(createSecretBox(SECRET, "oauth-tokens").decrypt(row.clientSecret!, c.id)).rejects.toThrow(); // purpose
     await login("acme", c.id, ident("a@acme.com"));
-    expect(fake.tokenRequests.at(-1)!.client_secret).toBe(fake.clientSecret);
+    expect(fake.tokenRequests.at(-1)).toMatchObject({ client_secret: fake.clientSecret, auth_method: "client_secret_basic" });
+  });
+
+  it("sends the secret the way the connection says: basic by default, post when configured", async () => {
+    const { acme, connect, login } = await setup();
+    const c = await connect();
+    expect(c.tokenEndpointAuthMethod).toBe("client_secret_basic");
+    await login("acme", c.id, ident("basic@acme.com", "b1"));
+    expect(fake.tokenRequests.at(-1)!.auth_method).toBe("client_secret_basic");
+    const p = await acme.sso.update(c.id, { tokenEndpointAuthMethod: "client_secret_post" });
+    expect(p.tokenEndpointAuthMethod).toBe("client_secret_post");
+    await login("acme", c.id, ident("post@acme.com", "p1"));
+    expect(fake.tokenRequests.at(-1)).toMatchObject({ client_secret: fake.clientSecret, auth_method: "client_secret_post" });
+    expect(await code(acme.sso.update(c.id, { tokenEndpointAuthMethod: "private_key_jwt" as never }))).toBe("INVALID_REQUEST");
+    expect(await code(acme.sso.create({ name: "x", issuer: fake.issuer, clientId: "c", tokenEndpointAuthMethod: "none" as never }))).toBe("INVALID_REQUEST");
   });
 
   it("still decrypts after the app secret is rotated, and fails closed without the old key", async () => {
@@ -189,6 +203,7 @@ describe("secret at rest", () => {
     const { acme, login } = await setup();
     const c = await acme.sso.create({ name: "Public", issuer: fake.issuer, clientId: fake.clientId });
     await login("acme", c.id, ident("p@acme.com"));
+    expect(fake.tokenRequests.at(-1)).toMatchObject({ auth_method: "none" });
     expect(fake.tokenRequests.at(-1)!.client_secret).toBeUndefined();
   });
 });
@@ -478,6 +493,7 @@ describe("login: protocol checks", () => {
       clientId: "c",
       clientSecret: null,
       scopes: ["openid"],
+      tokenEndpointAuthMethod: "client_secret_basic",
       enabled: true,
       createdAt: new Date(),
       updatedAt: new Date(),

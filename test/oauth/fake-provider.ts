@@ -98,6 +98,17 @@ export async function startFakeProvider(alg: "ES256" | "RS256" = "ES256"): Promi
       if (url.pathname === "/jwks") return json(res, 200, { keys: [jwk] });
       if (url.pathname === "/token" && req.method === "POST") {
         const form = await readForm(req);
+        // client_secret_basic: credentials in the Authorization header, form-urlencoded then base64 (RFC 6749 2.3.1).
+        const basic = /^Basic (.+)$/.exec(req.headers.authorization ?? "")?.[1];
+        if (basic) {
+          const [id = "", secret = ""] = Buffer.from(basic, "base64").toString("utf8").split(":");
+          if (form.client_secret !== undefined) form.auth_method = "both";
+          else form.auth_method = "client_secret_basic";
+          form.client_id ??= decodeURIComponent(id.replace(/\+/g, " "));
+          form.client_secret ??= decodeURIComponent(secret.replace(/\+/g, " "));
+        } else {
+          form.auth_method = form.client_secret === undefined ? "none" : "client_secret_post";
+        }
         tokenRequests.push(form);
         const issued = codes.get(form.code ?? "");
         const fail = (error: string) => json(res, 400, { error, error_description: `bad request, secret ${form.client_secret ?? ""}` });

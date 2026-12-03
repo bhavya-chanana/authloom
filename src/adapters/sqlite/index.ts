@@ -598,9 +598,9 @@ export function sqliteAdapter(opts: SqliteAdapterOptions): DatabaseAdapter {
     // ── enterprise SSO
     createSsoConnection: async (c) =>
       insert(
-        `INSERT INTO ${T("sso_connections")} (id, tenant_id, type, name, issuer, client_id, client_secret, scopes, enabled, created_at, updated_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING *`,
-        [c.id, c.tenantId, c.type, c.name, c.issuer, c.clientId, c.clientSecret, jsonText(c.scopes), bit(c.enabled), ms(c.createdAt), ms(c.updatedAt)],
+        `INSERT INTO ${T("sso_connections")} (id, tenant_id, type, name, issuer, client_id, client_secret, scopes, token_endpoint_auth_method, enabled, created_at, updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *`,
+        [c.id, c.tenantId, c.type, c.name, c.issuer, c.clientId, c.clientSecret, jsonText(c.scopes), c.tokenEndpointAuthMethod, bit(c.enabled), ms(c.createdAt), ms(c.updatedAt)],
         mapSsoConnection,
       ),
     getSsoConnection: async (id) => one(`SELECT * FROM ${T("sso_connections")} WHERE id = ?`, [id], mapSsoConnection),
@@ -616,6 +616,7 @@ export function sqliteAdapter(opts: SqliteAdapterOptions): DatabaseAdapter {
           clientId: ["client_id", plain],
           clientSecret: ["client_secret", plain],
           scopes: ["scopes", json],
+          tokenEndpointAuthMethod: ["token_endpoint_auth_method", plain],
           enabled: ["enabled", flag],
           updatedAt: ["updated_at", date],
         },
