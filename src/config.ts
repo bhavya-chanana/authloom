@@ -1,4 +1,5 @@
 import type { DatabaseAdapter } from "./adapter.js";
+import type { OAuthProfile } from "./oauth/types.js";
 import type {
   AuthMethod,
   InvitationStatus,
@@ -7,6 +8,8 @@ import type {
   Passkey,
   PublicApiKey,
   PublicInvitation,
+  PublicSsoConnection,
+  SsoTokenEndpointAuthMethod,
   PublicUser,
   RequestContext,
   Role,
@@ -31,7 +34,7 @@ export type RateLimitAction = "signIn" | "signUp" | "passwordReset" | "emailVeri
 
 /** Every event carries the tenant it happened in. */
 export type AuthloomEvent = { tenantId: string } & (
-  | { type: "user.signed_up"; userId: string; method: "password" | "oauth" | "magic_link" | "invitation"; ctx: RequestContext }
+  | { type: "user.signed_up"; userId: string; method: "password" | "oauth" | "magic_link" | "invitation" | "sso"; ctx: RequestContext }
   | { type: "user.signed_in"; userId: string; amr: AuthMethod[]; ctx: RequestContext }
   | { type: "user.sign_in_failed"; email: string; reason: string; ctx: RequestContext }
   | { type: "user.mfa_challenged"; userId: string }
@@ -64,6 +67,10 @@ export type AuthloomEvent = { tenantId: string } & (
   | { type: "scim.group.created"; roleId: string; name: string; members: number; apiKeyPublicId: string }
   | { type: "scim.group.updated"; roleId: string; name: string; renamed: boolean; added: number; removed: number; apiKeyPublicId: string }
   | { type: "scim.group.deleted"; roleId: string; name: string; apiKeyPublicId: string }
+  /** SSO events never carry the client secret. */
+  | { type: "sso.connection_created"; connectionId: string }
+  | { type: "sso.connection_updated"; connectionId: string }
+  | { type: "sso.connection_removed"; connectionId: string }
   | { type: "rate_limited"; action: RateLimitAction; key: string }
 );
 
@@ -177,6 +184,13 @@ export interface AuthloomConfig {
     issuer?: string;
     /** How long an mfaToken from sign-in stays valid. Default 5 min. */
     pendingTtlSeconds?: number;
+  };
+  /** Enterprise SSO (per tenant OIDC connections). Defaults are right for production. */
+  sso?: {
+    /** Custom fetch for discovery, token and JWKS requests (tests, proxies). */
+    fetch?: typeof fetch;
+    /** Allow http:// issuers and endpoints. Tests and local dev only. Default false. */
+    allowInsecureRequests?: boolean;
   };
   webauthn?: WebAuthnRpConfig | ((tenantId: string) => WebAuthnRpConfig | Promise<WebAuthnRpConfig>);
   rateLimit?: {
@@ -397,6 +411,85 @@ export interface Domains {
   remove(id: string): Promise<void>;
 }
 
+export interface SsoConnectionInput {
+  /** Shown to admins and login pages. */
+  name: string;
+  /** OIDC issuer: https, or http only for a loopback host (local development). No query or fragment. Multi-tenant Microsoft issuers (common, organizations, consumers) are refused. */
+  issuer: string;
+  clientId: string;
+  /** Encrypted at rest. Omit for a public client that relies on PKCE alone. */
+  clientSecret?: string;
+  /** How the secret is sent to the token endpoint. Default "client_secret_basic", the OIDC default; match how the client is registered at the identity provider. */
+  tokenEndpointAuthMethod?: SsoTokenEndpointAuthMethod;
+  /** Default `openid email profile`. `openid` is always requested. */
+  scopes?: string[];
+  /** Default true. */
+  enabled?: boolean;
+}
+
+export interface SsoConnectionPatch {
+  name?: string;
+  clientId?: string;
+  /** A string replaces the secret, null removes it. */
+  clientSecret?: string | null;
+  tokenEndpointAuthMethod?: SsoTokenEndpointAuthMethod;
+  scopes?: string[];
+  enabled?: boolean;
+}
+
+/**
+ * What the HTTP layer keeps (in a short-lived signed cookie) between `authorizationUrl` and `callback`. Treat it
+ * as opaque. It holds the PKCE verifier and nonce, so it must only travel to the browser that started the login.
+ */
+export interface SsoAuthorizationState {
+  connectionId: string;
+  state: string;
+  codeVerifier: string;
+  nonce: string;
+  redirectUri: string;
+}
+
+export interface SsoCallbackInput {
+  /** The full callback URL as received (with ?code=&state= or ?error=). */
+  callbackUrl: string | URL;
+  /** The value `authorizationUrl` returned for this browser. */
+  state: SsoAuthorizationState;
+}
+
+/** A session, or an MfaChallenge when the user has MFA on (see SignInResult), plus what the identity provider said. */
+export type SsoCallbackResult = SignInResult & {
+  isNewUser: boolean;
+  profile: OAuthProfile;
+};
+
+export interface Sso {
+  /** Validates and stores a connection. The client secret is encrypted (needs `secret` or `kms`) and never returned. */
+  create(input: SsoConnectionInput): Promise<PublicSsoConnection>;
+  /** The tenant's connections, oldest first. */
+  list(): Promise<PublicSsoConnection[]>;
+  /** null when missing or in another tenant. */
+  get(id: string): Promise<PublicSsoConnection | null>;
+  /** The issuer cannot change (subject ids are only unique per issuer): create a new connection instead. Throws SSO_CONNECTION_NOT_FOUND. */
+  update(id: string, patch: SsoConnectionPatch): Promise<PublicSsoConnection>;
+  /**
+   * Idempotent. Accounts that signed in through the connection are kept but can no longer sign in. If it was the
+   * last enabled connection, `enforceSso` stops applying.
+   */
+  remove(id: string): Promise<void>;
+  /**
+   * Starts a login: the identity provider's authorization URL (PKCE S256, state and nonce) and the state to keep for
+   * the callback. `redirectUri` is the absolute callback URL registered with the provider. Throws
+   * SSO_CONNECTION_NOT_FOUND for an unknown, other-tenant or disabled connection.
+   */
+  authorizationUrl(connectionId: string, opts: { redirectUri: string }): Promise<{ url: string; state: SsoAuthorizationState }>;
+  /**
+   * Finishes a login: validates the response (state, PKCE, nonce, issuer, audience, signature), then signs in the
+   * user bound to the identity, links it to the tenant user with the same verified email, or provisions one just in
+   * time. Everything stays inside this tenant. Throws SSO_EMAIL_REQUIRED when the provider returns no email.
+   */
+  callback(connectionId: string, input: SsoCallbackInput, ctx?: RequestContext): Promise<SsoCallbackResult>;
+}
+
 /** Everything that operates inside one tenant. */
 export interface AuthloomTenant {
   readonly tenantId: string;
@@ -452,6 +545,7 @@ export interface AuthloomTenant {
   apiKeys: ApiKeys;
   invitations: Invitations;
   domains: Domains;
+  sso: Sso;
 }
 
 /** A partial update of TenantSettings; `autoJoin` is merged field by field. */
@@ -464,7 +558,7 @@ export interface TenantSettingsPatch {
 
 export interface Discovery {
   tenantId: string;
-  /** The tenant's SSO connection for this domain. Always null until SSO connections exist. */
+  /** The tenant's first enabled SSO connection, or null when it has none. */
   ssoConnectionId: string | null;
 }
 
@@ -475,7 +569,7 @@ export interface TenantAdmin {
   update(id: string, patch: { name?: string; metadata?: Record<string, Json> }): Promise<Tenant>;
   /**
    * Merges and validates settings: domains are lowercased hostnames, autoJoin roles must exist in the tenant,
-   * unknown keys are rejected (INVALID_REQUEST). `enforceSso` is stored but not enforced yet.
+   * unknown keys are rejected (INVALID_REQUEST). `enforceSso` is enforced while the tenant has an enabled SSO connection.
    */
   updateSettings(id: string, patch: TenantSettingsPatch): Promise<Tenant>;
   /** Deletes the tenant and everything in it. The default tenant cannot be deleted. */

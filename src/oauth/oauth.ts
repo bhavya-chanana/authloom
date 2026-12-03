@@ -1,4 +1,3 @@
-import * as o from "oauth4webapi";
 import { AdapterConflictError } from "../adapter.js";
 import type { AuthloomTenant } from "../config.js";
 import { getInternals } from "../core/context.js";
@@ -8,8 +7,7 @@ import { normalizeEmail, isValidEmail } from "../core/email.js";
 import { applyAutoJoin, assertSignUpAllowed, scrubUnverifiedCredentials } from "../core/org.js";
 import { AuthloomError } from "../errors.js";
 import type { Account, RequestContext, User } from "../types.js";
-import { jwtVerify, createRemoteJWKSet, customFetch as joseCustomFetch, decodeJwt } from "jose";
-import { isMultiTenantMicrosoftIssuer, MICROSOFT_LOGIN_HOST } from "./providers.js";
+import { createOidcProtocol, type Exchange } from "./protocol.js";
 import type {
   AuthorizationRequest,
   CreateOAuth,
@@ -21,30 +19,17 @@ import type {
   OAuthTokens,
 } from "./types.js";
 
-const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const ISS_PARAM = new RegExp(`^${MICROSOFT_LOGIN_HOST.replace(/\./g, "\\.")}/[0-9a-f-]{36}/v2\\.0$`, "i");
-const MS_TEMPLATE_ISSUER = `${MICROSOFT_LOGIN_HOST}/{tenantid}/v2.0`;
-const ASYMMETRIC_ALGS = /^(RS|PS|ES)(256|384|512)$|^EdDSA$/;
-
-interface Exchange {
-  profile: OAuthProfile;
-  tokens: OAuthTokens;
-}
-
-const truthy = (v: unknown): boolean => v === true || v === "true" || v === 1 || v === "1";
-const str = (v: unknown): string | null => (typeof v === "string" && v.length > 0 ? v : null);
-
 export const createOAuth: CreateOAuth = (auth: AuthloomTenant, options) => {
   const internals = getInternals(auth);
   const adapter = internals.adapter;
   const tenantId = auth.tenantId;
   const now = internals.now;
-  const fetchImpl = options.fetch;
-  const allowInsecure = options.allowInsecureRequests === true;
   const linking = options.accountLinking ?? "verified-email";
   const storeTokens = options.storeTokens === true;
   // Fail fast on a missing/short secret; distinct HKDF label so TOTP and OAuth ciphertexts aren't interchangeable.
   const box = storeTokens ? createSecretBox(internals.config.secret, "oauth-tokens", internals.config.kms) : null;
+  // Discovery, PKCE/state/nonce, code exchange and ID token validation are shared with enterprise SSO.
+  const protocol = createOidcProtocol({ fetch: options.fetch, allowInsecureRequests: options.allowInsecureRequests, now });
 
   const providers = new Map<string, OAuthProvider>();
   for (const p of options.providers) {
@@ -56,233 +41,19 @@ export const createOAuth: CreateOAuth = (auth: AuthloomTenant, options) => {
     providers.set(p.id, p);
   }
 
-  const httpOptions = () => {
-    const opts: Record<symbol, unknown> = {};
-    if (fetchImpl) opts[o.customFetch] = fetchImpl;
-    if (allowInsecure) opts[o.allowInsecureRequests] = true;
-    return opts as never;
-  };
-  const doFetch: typeof fetch = (input, init) => (fetchImpl ?? fetch)(input, init);
-
   function getProvider(id: string): OAuthProvider {
     const p = typeof id === "string" ? providers.get(id) : undefined;
     if (!p) throw new AuthloomError("OAUTH_ERROR", "Unknown OAuth provider");
     return p;
   }
 
-  /** Never leak secrets or provider-supplied free text; keep messages short and actionable. */
-  function toError(err: unknown, provider: OAuthProvider): AuthloomError {
-    if (err instanceof AuthloomError) return err;
-    let msg = "OAuth request failed";
-    if (err instanceof o.AuthorizationResponseError) {
-      msg = `Authorization failed: ${str(err.error) ?? "unknown_error"}`;
-    } else if (err instanceof o.ResponseBodyError) {
-      msg = `Token endpoint error: ${str(err.error) ?? "unknown_error"}`;
-    } else if (err instanceof o.OperationProcessingError) {
-      msg = `OAuth validation failed: ${err.message}`;
-    } else if (err instanceof Error && /^JOSE|^JWT|^JWS|^JWK/.test(err.name + (err as { code?: string }).code)) {
-      msg = `ID token validation failed: ${err.message}`;
-    } else if (err instanceof o.WWWAuthenticateChallengeError) {
-      msg = "Provider rejected the access token";
-    }
-    const secret = provider.config.clientSecret;
-    if (secret) msg = msg.split(secret).join("[redacted]");
-    return new AuthloomError("OAUTH_ERROR", msg);
-  }
-
-  // ── discovery (cached per provider) ──
-  const asCache = new Map<string, Promise<o.AuthorizationServer>>();
-  function getServer(p: OAuthProvider): Promise<o.AuthorizationServer> {
-    let cached = asCache.get(p.id);
-    if (!cached) {
-      cached = discover(p);
-      asCache.set(p.id, cached);
-      cached.catch(() => asCache.delete(p.id));
-    }
-    return cached;
-  }
-  async function discover(p: OAuthProvider): Promise<o.AuthorizationServer> {
-    if (p.type === "oauth2") {
-      return {
-        issuer: new URL(p.tokenEndpoint!).origin,
-        authorization_endpoint: p.authorizationEndpoint!,
-        token_endpoint: p.tokenEndpoint!,
-      };
-    }
-    const issuer = new URL(p.issuer!);
-    const res = await o.discoveryRequest(issuer, { algorithm: "oidc", ...(httpOptions() as object) });
-    if (isMultiTenantMicrosoftIssuer(p.issuer)) {
-      // Discovery for the multi-tenant endpoints advertises a literal "{tenantid}" template issuer.
-      // Require exactly that template; the real issuer is derived per token (see tenantServer).
-      if (res.status !== 200) throw new AuthloomError("OAUTH_ERROR", "OIDC discovery failed");
-      const doc = (await res.json()) as o.AuthorizationServer;
-      if (doc.issuer !== MS_TEMPLATE_ISSUER) throw new AuthloomError("OAUTH_ERROR", "Unexpected issuer in discovery document");
-      return doc;
-    }
-    return o.processDiscoveryResponse(issuer, res);
-  }
-
-  /** Multi-tenant Entra only: pin the expected issuer to the tenant in the token, which must be a GUID. */
-  function tenantServer(as: o.AuthorizationServer, tid: unknown): o.AuthorizationServer {
-    if (typeof tid !== "string" || !GUID.test(tid)) throw new AuthloomError("OAUTH_ERROR", "ID token has no valid tenant id");
-    return { ...as, issuer: `${MICROSOFT_LOGIN_HOST}/${tid.toLowerCase()}/v2.0` };
-  }
-
-  const jwksCache = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
-  function jwksFor(p: OAuthProvider, as: o.AuthorizationServer) {
-    let jwks = jwksCache.get(p.id);
-    if (!jwks) {
-      if (!as.jwks_uri) throw new AuthloomError("OAUTH_ERROR", "Provider has no jwks_uri");
-      jwks = createRemoteJWKSet(new URL(as.jwks_uri), fetchImpl ? { [joseCustomFetch]: fetchImpl as never } : {});
-      jwksCache.set(p.id, jwks);
-    }
-    return jwks;
-  }
-
-  const clientFor = (p: OAuthProvider): o.Client => ({ client_id: p.config.clientId });
-  const clientAuthFor = (p: OAuthProvider): o.ClientAuth =>
-    p.config.clientSecret ? o.ClientSecretPost(p.config.clientSecret) : o.None();
-
-  function scopesFor(p: OAuthProvider): string {
-    return [...new Set([...p.defaultScopes, ...(p.config.scopes ?? [])])].join(" ");
-  }
-
   async function createAuthorizationRequest(providerId: string): Promise<AuthorizationRequest> {
-    const p = getProvider(providerId);
-    try {
-      const as = await getServer(p);
-      if (!as.authorization_endpoint) throw new AuthloomError("OAUTH_ERROR", "Provider has no authorization endpoint");
-      const codeVerifier = o.generateRandomCodeVerifier();
-      const state = o.generateRandomState();
-      const nonce = p.type === "oidc" ? o.generateRandomNonce() : null;
-      const url = new URL(as.authorization_endpoint);
-      // Provider-specific extras go first so they can never override the security parameters.
-      for (const [k, v] of Object.entries(p.authorizationParams ?? {})) url.searchParams.set(k, v);
-      url.searchParams.set("client_id", p.config.clientId);
-      url.searchParams.set("redirect_uri", p.config.redirectUri);
-      url.searchParams.set("response_type", "code");
-      url.searchParams.set("scope", scopesFor(p));
-      url.searchParams.set("state", state);
-      url.searchParams.set("code_challenge", await o.calculatePKCECodeChallenge(codeVerifier));
-      url.searchParams.set("code_challenge_method", "S256");
-      if (nonce) url.searchParams.set("nonce", nonce);
-      return { url: url.toString(), state, codeVerifier, nonce };
-    } catch (err) {
-      throw toError(err, p);
-    }
-  }
-
-  async function claimsToProfile(
-    p: OAuthProvider,
-    as: o.AuthorizationServer,
-    claims: o.IDToken,
-    tokens: o.TokenEndpointResponse,
-  ): Promise<OAuthProfile> {
-    let data: Record<string, unknown> = { ...claims };
-    if (!str(data.email) && as.userinfo_endpoint && tokens.access_token) {
-      const res = await o.userInfoRequest(as, clientFor(p), tokens.access_token, httpOptions());
-      const info = await o.processUserInfoResponse(as, clientFor(p), claims.sub, res);
-      data = { ...info, ...data, email: info.email, email_verified: info.email_verified };
-    }
-    const fromMicrosoft = !!as.issuer.startsWith(`${MICROSOFT_LOGIN_HOST}/`);
-    const email = str(data.email);
-    return {
-      id: claims.sub,
-      email,
-      // Entra's `email` claim is not proof of ownership: only xms_edov (or an explicit email_verified) counts.
-      emailVerified: !!email && (truthy(data.email_verified) || (fromMicrosoft && truthy(data.xms_edov))),
-      name: str(data.name),
-      image: str(data.picture),
-      raw: data,
-    };
+    return protocol.createAuthorizationRequest(getProvider(providerId));
   }
 
   /** Completes the code exchange and returns the validated profile + tokens. */
   async function exchange(p: OAuthProvider, input: OAuthCallbackInput): Promise<Exchange> {
-    try {
-      if (!input || typeof input.expectedState !== "string" || !input.expectedState) {
-        throw new AuthloomError("OAUTH_ERROR", "Missing expected state");
-      }
-      if (typeof input.codeVerifier !== "string" || !input.codeVerifier) {
-        throw new AuthloomError("OAUTH_ERROR", "Missing code verifier");
-      }
-      const isOidc = p.type === "oidc";
-      if (isOidc && !input.nonce) throw new AuthloomError("OAUTH_ERROR", "Missing nonce");
-
-      let as = await getServer(p);
-      const client = clientFor(p);
-      let callback: URL;
-      try {
-        callback = new URL(input.callbackUrl);
-      } catch {
-        throw new AuthloomError("OAUTH_ERROR", "Invalid callback URL");
-      }
-
-      const multiTenant = isMultiTenantMicrosoftIssuer(p.issuer);
-      if (multiTenant) {
-        const iss = callback.searchParams.get("iss");
-        if (iss !== null) {
-          if (!ISS_PARAM.test(iss)) throw new AuthloomError("OAUTH_ERROR", "Unexpected issuer in callback");
-          as = { ...as, issuer: iss.toLowerCase() };
-        }
-      }
-      const params = o.validateAuthResponse(as, client, callback, input.expectedState);
-
-      const response = await o.authorizationCodeGrantRequest(
-        as,
-        client,
-        clientAuthFor(p),
-        params,
-        p.config.redirectUri,
-        input.codeVerifier,
-        httpOptions(),
-      );
-
-      if (multiTenant) {
-        let tid: unknown;
-        try {
-          const body = (await response.clone().json()) as { id_token?: unknown };
-          // Unverified peek, used only to pick the expected issuer. The signed iss must equal it.
-          tid = typeof body.id_token === "string" ? decodeJwt(body.id_token).tid : undefined;
-        } catch {
-          tid = undefined;
-        }
-        as = tenantServer(await getServer(p), tid);
-      }
-
-      const result = await o.processAuthorizationCodeResponse(as, client, response, {
-        expectedNonce: isOidc ? input.nonce! : o.expectNoNonce,
-        requireIdToken: isOidc,
-      });
-
-      const tokens: OAuthTokens = {
-        accessToken: result.access_token,
-        refreshToken: result.refresh_token ?? null,
-        idToken: result.id_token ?? null,
-        expiresAt: typeof result.expires_in === "number" ? new Date(now().getTime() + result.expires_in * 1000) : null,
-        scope: result.scope ?? null,
-      };
-
-      let profile: OAuthProfile;
-      if (isOidc) {
-        const claims = o.getValidatedIdTokenClaims(result);
-        if (!claims || !claims.sub || !tokens.idToken) throw new AuthloomError("OAUTH_ERROR", "ID token missing");
-        // oauth4webapi trusts the TLS channel for the ID token signature; verify it against the JWKS as well.
-        const algs = (as.id_token_signing_alg_values_supported ?? ["RS256"]).filter((a) => ASYMMETRIC_ALGS.test(a));
-        await jwtVerify(tokens.idToken, jwksFor(p, as), {
-          issuer: as.issuer,
-          audience: p.config.clientId,
-          algorithms: algs,
-        });
-        profile = p.getProfile ? await p.getProfile(tokens, { fetch: doFetch }) : await claimsToProfile(p, as, claims, result);
-      } else {
-        profile = await p.getProfile!(tokens, { fetch: doFetch });
-      }
-      if (!profile || typeof profile.id !== "string" || !profile.id) throw new AuthloomError("OAUTH_ERROR", "Provider returned no user id");
-      return { profile, tokens };
-    } catch (err) {
-      throw toError(err, p);
-    }
+    return protocol.exchange(p, input);
   }
 
   // Provider tokens are encrypted at rest (versioned AES-256-GCM tokens, optionally envelope-encrypted via `kms`). The ID token is not persisted.

@@ -109,7 +109,8 @@ export function createDiscover(internals: AuthloomInternals): (email: string) =>
     const normalized = normalizeEmail(email);
     if (!isValidEmail(normalized)) return null;
     const claim = await internals.adapter.getVerifiedTenantDomain(emailDomain(normalized));
-    // SSO connections do not exist yet, so there is never one to route to.
-    return claim ? { tenantId: claim.tenantId, ssoConnectionId: null } : null;
+    if (!claim) return null;
+    const connection = (await internals.adapter.listSsoConnections(claim.tenantId)).find((c) => c.enabled);
+    return { tenantId: claim.tenantId, ssoConnectionId: connection?.id ?? null };
   };
 }

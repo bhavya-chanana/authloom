@@ -5,12 +5,12 @@ import { AuthloomError } from "../errors.js";
 import type { AuthMethod, Json, Session, User, VerificationToken, VerificationTokenType } from "../types.js";
 import { addSeconds, DAY, toPublicUser, type AuthloomInternals } from "./context.js";
 import { normalizeEmail, parseEmail } from "./email.js";
-import { applyAutoJoin, assertSignUpAllowed } from "./org.js";
+import { applyAutoJoin, assertSignUpAllowed, assertSsoNotRequired, ssoConnectionRequiredFor } from "./org.js";
 import { checkPasswordPolicy, hashPassword, needsRehash, verifyDummy, verifyPassword } from "./password.js";
 
 const MAX_SIGNIN_PASSWORD_LENGTH = 1024;
 
-export type AuthApi = Omit<AuthloomTenant, "tenantId" | "issuer" | "rbac" | "mfa" | "magicLinks" | "passkeys" | "apiKeys" | "invitations" | "domains">;
+export type AuthApi = Omit<AuthloomTenant, "tenantId" | "issuer" | "rbac" | "mfa" | "magicLinks" | "passkeys" | "apiKeys" | "invitations" | "domains" | "sso">;
 
 export function createAuth(internals: AuthloomInternals, tenantId: string): AuthApi {
   const { adapter, config, now, emit, crypto } = internals;
@@ -124,6 +124,8 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
     async signUp(input, ctx = {}) {
       await internals.rateLimit("signUp", [ipKey("signUp", ctx.ip)], tenantId);
       const email = parseEmail(input.email);
+      // A password account at an SSO-enforced domain would be one the tenant never allows to sign in.
+      await assertSsoNotRequired(internals, tenantId, email);
       // Before the EMAIL_TAKEN lookup, so a closed tenant answers the same whether or not the address is registered.
       await assertSignUpAllowed(internals, tenantId, email, "password");
       await checkPasswordPolicy(input.password, config.password);
@@ -171,6 +173,12 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
         await emit({ type: "user.sign_in_failed", tenantId, email, reason, ctx });
         throw new AuthloomError("INVALID_CREDENTIALS", "Invalid email or password");
       };
+      // Before any password work, so the answer cannot depend on whether the account exists or the password was right.
+      const ssoConnection = await ssoConnectionRequiredFor(internals, tenantId, email);
+      if (ssoConnection) {
+        await emit({ type: "user.sign_in_failed", tenantId, email, reason: "sso_required", ctx });
+        throw new AuthloomError("SSO_REQUIRED", "Single sign-on is required for this email address", { connectionId: ssoConnection });
+      }
       const password = input.password;
       if (typeof password !== "string" || password.length > MAX_SIGNIN_PASSWORD_LENGTH) {
         return fail("bad_input");
@@ -328,6 +336,8 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
       if (!hooks.sendPasswordResetEmail) throw new AuthloomError("CONFIG_ERROR", "hooks.sendPasswordResetEmail is not configured");
       const normalized = normalizeEmail(typeof email === "string" ? email : "");
       await internals.rateLimit("passwordReset", [ipKey("passwordReset", ctx.ip), emailKey("passwordReset", normalized)], tenantId);
+      // Silent like every other no-op here: SSO users get no reset mail, because a password must not be (re)set for them.
+      if (await ssoConnectionRequiredFor(internals, tenantId, normalized)) return;
       const user = await adapter.getUserByEmail(tenantId, normalized);
       if (!user || user.disabledAt) return;
       const token = await createVerification(user.id, "password_reset", resetTtl);
@@ -342,6 +352,8 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
       const user = await findUser(row.identifier);
       if (!user) throw new AuthloomError("INVALID_TOKEN", "Invalid token");
       if (user.disabledAt) throw new AuthloomError("USER_DISABLED", "Account disabled");
+      // A reset token issued before SSO was enforced must not set a password afterwards.
+      await assertSsoNotRequired(internals, tenantId, user.email);
       const t = now();
       const updated = await adapter.updateUser(user.id, {
         passwordHash: await hashPassword(newPassword),
@@ -357,6 +369,7 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
 
     async changePassword(userId, currentPassword, newPassword, opts) {
       const user = await requireUser(userId);
+      await assertSsoNotRequired(internals, tenantId, user.email);
       if (
         !user.passwordHash ||
         typeof currentPassword !== "string" ||
@@ -373,6 +386,7 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
 
     async setPassword(userId, newPassword) {
       const user = await requireUser(userId);
+      await assertSsoNotRequired(internals, tenantId, user.email);
       if (user.passwordHash) throw new AuthloomError("INVALID_REQUEST", "A password is already set; use changePassword");
       await checkPasswordPolicy(newPassword, config.password);
       await adapter.updateUser(userId, { passwordHash: await hashPassword(newPassword), updatedAt: now() });

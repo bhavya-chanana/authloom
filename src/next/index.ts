@@ -28,6 +28,8 @@
  *   Bearer token passes). The own origin comes from `req.url`.
  * - Step-up: MFA enroll/remove/regenerate and /password/set need a session whose amr has "otp"/"hwk" or one
  *   younger than 10 minutes, else 403 REAUTH_REQUIRED.
+ * - Enterprise SSO: `GET {basePath}/sso/:connectionId` and `.../callback` (set `sso.baseUrl` to your public origin plus
+ *   basePath, or the callback is derived from the request URL). Results go to `oauthRedirect` like OAuth logins.
  * - OIDC provider: with `provider`, the endpoints live under basePath at `/` (default tenant) and
  *   `/t/:tenantId`; the issuer URL must therefore be your origin + basePath. OAuth2 token/userinfo/revoke/
  *   introspect skip the Origin check; token/userinfo/jwks/discovery send `Access-Control-Allow-Origin: *`.

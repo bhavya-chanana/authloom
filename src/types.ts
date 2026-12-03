@@ -3,7 +3,7 @@
 export type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 
 /** How a user authenticated (subset of RFC 8176 values). */
-export type AuthMethod = "pwd" | "otp" | "hwk" | "email" | "oauth";
+export type AuthMethod = "pwd" | "otp" | "hwk" | "email" | "oauth" | "sso";
 
 /** Who may create an account in a tenant. Invitations are always allowed. */
 export type SignUpPolicy = "open" | "invite-only" | "domain";
@@ -14,8 +14,8 @@ export interface TenantSettings {
   /** Lowercase hostnames. With the `domain` policy, emails at these domains (or at a domain verified to the tenant) may sign up. */
   allowedDomains: string[];
   /**
-   * Require SSO for the tenant. Stored and validated now; it is enforced once a tenant has an SSO
-   * connection (the SSO feature), so today it has no effect on sign-in.
+   * Require SSO for the tenant's verified domains. Enforced only while the tenant has at least one enabled SSO
+   * connection: then users whose email is at a verified domain of the tenant cannot use a password or a magic link.
    */
   enforceSso: boolean;
   /** Give users at a verified domain of the tenant these roles when their email gets verified. */
@@ -298,6 +298,32 @@ export interface TenantDomain {
   verifiedAt: Date | null;
   createdAt: Date;
 }
+
+/** An enterprise identity provider a tenant signs its users in with. Only OIDC exists; SAML is planned with the same shape. */
+export interface SsoConnection {
+  id: string;
+  tenantId: string;
+  type: "oidc";
+  /** Shown to admins and login pages. */
+  name: string;
+  /** The OIDC issuer URL. Immutable: subject ids are only unique per issuer. */
+  issuer: string;
+  clientId: string;
+  /** Encrypted at rest (secret box purpose "sso-client", bound to the connection id). Adapters store it opaquely. Null for a public (PKCE only) client. */
+  clientSecret: string | null;
+  /** Always contains "openid". */
+  scopes: string[];
+  /** How the client secret is sent to the token endpoint. Ignored when there is no secret (public client). */
+  tokenEndpointAuthMethod: SsoTokenEndpointAuthMethod;
+  enabled: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export type SsoTokenEndpointAuthMethod = "client_secret_basic" | "client_secret_post";
+
+/** SsoConnection shape returned by public core APIs: never includes the client secret, only whether there is one. */
+export type PublicSsoConnection = Omit<SsoConnection, "clientSecret"> & { hasClientSecret: boolean };
 
 /** Request metadata passed from framework adapters into core. */
 export interface RequestContext {

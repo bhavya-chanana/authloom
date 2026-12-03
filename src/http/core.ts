@@ -5,7 +5,7 @@
  * returned `HttpResult` (status, headers, Set-Cookie list, JSON / HTML body) back. All routing, CSRF,
  * cookie, MFA, passkey and OIDC-provider logic lives here once.
  */
-import type { AccessTokenClaims, Authloom, AuthloomTenant, SignInResult } from "../config.js";
+import type { AccessTokenClaims, Authloom, AuthloomTenant, SignInResult, SsoAuthorizationState } from "../config.js";
 import { AuthloomError, isAuthloomError } from "../errors.js";
 import type { OAuth } from "../oauth/types.js";
 import type { EndpointRequest, EndpointResponse, Provider, ProviderSessionInfo, ProviderTenant } from "../provider/types.js";
@@ -72,7 +72,15 @@ export interface CoreOptions {
   cookie?: SessionCookieOptions;
   allowedOrigins?: string[];
   routes?: { tokens?: boolean };
+  /** Where to send the browser after OAuth and SSO logins (SSO shares this with OAuth). */
   oauthRedirect?: { success: string; failure: string };
+  /**
+   * Enterprise SSO routes (`GET /sso/:connectionId` and `/sso/:connectionId/callback`) are always available.
+   * `baseUrl` is the public URL where this handler is mounted, e.g. "https://app.example.com/api/auth": the
+   * callback registered with each identity provider is `${baseUrl}/sso/<connectionId>/callback`. Without it the
+   * callback is derived from the request URL (so behind a proxy make sure the adapter sees the public origin).
+   */
+  sso?: { baseUrl?: string };
 }
 
 export interface Core {
@@ -99,6 +107,7 @@ export interface Core {
 
 const OAUTH_COOKIE = "authloom.oauth";
 const OAUTH_COOKIE_TTL = 600;
+const SSO_COOKIE = "authloom.sso";
 /** Step-up window: sessions younger than this may manage MFA factors without a strong factor. */
 export const RECENT_SESSION_SECONDS = 600;
 
@@ -193,6 +202,16 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
   const successUrl = options.oauthRedirect?.success ?? "/";
   const failureUrl = options.oauthRedirect?.failure ?? "/?error=oauth";
   const tokensEnabled = options.routes?.tokens ?? true;
+  let ssoBaseUrl: string | null = null;
+  if (options.sso?.baseUrl !== undefined) {
+    try {
+      const u = new URL(options.sso.baseUrl);
+      if (!/^https?:$/.test(u.protocol) || u.search || u.hash || u.username || u.password) throw new Error("bad");
+      ssoBaseUrl = u.href.replace(/\/+$/, "");
+    } catch {
+      throw new AuthloomError("CONFIG_ERROR", "authloom: `sso.baseUrl` must be an absolute http(s) URL without credentials, query or fragment");
+    }
+  }
 
   const authFor = (tenantId: string | undefined): AuthloomTenant => (tenantId ? auth.tenant(tenantId) : auth);
   const sessAttrs = (maxAge: number): CookieAttrs => ({
@@ -542,6 +561,61 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
         return redirect(successUrl);
       } catch (e) {
         return failRedirect(c, isAuthloomError(e) ? e.code : "OAUTH_ERROR");
+      }
+    });
+  }
+
+  // ---- Enterprise SSO (per tenant OIDC connections) ----
+  {
+    /** The callback registered with the identity provider: `${baseUrl}/sso/:id/callback`, or this request's URL plus `/callback`. */
+    const ssoRedirectUri = (c: Ctx, connectionId: string): string => {
+      if (ssoBaseUrl) return `${ssoBaseUrl}/sso/${encodeURIComponent(connectionId)}/callback`;
+      const u = new URL(c.req.url);
+      u.search = "";
+      u.hash = "";
+      u.pathname = `${u.pathname.replace(/\/+$/, "")}/callback`;
+      return u.toString();
+    };
+    const ssoFail = (c: Ctx, code: string): HttpResult => {
+      c.cookies.push(serializeCookie(SSO_COOKIE, "", oauthAttrs(0)));
+      return redirect(relOrAbs(failureUrl, (u) => u.searchParams.set("error", code)));
+    };
+
+    get("/sso/:connectionId", async (c) => {
+      const connectionId = c.params.connectionId!;
+      // An unknown, other-tenant or disabled connection answers 404 SSO_CONNECTION_NOT_FOUND.
+      const r = await c.auth.sso.authorizationUrl(connectionId, { redirectUri: ssoRedirectUri(c, connectionId) });
+      const value = await signJson(secret, {
+        tid: c.auth.tenantId,
+        connectionId,
+        state: r.state,
+        exp: Date.now() + OAUTH_COOKIE_TTL * 1000,
+      });
+      c.cookies.push(serializeCookie(SSO_COOKIE, value, oauthAttrs(OAUTH_COOKIE_TTL)));
+      return redirect(r.url);
+    });
+
+    get("/sso/:connectionId/callback", async (c) => {
+      const connectionId = c.params.connectionId!;
+      try {
+        const raw = parseCookies(c.req.header("cookie"))[SSO_COOKIE];
+        if (!raw) throw new AuthloomError("OAUTH_ERROR", "Missing SSO state");
+        const data = (await verifyJson(secret, raw)) as Record<string, unknown> | null;
+        if (!isObj(data)) throw new AuthloomError("OAUTH_ERROR", "Bad SSO state signature");
+        // The cookie is bound to the tenant and connection that started the login.
+        if (data.tid !== c.auth.tenantId || data.connectionId !== connectionId || !isObj(data.state) || typeof data.exp !== "number" || data.exp < Date.now()) {
+          throw new AuthloomError("OAUTH_ERROR", "Invalid or expired SSO state");
+        }
+        const r = await c.auth.sso.callback(connectionId, { callbackUrl: c.req.url, state: data.state as unknown as SsoAuthorizationState }, rctx(c));
+        c.cookies.push(serializeCookie(SSO_COOKIE, "", oauthAttrs(0)));
+        if (r.mfaRequired) {
+          // No cookie yet: hand the mfaToken to the app, which finishes with POST /mfa/verify.
+          return redirect(relOrAbs(successUrl, (u) => u.searchParams.set("mfa", r.mfaToken)));
+        }
+        setSession(c.cookies, r.sessionToken, r.session);
+        return redirect(successUrl);
+      } catch (e) {
+        return ssoFail(c, isAuthloomError(e) ? e.code : "OAUTH_ERROR");
       }
     });
   }

@@ -17,7 +17,8 @@ export class HttpError extends Error {
 export interface ErrorResponse {
   status: number;
   headers: Record<string, string>;
-  body: { error: { code: string; message: string } };
+  /** `connectionId` is only set for SSO_REQUIRED: where the login page should send the user. */
+  body: { error: { code: string; message: string; connectionId?: string } };
 }
 
 /** AuthloomError -> its status (+ Retry-After for RATE_LIMITED); HttpError as-is; anything else is a leak-free 500. */
@@ -28,7 +29,12 @@ export function errorResponse(err: unknown): ErrorResponse {
     if (err.code === "RATE_LIMITED" && typeof ra === "number") headers["Retry-After"] = String(Math.ceil(ra));
     if (err.code === "INVALID_API_KEY") headers["WWW-Authenticate"] = BEARER_CHALLENGE;
     if (err.code === "INSUFFICIENT_SCOPE") headers["WWW-Authenticate"] = `${BEARER_CHALLENGE}, error="insufficient_scope"`;
-    return { status: errorStatus[err.code], headers, body: { error: { code: err.code, message: err.message } } };
+    const connectionId = err.code === "SSO_REQUIRED" ? err.details?.connectionId : undefined;
+    return {
+      status: errorStatus[err.code],
+      headers,
+      body: { error: { code: err.code, message: err.message, ...(typeof connectionId === "string" ? { connectionId } : {}) } },
+    };
   }
   if (err instanceof HttpError) {
     return { status: err.status, headers: { ...err.headers }, body: { error: { code: err.code, message: err.message } } };

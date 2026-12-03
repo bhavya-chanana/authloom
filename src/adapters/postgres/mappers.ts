@@ -16,6 +16,7 @@ import type {
   RefreshToken,
   Role,
   Session,
+  SsoConnection,
   Tenant,
   TenantDomain,
   User,
@@ -248,6 +249,21 @@ export const mapInvitation = (r: Row): Invitation => ({
   acceptedUserId: str(r.accepted_user_id),
   revokedAt: date(r.revoked_at),
   createdAt: r.created_at as Date,
+});
+
+export const mapSsoConnection = (r: Row): SsoConnection => ({
+  id: r.id as string,
+  tenantId: r.tenant_id as string,
+  type: r.type as SsoConnection["type"],
+  name: r.name as string,
+  issuer: r.issuer as string,
+  clientId: r.client_id as string,
+  clientSecret: str(r.client_secret),
+  scopes: strs(r.scopes),
+  tokenEndpointAuthMethod: r.token_endpoint_auth_method as SsoConnection["tokenEndpointAuthMethod"],
+  enabled: r.enabled as boolean,
+  createdAt: r.created_at as Date,
+  updatedAt: r.updated_at as Date,
 });
 
 export const mapTenantDomain = (r: Row): TenantDomain => ({
