@@ -1,6 +1,6 @@
 import { memoryAdapter } from "../../src/adapters/memory/index.js";
 import { createAuthloom, generateKeyPairPem } from "../../src/index.js";
-import type { AuthloomConfig, AuthloomEvent, SessionResult, SignInResult } from "../../src/index.js";
+import type { AuthloomConfig, AuthloomEvent, PublicInvitation, SessionResult, SignInResult } from "../../src/index.js";
 
 export const PW = "correct horse battery";
 export const DAY = 86_400_000;
@@ -12,6 +12,7 @@ export function setup(over: Partial<AuthloomConfig> = {}) {
   const events: AuthloomEvent[] = [];
   const magic: { tenantId: string; email: string; token: string; hasUser: boolean }[] = [];
   const mails: { kind: string; tenantId: string; email: string; token: string }[] = [];
+  const invites: { tenantId: string; invitation: PublicInvitation; token: string }[] = [];
   const adapter = memoryAdapter();
   const auth = createAuthloom({
     adapter,
@@ -22,10 +23,11 @@ export function setup(over: Partial<AuthloomConfig> = {}) {
       sendVerificationEmail: ({ tenantId, user, token }) => void mails.push({ kind: "verify", tenantId, email: user.email, token }),
       sendPasswordResetEmail: ({ tenantId, user, token }) => void mails.push({ kind: "reset", tenantId, email: user.email, token }),
       sendMagicLink: ({ tenantId, email, user, token }) => void magic.push({ tenantId, email, token, hasUser: !!user }),
+      sendInvitation: ({ tenantId, invitation, token }) => void invites.push({ tenantId, invitation, token }),
     },
     ...over,
   });
-  return { auth, adapter, clock, events, mails, magic };
+  return { auth, adapter, clock, events, mails, magic, invites };
 }
 
 export const code = (p: Promise<unknown>) => p.then(() => "ok", (e: { code?: string }) => e.code);

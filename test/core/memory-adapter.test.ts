@@ -6,7 +6,7 @@ import type { Session, User } from "../../src/types.js";
 // The shared conformance suite (test/conformance) covers the full contract; these are quick sanity checks.
 const d = new Date("2026-01-01T00:00:00Z");
 const user = (id: string, email: string, tenantId = "t1"): User => ({
-  id, tenantId, email, emailVerifiedAt: null, passwordHash: "h", name: null, image: null, metadata: {}, mfaEnabled: false, disabledAt: null, createdAt: d, updatedAt: d,
+  id, tenantId, email, emailVerifiedAt: null, passwordHash: "h", name: null, image: null, metadata: {}, mfaEnabled: false, disabledAt: null, externalId: null, createdAt: d, updatedAt: d,
 });
 const session = (id: string, userId = "1", tokenHash = id): Session => ({
   id, userId, tenantId: "t1", tokenHash, amr: ["pwd"], expiresAt: d, lastUsedAt: d, ip: null, userAgent: null, createdAt: d,

@@ -172,6 +172,8 @@ describe("mfa", () => {
   it("magic link and OAuth-style email sign-ins hit the challenge; passkey (hwk) does not", async () => {
     const s = mk();
     const { u, enr } = await enabledUser(s);
+    // verified: a magic link on an unverified account clears its factors instead (see magic-links tests)
+    await s.adapter.updateUser(u.id, { emailVerifiedAt: s.clock.now() });
     await s.auth.magicLinks.request("a@b.co");
     const r = await s.auth.magicLinks.verify(s.magic[0]!.token);
     expect(r.mfaRequired).toBe(true);

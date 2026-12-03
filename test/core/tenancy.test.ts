@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { decodeJwt } from "jose";
 import { sha256Hex } from "../../src/core/crypto.js";
+import { defaultTenantSettings } from "../../src/settings.js";
 import { code, ok, PW, setup } from "./helpers.js";
 
 async function twoTenants() {
@@ -121,7 +122,7 @@ describe("tenant admin", () => {
     expect(await s.auth.tenants.get("default")).toMatchObject({ id: "default", name: "Default" });
     // idempotent with a pre-existing default tenant
     const s2 = setup();
-    await s2.adapter.createTenant({ id: "default", name: "Mine", metadata: {}, createdAt: new Date(), updatedAt: new Date() });
+    await s2.adapter.createTenant({ id: "default", name: "Mine", metadata: {}, settings: defaultTenantSettings(), createdAt: new Date(), updatedAt: new Date() });
     await s2.auth.signUp({ email: "a@b.co", password: PW });
     expect((await s2.auth.tenants.get("default"))?.name).toBe("Mine");
   });

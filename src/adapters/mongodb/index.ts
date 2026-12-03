@@ -7,6 +7,7 @@ import {
   authCodeDoc,
   clientDoc,
   copy,
+  invitationDoc,
   type Doc,
   type Row,
   isDuplicateKey,
@@ -15,6 +16,7 @@ import {
   mapAuthCode,
   mapClient,
   mapConsent,
+  mapInvitation,
   mapMfaFactor,
   mapPasskey,
   mapRecoveryCode,
@@ -22,6 +24,7 @@ import {
   mapRole,
   mapSession,
   mapTenant,
+  mapTenantDomain,
   mapUser,
   mapUserRole,
   mapVerification,
@@ -33,6 +36,7 @@ import {
   roleDoc,
   sessionDoc,
   tenantDoc,
+  tenantDomainDoc,
   userDoc,
   userRoleDoc,
   verificationDoc,
@@ -69,10 +73,17 @@ const COLLECTIONS = [
   "authorization_codes",
   "consents",
   "api_keys",
+  "invitations",
+  "tenant_domains",
 ] as const;
 type CollectionName = (typeof COLLECTIONS)[number];
 
-const idx = (name: string, key: Record<string, 1>, unique = false): IndexDescription => ({ name, key, unique });
+const idx = (name: string, key: Record<string, 1>, unique = false, partialFilterExpression?: Record<string, unknown>): IndexDescription => ({
+  name,
+  key,
+  unique,
+  ...(partialFilterExpression ? { partialFilterExpression } : {}),
+});
 
 /** Index definitions. Unique index names are mapped to conflict fields in mappers.ts (INDEX_FIELDS). */
 const INDEXES: Record<CollectionName, IndexDescription[]> = {
@@ -81,6 +92,8 @@ const INDEXES: Record<CollectionName, IndexDescription[]> = {
     idx("uq_users_tenant_email", { tenantId: 1, email: 1 }, true),
     // keyset pagination: WHERE tenantId = ? AND _id > ? ORDER BY _id
     idx("users_tenant_id", { tenantId: 1, _id: 1 }),
+    // externalId is unique per tenant only while it is a string (null / absent are not indexed).
+    idx("uq_users_tenant_external_id", { tenantId: 1, externalId: 1 }, true, { externalId: { $type: "string" } }),
   ],
   accounts: [
     idx("uq_accounts_provider", { tenantId: 1, provider: 1, providerAccountId: 1 }, true),
@@ -121,6 +134,19 @@ const INDEXES: Record<CollectionName, IndexDescription[]> = {
   ],
   consents: [idx("uq_consents_user_client", { userId: 1, clientId: 1 }, true), idx("consents_client", { clientId: 1 })],
   api_keys: [idx("uq_api_keys_public_id", { publicId: 1 }, true), idx("api_keys_tenant", { tenantId: 1 }), idx("api_keys_user", { userId: 1 })],
+  invitations: [
+    idx("uq_invitations_token_hash", { tokenHash: 1 }, true),
+    idx("invitations_tenant_email", { tenantId: 1, email: 1 }),
+    // One open (not accepted, not revoked) invitation per tenant and email.
+    idx("uq_invitations_open_email", { tenantId: 1, email: 1 }, true, { acceptedAt: { $type: "null" }, revokedAt: { $type: "null" } }),
+    idx("invitations_invited_by", { invitedBy: 1 }),
+    idx("invitations_accepted_user", { acceptedUserId: 1 }),
+  ],
+  tenant_domains: [
+    idx("uq_tenant_domains_tenant_domain", { tenantId: 1, domain: 1 }, true),
+    // A domain is verified by at most one tenant in the deployment; pending claims may overlap.
+    idx("uq_tenant_domains_verified_domain", { domain: 1 }, true, { verifiedAt: { $type: "date" } }),
+  ],
 };
 
 const CHUNK = 1000;
@@ -153,6 +179,8 @@ export function mongodbAdapter(opts: MongodbAdapterOptions): DatabaseAdapter {
   const authCodes = C("authorization_codes");
   const consents = C("consents");
   const apiKeys = C("api_keys");
+  const invitations = C("invitations");
+  const tenantDomains = C("tenant_domains");
 
   /** Insert a document, translating duplicate-key errors. Returns the mapped stored record. */
   const create = async <R>(col: Collection<Doc>, doc: Doc, map: (d: Row) => R, idField = "id"): Promise<R> => {
@@ -262,7 +290,7 @@ export function mongodbAdapter(opts: MongodbAdapterOptions): DatabaseAdapter {
     createTenant: (t) => create(tenants, tenantDoc(t), mapTenant),
     getTenant: (id) => getOne(tenants, { _id: id }, mapTenant),
     listTenants: () => list(tenants, {}, mapTenant),
-    updateTenant: (id, patch) => update(tenants, id, patch, ["name", "metadata", "updatedAt"], mapTenant),
+    updateTenant: (id, patch) => update(tenants, id, patch, ["name", "metadata", "settings", "updatedAt"], mapTenant),
     /**
      * Cascade, dependents first (no foreign keys in Mongo). Not atomic: a crash midway leaves a
      * partially deleted tenant that a retry of deleteTenant finishes.
@@ -283,7 +311,7 @@ export function mongodbAdapter(opts: MongodbAdapterOptions): DatabaseAdapter {
       await deleteIn(authCodes, "userId", userIds);
       await deleteIn(authCodes, "clientId", clientIds);
       await deleteIn(refreshTokens, "clientId", clientIds);
-      for (const col of [apiKeys, passkeys, authCodes, refreshTokens, sessions, accounts, verificationTokens, clients, roles, users]) {
+      for (const col of [apiKeys, invitations, tenantDomains, passkeys, authCodes, refreshTokens, sessions, accounts, verificationTokens, clients, roles, users]) {
         await col.deleteMany({ tenantId: id });
       }
       await tenants.deleteOne({ _id: id });
@@ -293,12 +321,22 @@ export function mongodbAdapter(opts: MongodbAdapterOptions): DatabaseAdapter {
     createUser: (u) => create(users, userDoc(u), mapUser),
     getUserById: (id) => getOne(users, { _id: id }, mapUser),
     getUserByEmail: (tenantId, email) => getOne(users, { tenantId, email }, mapUser),
+    getUserByExternalId: (tenantId, externalId) => getOne(users, { tenantId, externalId }, mapUser),
     updateUser: (id, patch) =>
-      update(users, id, patch, ["email", "emailVerifiedAt", "passwordHash", "name", "image", "metadata", "mfaEnabled", "disabledAt", "updatedAt"], mapUser),
+      update(
+        users,
+        id,
+        patch,
+        ["email", "emailVerifiedAt", "passwordHash", "name", "image", "metadata", "mfaEnabled", "disabledAt", "externalId", "updatedAt"],
+        mapUser,
+      ),
     async deleteUser(id) {
       for (const col of [accounts, sessions, refreshTokens, userRoles, mfaFactors, recoveryCodes, passkeys, authCodes, consents, apiKeys]) {
         await col.deleteMany({ userId: id });
       }
+      // Invitations outlive the people they point at; the references are cleared (as ON DELETE SET NULL would).
+      await invitations.updateMany({ invitedBy: id }, { $set: { invitedBy: null } });
+      await invitations.updateMany({ acceptedUserId: id }, { $set: { acceptedUserId: null } });
       await users.deleteOne({ _id: id });
     },
     // Ordered by _id so `after` ($gt) is a stable keyset cursor.
@@ -484,6 +522,9 @@ export function mongodbAdapter(opts: MongodbAdapterOptions): DatabaseAdapter {
       );
       return d ? mapAuthCode(d) : null;
     },
+    async invalidateAuthorizationCodesByUser(userId, usedAt) {
+      return (await authCodes.updateMany({ userId, usedAt: null }, { $set: { usedAt: new Date(usedAt) } })).modifiedCount;
+    },
     async deleteExpiredAuthorizationCodes(now) {
       return (await authCodes.deleteMany({ expiresAt: { $lte: now } })).deletedCount;
     },
@@ -528,6 +569,61 @@ export function mongodbAdapter(opts: MongodbAdapterOptions): DatabaseAdapter {
     async revokeApiKey(id, revokedAt) {
       await apiKeys.updateOne({ _id: id, revokedAt: null }, { $set: { revokedAt: new Date(revokedAt) } });
       return getOne(apiKeys, { _id: id }, mapApiKey);
+    },
+
+    // ── invitations
+    createInvitation: (i) => create(invitations, invitationDoc(i), mapInvitation),
+    getInvitation: (id) => getOne(invitations, { _id: id }, mapInvitation),
+    getInvitationByTokenHash: (tokenHash) => getOne(invitations, { tokenHash }, mapInvitation),
+    listInvitations: (tenantId, o) => list(invitations, o?.email !== undefined ? { tenantId, email: o.email } : { tenantId }, mapInvitation),
+    /** Single findOneAndUpdate: only the call that still sees the invitation open sets acceptedAt. */
+    async consumeInvitation(tokenHash, now) {
+      const d = await invitations.findOneAndUpdate(
+        { tokenHash, acceptedAt: null, revokedAt: null, expiresAt: { $gt: new Date(now) } },
+        { $set: { acceptedAt: new Date(now) } },
+        { returnDocument: "after" },
+      );
+      return d ? mapInvitation(d) : null;
+    },
+    async setInvitationAcceptedUser(id, userId) {
+      await invitations.updateOne({ _id: id, acceptedAt: { $ne: null }, acceptedUserId: null }, { $set: { acceptedUserId: userId } });
+    },
+    async rotateInvitation(id, tokenHash, expiresAt) {
+      try {
+        const d = await invitations.findOneAndUpdate(
+          { _id: id, acceptedAt: null, revokedAt: null },
+          { $set: { tokenHash, expiresAt: new Date(expiresAt) } },
+          { returnDocument: "after" },
+        );
+        return d ? mapInvitation(d) : null;
+      } catch (err) {
+        return rethrow(err);
+      }
+    },
+    /** Sets revokedAt only while the invitation is open (first revocation wins), then returns the stored document. */
+    async revokeInvitation(id, revokedAt) {
+      await invitations.updateOne({ _id: id, acceptedAt: null, revokedAt: null }, { $set: { revokedAt: new Date(revokedAt) } });
+      return getOne(invitations, { _id: id }, mapInvitation);
+    },
+
+    // ── verified domains
+    createTenantDomain: (d) => create(tenantDomains, tenantDomainDoc(d), mapTenantDomain),
+    getTenantDomain: (id) => getOne(tenantDomains, { _id: id }, mapTenantDomain),
+    getTenantDomainByName: (tenantId, domain) => getOne(tenantDomains, { tenantId, domain }, mapTenantDomain),
+    getVerifiedTenantDomain: (domain) => getOne(tenantDomains, { domain, verifiedAt: { $ne: null } }, mapTenantDomain),
+    listTenantDomains: (tenantId) => list(tenantDomains, { tenantId }, mapTenantDomain),
+    /** The partial unique index rejects a second verified claim of the same domain (duplicate key, mapped to a "domain" conflict). */
+    async markTenantDomainVerified(id, verifiedAt) {
+      try {
+        const d = await tenantDomains.findOneAndUpdate({ _id: id, verifiedAt: null }, { $set: { verifiedAt: new Date(verifiedAt) } }, { returnDocument: "after" });
+        if (d) return mapTenantDomain(d);
+      } catch (err) {
+        return rethrow(err);
+      }
+      return getOne(tenantDomains, { _id: id }, mapTenantDomain); // already verified (unchanged) or missing
+    },
+    async deleteTenantDomain(id) {
+      await tenantDomains.deleteOne({ _id: id });
     },
   };
 }

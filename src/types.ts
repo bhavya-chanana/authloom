@@ -5,12 +5,30 @@ export type Json = string | number | boolean | null | Json[] | { [key: string]: 
 /** How a user authenticated (subset of RFC 8176 values). */
 export type AuthMethod = "pwd" | "otp" | "hwk" | "email" | "oauth";
 
+/** Who may create an account in a tenant. Invitations are always allowed. */
+export type SignUpPolicy = "open" | "invite-only" | "domain";
+
+/** Per-tenant B2B settings. A tenant that never set any behaves as `open` with everything else off. */
+export interface TenantSettings {
+  signUpPolicy: SignUpPolicy;
+  /** Lowercase hostnames. With the `domain` policy, emails at these domains (or at a domain verified to the tenant) may sign up. */
+  allowedDomains: string[];
+  /**
+   * Require SSO for the tenant. Stored and validated now; it is enforced once a tenant has an SSO
+   * connection (the SSO feature), so today it has no effect on sign-in.
+   */
+  enforceSso: boolean;
+  /** Give users at a verified domain of the tenant these roles when their email gets verified. */
+  autoJoin: { enabled: boolean; roles: string[] };
+}
+
 /** An isolated pool of users, roles and clients. Every other record belongs to one tenant. */
 export interface Tenant {
   /** Slug-like id: /^[a-z0-9][a-z0-9_-]{0,62}$/. "default" always exists. */
   id: string;
   name: string;
   metadata: Record<string, Json>;
+  settings: TenantSettings;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -29,6 +47,8 @@ export interface User {
   /** True once a confirmed MFA factor exists. */
   mfaEnabled: boolean;
   disabledAt: Date | null;
+  /** Id of the user in an external directory (SCIM). Unique per tenant when not null. */
+  externalId: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -238,6 +258,44 @@ export interface ApiKey {
 
 /** ApiKey shape returned by public core APIs: never includes the secret hash. */
 export type PublicApiKey = Omit<ApiKey, "secretHash">;
+
+export type InvitationStatus = "pending" | "accepted" | "revoked" | "expired";
+
+/** An invitation to join a tenant, redeemed with a single-use emailed token. */
+export interface Invitation {
+  id: string;
+  tenantId: string;
+  /** Normalized (trimmed, lowercased) invitee email. */
+  email: string;
+  /** Role names to assign on acceptance. */
+  roles: string[];
+  /** The user who sent it. Null for system invitations or once that user is deleted. */
+  invitedBy: string | null;
+  /** SHA-256 hex of the raw token. The token itself is never stored. */
+  tokenHash: string;
+  expiresAt: Date;
+  acceptedAt: Date | null;
+  /** The user created or updated by acceptance. Null until accepted, and after that user is deleted. */
+  acceptedUserId: string | null;
+  revokedAt: Date | null;
+  createdAt: Date;
+}
+
+/** Invitation shape returned by public core APIs: never includes the token hash. */
+export type PublicInvitation = Omit<Invitation, "tokenHash"> & { status: InvitationStatus };
+
+/** A domain a tenant claims. Proven by a DNS TXT record; only verified claims are unique across the deployment. */
+export interface TenantDomain {
+  id: string;
+  tenantId: string;
+  /** Lowercase ASCII hostname. */
+  domain: string;
+  /** Random value the TXT record must carry. Not a secret. */
+  verificationToken: string;
+  /** null while the claim is pending. */
+  verifiedAt: Date | null;
+  createdAt: Date;
+}
 
 /** Request metadata passed from framework adapters into core. */
 export interface RequestContext {

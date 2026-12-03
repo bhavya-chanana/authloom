@@ -1,6 +1,8 @@
 import type { Authloom, AuthloomConfig, AuthloomTenant } from "../config.js";
 import { createApiKeys } from "./api-keys.js";
 import { createAuth } from "./auth.js";
+import { createDiscover, createDomains } from "./domains.js";
+import { createInvitations } from "./invitations.js";
 import { attachInternals, createInternals, type AuthloomInternals } from "./context.js";
 import { createMagicLinks } from "./magic-links.js";
 import { createMfa } from "./mfa.js";
@@ -39,6 +41,8 @@ function buildTenant(internals: AuthloomInternals, tenantId: string): AuthloomTe
     magicLinks: guarded(createMagicLinks(internals, tenantId), ensure),
     passkeys: guarded(createPasskeys(internals, tenantId), ensure),
     apiKeys: guarded(createApiKeys(internals, tenantId), ensure),
+    invitations: guarded(createInvitations(internals, tenantId), ensure),
+    domains: guarded(createDomains(internals, tenantId), ensure),
   } satisfies AuthloomTenant;
   return attachInternals(api, internals);
 }
@@ -59,6 +63,7 @@ export function createAuthloom(config: AuthloomConfig): Authloom {
     adapter: internals.adapter,
     tenant,
     tenants: createTenants(internals),
+    discover: createDiscover(internals),
     async getJwks() {
       return (await internals.jwtService()).getJwks();
     },

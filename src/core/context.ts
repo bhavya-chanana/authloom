@@ -17,6 +17,7 @@ import type {
 } from "../config.js";
 import { AuthloomError } from "../errors.js";
 import type { AuthMethod, PublicUser, RequestContext, User } from "../types.js";
+import { defaultTenantSettings } from "../settings.js";
 import { generateId, randomToken, sha256Hex } from "./crypto.js";
 import { createJwtService, type JwtService } from "./jwt.js";
 import { DEFAULT_LIMITS, memoryRateLimiter } from "./rate-limit.js";
@@ -153,7 +154,7 @@ export function createInternals(config: AuthloomConfig): AuthloomInternals {
             if (await adapter.getTenant(tenantId)) return;
             const t = now();
             try {
-              await adapter.createTenant({ id: tenantId, name: "Default", metadata: {}, createdAt: t, updatedAt: t });
+              await adapter.createTenant({ id: tenantId, name: "Default", metadata: {}, settings: defaultTenantSettings(), createdAt: t, updatedAt: t });
             } catch (e) {
               if (!(e instanceof AdapterConflictError)) throw e; // created concurrently elsewhere
             }
