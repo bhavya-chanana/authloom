@@ -273,6 +273,7 @@ export function postgresAdapter(opts: PostgresAdapterOptions): DatabaseAdapter {
     async deleteRole(id) {
       await q(`DELETE FROM ${T("roles")} WHERE id = $1`, [id]);
     },
+    updateRole: (id, patch) => update("roles", id, patch, { name: "name", description: "description" }, mapRole),
     async addPermissionToRole(roleId, permission) {
       await q(`INSERT INTO ${T("role_permissions")} (role_id, permission) VALUES ($1,$2) ON CONFLICT DO NOTHING`, [roleId, permission]);
     },
@@ -290,6 +291,12 @@ export function postgresAdapter(opts: PostgresAdapterOptions): DatabaseAdapter {
     async removeRole(userId, roleId, scope) {
       await q(`DELETE FROM ${T("user_roles")} WHERE user_id = $1 AND role_id = $2 AND scope IS NOT DISTINCT FROM $3`, [userId, roleId, scope]);
     },
+    listRoleAssignments: (roleId) =>
+      many(
+        `SELECT * FROM ${T("user_roles")} WHERE role_id = $1 ORDER BY created_at, user_id, scope NULLS FIRST`,
+        [roleId],
+        (r): UserRole => ({ userId: r.user_id as string, roleId: r.role_id as string, scope: (r.scope ?? null) as string | null, createdAt: r.created_at as Date }),
+      ),
     async listUserRoles(userId, scope) {
       const params: unknown[] = [userId];
       const filter = scopeFilter(scope, params);

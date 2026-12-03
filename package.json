@@ -54,6 +54,10 @@
       "import": "./dist/resource/index.js",
       "require": "./dist/resource/index.cjs"
     },
+    "./scim": {
+      "import": "./dist/scim/index.js",
+      "require": "./dist/scim/index.cjs"
+    },
     "./next": {
       "import": "./dist/next/index.js",
       "require": "./dist/next/index.cjs"
