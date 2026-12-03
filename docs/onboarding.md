@@ -177,7 +177,23 @@ import { pem, required } from "./env.js";
 import { sendMail } from "./mail.js";
 
 export const APP_URL = process.env.APP_URL ?? "http://localhost:3000";
-const link = (path: string, token: string): string => `${APP_URL}${path}?token=${encodeURIComponent(token)}`;
+
+/**
+ * Where a tenant's users open their links. Single-tenant apps only ever see the default tenant, which lives on
+ * APP_URL. Section 3 serves tenant <id> at <id>.<TENANT_DOMAIN> (same scheme and port as APP_URL), and a token
+ * only works on its own tenant's host, so a mailed link must go back there.
+ */
+export function appUrlFor(tenantId: string): string {
+  if (tenantId === "default") return APP_URL;
+  const domain = process.env.TENANT_DOMAIN;
+  if (!domain) throw new Error(`Set TENANT_DOMAIN to send links for tenant ${tenantId}`);
+  const url = new URL(APP_URL);
+  url.hostname = `${tenantId}.${domain}`;
+  return url.origin;
+}
+
+const link = (tenantId: string, path: string, token: string): string =>
+  `${appUrlFor(tenantId)}${path}?token=${encodeURIComponent(token)}`;
 
 export const auth = createAuthloom({
   adapter,
@@ -200,10 +216,13 @@ export const auth = createAuthloom({
   // authloom generates tokens and calls these; you deliver. Each link points at a PAGE of yours that POSTs the
   // token back (authloom has no GET routes that consume tokens, so mail scanners that prefetch links cannot burn them).
   hooks: {
-    sendVerificationEmail: ({ user, token }) => sendMail(user.email, "Verify your email", link("/verify-email", token)),
-    sendPasswordResetEmail: ({ user, token }) => sendMail(user.email, "Reset your password", link("/reset-password", token)),
-    sendMagicLink: ({ email, token }) => sendMail(email, "Your sign-in link", link("/magic-link", token)),
-    sendInvitation: ({ invitation, token }) => sendMail(invitation.email, "You are invited", link("/accept-invite", token)),
+    sendVerificationEmail: ({ tenantId, user, token }) =>
+      sendMail(user.email, "Verify your email", link(tenantId, "/verify-email", token)),
+    sendPasswordResetEmail: ({ tenantId, user, token }) =>
+      sendMail(user.email, "Reset your password", link(tenantId, "/reset-password", token)),
+    sendMagicLink: ({ tenantId, email, token }) => sendMail(email, "Your sign-in link", link(tenantId, "/magic-link", token)),
+    sendInvitation: ({ tenantId, invitation, token }) =>
+      sendMail(invitation.email, "You are invited", link(tenantId, "/accept-invite", token)),
   },
 
   magicLink: { allowSignUp: false }, // true lets a magic link create the account for an unknown address
@@ -853,21 +872,58 @@ Mount it. The login and consent pages below talk to the router's own JSON endpoi
 import express from "express";
 import { authloomExpress } from "authloom/express";
 import { required } from "../lib/env.js";
-import { consentPage, loginPage } from "./pages.js";
-import { auth, provider } from "./provider.js";
+import { consentPage, loginPage, logoutPage } from "./pages.js";
+import { auth, ISSUER, provider } from "./provider.js";
+
+const PRODUCTION = process.env.NODE_ENV === "production";
+// Cookies ignore ports, so on localhost every app shares them: give this one a name apps do not use.
+const SESSION_COOKIE = PRODUCTION ? "__Host-idp.session" : "idp.session";
 
 const a = authloomExpress(auth, {
   secret: required("AUTHLOOM_SECRET"),
   provider,
-  // Cookies ignore ports, so on localhost every app shares them: give this one a name apps do not use.
-  cookie: { name: process.env.NODE_ENV === "production" ? "__Host-idp.session" : "idp.session" },
+  cookie: { name: SESSION_COOKIE },
 });
 
 const app = express();
 app.set("trust proxy", 1);
 
+function sessionToken(req: express.Request): string | undefined {
+  for (const part of (req.headers.cookie ?? "").split(";")) {
+    const i = part.indexOf("=");
+    if (i > 0 && part.slice(0, i).trim() === SESSION_COOKIE) return decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return undefined;
+}
+
+const logoutParams = (src: Record<string, unknown>) => {
+  const pick = (k: string) => (typeof src[k] === "string" ? src[k] : undefined);
+  return { client_id: pick("client_id"), post_logout_redirect_uri: pick("post_logout_redirect_uri"), state: pick("state") };
+};
+
 app.get("/login", (_req, res) => void res.type("html").send(loginPage()));
 app.get("/consent", (_req, res) => void res.type("html").send(consentPage()));
+
+// RP-initiated logout. The router signs the user out only when an id_token_hint names them, and authloom's OIDC
+// client keeps no ID token, so without a hint ask the user to confirm first (the OIDC spec allows this).
+app.get("/oauth2/logout", async (req, res, next) => {
+  const params = Object.fromEntries(Object.entries(req.query).filter((e): e is [string, string] => typeof e[1] === "string"));
+  const { url, signOutUserId } = await provider.endSession({ params });
+  if (signOutUserId) return next(); // valid hint: the router signs out and redirects
+  const token = sessionToken(req);
+  if (!token || !(await auth.validateSession(token))) return res.redirect(303, url ?? "/"); // nobody to sign out
+  res.type("html").send(logoutPage());
+});
+app.post("/oauth2/logout", express.urlencoded({ extended: false }), async (req, res) => {
+  if (req.get("origin") !== ISSUER) return void res.status(403).send("Forbidden"); // CSRF: browsers send Origin on a form POST
+  // endSession only returns a post_logout_redirect_uri registered on the client, so this is not an open redirect.
+  const { url } = await provider.endSession({ params: logoutParams(req.body ?? {}) });
+  const token = sessionToken(req);
+  if (token) await auth.signOut(token);
+  res.clearCookie(SESSION_COOKIE, { path: "/", httpOnly: true, secure: PRODUCTION, sameSite: "lax" });
+  res.redirect(303, url ?? "/");
+});
+
 app.use("/", a.router); // discovery, JWKS, /oauth2/*, and authloom's JSON API (sign-in, sign-up, MFA, ...)
 
 app.listen(Number(process.env.PORT ?? 4000), () => console.log(`login service on ${process.env.ISSUER}`));
@@ -959,6 +1015,24 @@ fetch("/oauth2/consent?consent_token=" + encodeURIComponent(token)).then(async (
 });
 document.getElementById("allow").addEventListener("click", () => decide(true));
 document.getElementById("deny").addEventListener("click", () => decide(false));
+</script>`,
+  );
+}
+
+export function logoutPage(): string {
+  return shell(
+    "Sign out",
+    `<h1>Sign out?</h1>
+<form method="post" action="/oauth2/logout">
+  <input type="hidden" name="client_id">
+  <input type="hidden" name="post_logout_redirect_uri">
+  <input type="hidden" name="state">
+  <button>Sign out</button>
+</form>
+<script>
+// Copy the app's logout parameters into the form; the server checks the redirect against the client's registration.
+const q = new URLSearchParams(location.search);
+for (const name of ["client_id", "post_logout_redirect_uri", "state"]) document.querySelector('input[name="' + name + '"]').value = q.get(name) || "";
 </script>`,
   );
 }
@@ -1150,7 +1224,7 @@ export async function POST(req: Request) {
 }
 ```
 
-With a valid `id_token_hint` the router signs the user out of the login service and redirects. authloom's own OIDC client does not keep the ID token, so without a hint the login service should ask the user to confirm before signing out, as the OIDC spec allows. `examples/auth-server/src/app.ts` does this (`provider.endSession` plus a confirmation page). The redirect only goes to a `post_logout_redirect_uri` registered on the client.
+With a valid `id_token_hint` the router signs the user out of the login service and redirects. authloom's own OIDC client does not keep the ID token, so this request has no hint: the `/oauth2/logout` handlers added in front of the router in [2.1](#21-provider-setup) show a confirmation page, and the user's click signs them out of the login service. Without those handlers the router would redirect without ending the login service's session, and the next sign-in would go straight through. The redirect only goes to a `post_logout_redirect_uri` registered on the client.
 
 ### 2.6 One login service, several brands (optional)
 
@@ -1182,22 +1256,30 @@ await acme.rbac.assignRole(owner.user.id, "owner");
 
 Pick the tenant per request on the HTTP adapters. The resolver runs on every request; return `undefined` for the default tenant.
 
+Set `TENANT_DOMAIN` (for example `example.com`): the resolver below reads tenants from it, and `appUrlFor` in `lib/authloom.ts` uses it so emailed verification, reset, magic-link and invitation links return to the tenant that issued them.
+
+```ts
+// file: b2b/tenant.ts
+import { required } from "../lib/env.js";
+
+const ROOT_DOMAIN = required("TENANT_DOMAIN"); // tenants live at <tenantId>.example.com
+const RESERVED = new Set(["www", "app", "auth", "api"]);
+
+/** acme.example.com -> "acme". Anything else uses the default tenant. */
+export function tenantOf(host: string): string | undefined {
+  if (!host.endsWith(`.${ROOT_DOMAIN}`)) return undefined;
+  const sub = host.slice(0, -(ROOT_DOMAIN.length + 1));
+  return /^[a-z0-9][a-z0-9_-]{0,62}$/.test(sub) && !RESERVED.has(sub) ? sub : undefined;
+}
+```
+
 ```ts
 // file: b2b/server.ts
 import express from "express";
 import { authloomExpress, authloomScimExpress } from "authloom/express";
 import { APP_URL, auth } from "../lib/authloom.js";
 import { required } from "../lib/env.js";
-
-const ROOT_DOMAIN = "example.com"; // tenants live at <tenantId>.example.com
-const RESERVED = new Set(["www", "app", "auth", "api"]);
-
-/** acme.example.com -> "acme". Anything else uses the default tenant. */
-function tenantOf(host: string): string | undefined {
-  if (!host.endsWith(`.${ROOT_DOMAIN}`)) return undefined;
-  const sub = host.slice(0, -(ROOT_DOMAIN.length + 1));
-  return /^[a-z0-9][a-z0-9_-]{0,62}$/.test(sub) && !RESERVED.has(sub) ? sub : undefined;
-}
+import { tenantOf } from "./tenant.js";
 
 const a = authloomExpress(auth, {
   secret: required("AUTHLOOM_SECRET"),
@@ -1425,17 +1507,20 @@ Roles, assignments and permission checks are per tenant (`acme.rbac...`). A role
 // file: b2b/admin-routes.ts
 import express from "express";
 import { auth } from "../lib/authloom.js";
+import { tenantOf } from "./tenant.js";
 
 export const members = express.Router();
 members.use(express.json());
 
-// Mounted behind a.requirePermission("members:invite") in your server; the tenant comes from the host.
+// Mounted behind a.requirePermission("members:invite") in your server. That check ran against the host's tenant,
+// so resolve the tenant the same way here: never from a header or the body, or a member of one tenant could invite
+// into another.
 members.post("/invite", async (req, res) => {
-  const tenantId = String(req.header("x-tenant")); // example only: use your own resolver, never trust a raw header
+  const tenantId = tenantOf(req.hostname) ?? "default";
   const invitation = await auth.tenant(tenantId).invitations.create({
     email: String(req.body.email),
     roles: ["member"],
-    invitedBy: req.body.invitedBy ?? null,
+    invitedBy: req.authloom?.userId ?? null, // set by requirePermission
   });
   res.status(201).json({ id: invitation.id, expiresAt: invitation.expiresAt });
 });
