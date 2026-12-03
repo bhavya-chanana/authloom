@@ -210,8 +210,11 @@ export const auth = createAuthloom({
     privateKeyPem: pem("AUTHLOOM_PRIVATE_KEY"), // or `keys: [...]` for rotation, see section 4
   },
 
-  // Required for passkeys. Can also be a function (tenantId) => config.
-  webauthn: { rpId: new URL(APP_URL).hostname, rpName: "Example", origins: [APP_URL] },
+  // Required for passkeys. Per tenant, so a ceremony on a tenant's host (section 3) checks that host as RP ID and origin.
+  webauthn: (tenantId) => {
+    const origin = appUrlFor(tenantId);
+    return { rpId: new URL(origin).hostname, rpName: "Example", origins: [origin] };
+  },
 
   // authloom generates tokens and calls these; you deliver. Each link points at a PAGE of yours that POSTs the
   // token back (authloom has no GET routes that consume tokens, so mail scanners that prefetch links cannot burn them).
@@ -1256,7 +1259,7 @@ await acme.rbac.assignRole(owner.user.id, "owner");
 
 Pick the tenant per request on the HTTP adapters. The resolver runs on every request; return `undefined` for the default tenant.
 
-Set `TENANT_DOMAIN` (for example `example.com`): the resolver below reads tenants from it, and `appUrlFor` in `lib/authloom.ts` uses it so emailed verification, reset, magic-link and invitation links return to the tenant that issued them.
+Set `TENANT_DOMAIN` (for example `example.com`): the resolver below reads tenants from it, and `appUrlFor` in `lib/authloom.ts` uses it so emailed verification, reset, magic-link and invitation links return to the tenant that issued them, and passkeys use the tenant host as RP ID and origin.
 
 ```ts
 // file: b2b/tenant.ts
