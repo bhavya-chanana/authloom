@@ -11,6 +11,7 @@ import type {
   RefreshToken,
   Role,
   Session,
+  SsoConnection,
   Tenant,
   TenantDomain,
   User,
@@ -32,7 +33,7 @@ import type {
  * - Returned objects are fresh copies; mutating them must not affect stored state.
  * - Tenant isolation: lookups by natural key take a tenantId and only match inside that tenant.
  *   Lookups by id or hash return the record wherever it lives; core checks record.tenantId.
- * - Deleting a parent cascades: tenant → everything in it (invitations and domain claims included); user → accounts,
+ * - Deleting a parent cascades: tenant → everything in it (invitations, domain claims and SSO connections included); user → accounts,
  *   sessions, refresh tokens, role assignments, MFA factors, recovery codes, passkeys, authorization codes, consents,
  *   API keys; role → its permissions and assignments; client → its authorization codes, consents and refresh tokens.
  *   Deleting a user only clears (sets to null) the invitations' `invitedBy` / `acceptedUserId` that point at it.
@@ -245,6 +246,20 @@ export interface DatabaseAdapter {
    */
   markTenantDomainVerified(id: string, verifiedAt: Date): Promise<TenantDomain | null>;
   deleteTenantDomain(id: string): Promise<void>;
+
+  // ── enterprise SSO ──────────────────────────────────────
+  /** Unique on id. `clientSecret` is already encrypted by core; adapters store it opaquely. */
+  createSsoConnection(connection: SsoConnection): Promise<SsoConnection>;
+  /** Lookup by id, wherever it lives; core checks tenantId. */
+  getSsoConnection(id: string): Promise<SsoConnection | null>;
+  /** createdAt ascending, then id. Includes disabled connections. */
+  listSsoConnections(tenantId: string): Promise<SsoConnection[]>;
+  /** The issuer, type and tenant never change. Returns null if missing. */
+  updateSsoConnection(
+    id: string,
+    patch: Partial<Pick<SsoConnection, "name" | "clientId" | "clientSecret" | "scopes" | "enabled" | "updatedAt">>,
+  ): Promise<SsoConnection | null>;
+  deleteSsoConnection(id: string): Promise<void>;
 }
 
 /** Thrown by adapters when a unique constraint is violated. */

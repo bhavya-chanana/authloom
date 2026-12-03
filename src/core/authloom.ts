@@ -8,6 +8,7 @@ import { createMagicLinks } from "./magic-links.js";
 import { createMfa } from "./mfa.js";
 import { createPasskeys } from "./passkeys.js";
 import { createRbac } from "./rbac.js";
+import { createSso } from "./sso.js";
 import { createTenants } from "./tenants.js";
 
 export { toPublicUser } from "./context.js";
@@ -43,6 +44,7 @@ function buildTenant(internals: AuthloomInternals, tenantId: string): AuthloomTe
     apiKeys: guarded(createApiKeys(internals, tenantId), ensure),
     invitations: guarded(createInvitations(internals, tenantId), ensure),
     domains: guarded(createDomains(internals, tenantId), ensure),
+    sso: guarded(createSso(internals, tenantId), ensure),
   } satisfies AuthloomTenant;
   return attachInternals(api, internals);
 }

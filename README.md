@@ -118,7 +118,36 @@ const { verified } = await acme.domains.verify(domain.id);
 await auth.discover("bob@acme.com"); // { tenantId: "acme", ssoConnectionId: null } or null, to route a login page
 ```
 
-The policy gates creating accounts only (password sign-up, magic links, OAuth); existing users keep signing in, and an invitation always works. Refusals throw `SIGNUP_NOT_ALLOWED` (403); a magic-link request for a refused address stays silent. Under `domain`, OAuth also needs a provider-verified email. `enforceSso` is stored and validated, and is enforced once a tenant has an SSO connection. Domain verification uses `node:dns` by default; pass `dns: { resolveTxt }` to the config to use your own resolver. Public mailbox domains (gmail.com and similar) cannot be claimed. Accepting an invitation or signing in with a magic link for an address that an unverified account already holds removes that account's password, second factors, passkeys, sessions, linked OAuth identities, user-bound API keys and unredeemed authorization codes first, the same defence OAuth linking uses. Attempts to accept are rate limited per IP (`invitation` action).
+The policy gates creating accounts only (password sign-up, magic links, OAuth); existing users keep signing in, and an invitation always works. Refusals throw `SIGNUP_NOT_ALLOWED` (403); a magic-link request for a refused address stays silent. Under `domain`, OAuth also needs a provider-verified email. `enforceSso` is enforced once the tenant has an enabled SSO connection (see Enterprise SSO below). Domain verification uses `node:dns` by default; pass `dns: { resolveTxt }` to the config to use your own resolver. Public mailbox domains (gmail.com and similar) cannot be claimed. Accepting an invitation or signing in with a magic link for an address that an unverified account already holds removes that account's password, second factors, passkeys, sessions, linked OAuth identities, user-bound API keys and unredeemed authorization codes first, the same defence OAuth linking uses. Attempts to accept are rate limited per IP (`invitation` action).
+
+#### Enterprise SSO
+
+Each tenant can add its own OIDC identity provider (Okta, Entra ID, Google Workspace, Keycloak, any issuer with discovery). It goes through the same PKCE, state, nonce, issuer and audience checks as the OAuth client, provisions users just in time into that tenant, and never reaches another tenant. SAML 2.0 is planned as a later plugin on the same connection model.
+
+```ts
+const acme = auth.tenant("acme");
+const conn = await acme.sso.create({
+  name: "Okta",
+  issuer: "https://acme.okta.com", // https, or http only for localhost; Entra's multi-tenant endpoints (common, organizations, consumers) are refused
+  clientId: "…",
+  clientSecret: "…", // optional (public client with PKCE); encrypted at rest with `secret` or `kms`, bound to the connection id, never returned
+  scopes: ["groups"], // default ["openid", "email", "profile"]; "openid" is always included
+});
+await acme.sso.list(); await acme.sso.get(conn.id);
+await acme.sso.update(conn.id, { enabled: false, clientSecret: "rotated" }); // the issuer cannot change: create a new connection
+await acme.sso.remove(conn.id); // idempotent; users keep their accounts but can no longer sign in through it
+
+// Programmatic login (the Express and Next adapters do this for you, see below)
+const { url, state } = await acme.sso.authorizationUrl(conn.id, { redirectUri: "https://app.example.com/api/auth/sso/<id>/callback" });
+// keep `state` for this browser (signed, short-lived cookie), redirect to `url`, then:
+const result = await acme.sso.callback(conn.id, { callbackUrl, state }, ctx); // like OAuth: a session, or an MFA challenge; plus isNewUser, profile
+```
+
+Provisioning, in order: a known identity (`sso:<connectionId>` account, unique per tenant and `sub`) signs in; otherwise the provider must return a usable email (`SSO_EMAIL_REQUIRED`, 400). A user with that email in this tenant is linked only if the provider says `email_verified` and either the user's email is verified or the email's domain is verified for this tenant; an unverified user is scrubbed first (password, second factors, passkeys, sessions, linked identities, API keys, authorization codes). Otherwise a user is created (verified when the provider verified the email) after the sign-up policy check, and auto-join applies.
+
+With `enforceSso` on, at least one enabled connection, and an email at one of the tenant's verified domains: password sign-in, password sign-up, password change or set, reset and magic links are refused with `SSO_REQUIRED` (403, `connectionId` in the error details and in the HTTP body). Reset requests and magic-link requests stay silent and send nothing; reset tokens and magic links issued earlier stop working. An invitation can still be accepted, but not with a password (`SSO_REQUIRED`, token not consumed). A tenant cannot lock itself out: with no enabled connection nothing is enforced. `auth.discover(email)` returns the first enabled connection's id as `ssoConnectionId`.
+
+HTTP: `GET /sso/:connectionId` starts a login (state in a signed `authloom.sso` cookie, 10 minutes, bound to the tenant and connection) and `GET /sso/:connectionId/callback` finishes it, redirecting to `oauthRedirect.success` (with `?mfa=<token>` for MFA users) or `oauthRedirect.failure` with `?error=<CODE>`. Register `${baseUrl}/sso/<connectionId>/callback` with the provider, where `baseUrl` is the `sso: { baseUrl }` option of `authloomExpress` / `authloomNext`; without it the callback is derived from the request URL (https, or http for localhost only). Config `sso: { fetch, allowInsecureRequests }` injects `fetch` and allows http issuers for tests and local development.
 
 ### MFA and passkeys
 
@@ -193,7 +222,7 @@ export { handler as GET, handler as POST, handler as PATCH, handler as DELETE, h
 const session = await authHttp.getSession({ cookies: (await cookies()).toString() });
 ```
 
-Both adapters mount the same routes: `/sign-up`, `/sign-in`, `/mfa/*`, `/magic-link/*`, `/passkeys/*`, `/password/*`, `/email/*`, `/session`, `/token*`, `/oauth/:provider` and its callback. Cookies are `__Host-` prefixed when secure, and state-changing requests need a same-origin `Origin` header or a Bearer token.
+Both adapters mount the same routes: `/sign-up`, `/sign-in`, `/mfa/*`, `/magic-link/*`, `/passkeys/*`, `/password/*`, `/email/*`, `/session`, `/token*`, `/oauth/:provider` and its callback, and `/sso/:connectionId` and its callback. Cookies are `__Host-` prefixed when secure, and state-changing requests need a same-origin `Origin` header or a Bearer token.
 
 ## Running as an OIDC provider
 

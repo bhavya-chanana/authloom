@@ -185,6 +185,7 @@ All IDs are strings (UUIDv7, generated in core so every adapter behaves the same
 - `api_keys` (phase 6): id, tenant_id, user_id (nullable: service keys), name, public_id (unique), secret_hash (SHA-256 of the secret part; the secret is shown once), scopes, expires_at, last_used_at, revoked_at, created_at. Deleting the tenant or user cascades.
 - `invitations`: id, tenant_id, email (normalized), roles (names), token_hash (unique; the token is shown once), invited_by (nullable, set null when that user is deleted), expires_at, accepted_at, accepted_user_id (nullable, set null on user delete), revoked_at, created_at. Status (pending, accepted, revoked, expired) is derived. Deleting the tenant cascades.
 - `tenant_domains`: id, tenant_id, domain (normalized, unique per tenant), verification_token, verified_at (nullable), created_at. A partial unique index makes a verified domain unique across the whole deployment. Deleting the tenant cascades.
+- `sso_connections` (phase 7): id, tenant_id, type (`oidc`), name, issuer (immutable), client_id, client_secret (nullable; encrypted by core with purpose `sso-client`, AAD = connection id), scopes, enabled, created_at, updated_at. Identities live in `accounts` with provider `sso:<connection id>`. Deleting the tenant cascades.
 - Postgres: tables live in a dedicated schema (default `authloom`, configurable). MongoDB and SQLite: one collection or table per entity with a configurable prefix (default `authloom_`).
 
 ### 3.4 Security baseline

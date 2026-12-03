@@ -23,6 +23,7 @@ import {
   mapRefresh,
   mapRole,
   mapSession,
+  mapSsoConnection,
   mapTenant,
   mapTenantDomain,
   mapUser,
@@ -35,6 +36,7 @@ import {
   rethrow,
   roleDoc,
   sessionDoc,
+  ssoConnectionDoc,
   tenantDoc,
   tenantDomainDoc,
   userDoc,
@@ -75,6 +77,7 @@ const COLLECTIONS = [
   "api_keys",
   "invitations",
   "tenant_domains",
+  "sso_connections",
 ] as const;
 type CollectionName = (typeof COLLECTIONS)[number];
 
@@ -147,6 +150,7 @@ const INDEXES: Record<CollectionName, IndexDescription[]> = {
     // A domain is verified by at most one tenant in the deployment; pending claims may overlap.
     idx("uq_tenant_domains_verified_domain", { domain: 1 }, true, { verifiedAt: { $type: "date" } }),
   ],
+  sso_connections: [idx("sso_connections_tenant", { tenantId: 1 })],
 };
 
 const CHUNK = 1000;
@@ -181,6 +185,7 @@ export function mongodbAdapter(opts: MongodbAdapterOptions): DatabaseAdapter {
   const apiKeys = C("api_keys");
   const invitations = C("invitations");
   const tenantDomains = C("tenant_domains");
+  const ssoConnections = C("sso_connections");
 
   /** Insert a document, translating duplicate-key errors. Returns the mapped stored record. */
   const create = async <R>(col: Collection<Doc>, doc: Doc, map: (d: Row) => R, idField = "id"): Promise<R> => {
@@ -311,7 +316,7 @@ export function mongodbAdapter(opts: MongodbAdapterOptions): DatabaseAdapter {
       await deleteIn(authCodes, "userId", userIds);
       await deleteIn(authCodes, "clientId", clientIds);
       await deleteIn(refreshTokens, "clientId", clientIds);
-      for (const col of [apiKeys, invitations, tenantDomains, passkeys, authCodes, refreshTokens, sessions, accounts, verificationTokens, clients, roles, users]) {
+      for (const col of [apiKeys, invitations, tenantDomains, ssoConnections, passkeys, authCodes, refreshTokens, sessions, accounts, verificationTokens, clients, roles, users]) {
         await col.deleteMany({ tenantId: id });
       }
       await tenants.deleteOne({ _id: id });
@@ -624,6 +629,16 @@ export function mongodbAdapter(opts: MongodbAdapterOptions): DatabaseAdapter {
     },
     async deleteTenantDomain(id) {
       await tenantDomains.deleteOne({ _id: id });
+    },
+
+    // ── enterprise SSO
+    createSsoConnection: (c) => create(ssoConnections, ssoConnectionDoc(c), mapSsoConnection),
+    getSsoConnection: (id) => getOne(ssoConnections, { _id: id }, mapSsoConnection),
+    listSsoConnections: (tenantId) => list(ssoConnections, { tenantId }, mapSsoConnection),
+    updateSsoConnection: (id, patch) =>
+      update(ssoConnections, id, patch, ["name", "clientId", "clientSecret", "scopes", "enabled", "updatedAt"], mapSsoConnection),
+    async deleteSsoConnection(id) {
+      await ssoConnections.deleteOne({ _id: id });
     },
   };
 }

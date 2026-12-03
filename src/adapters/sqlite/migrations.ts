@@ -282,6 +282,26 @@ CREATE TABLE ${t("tenant_domains")} (
 CREATE UNIQUE INDEX ${p}tenant_domains_verified_domain_key ON ${t("tenant_domains")} (domain) WHERE verified_at IS NOT NULL;
 `,
   },
+  {
+    id: "0005_sso_connections",
+    sql: (t, p) => `
+CREATE TABLE ${t("sso_connections")} (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES ${t("tenants")} (id) ON DELETE CASCADE,
+  type TEXT NOT NULL,
+  name TEXT NOT NULL,
+  issuer TEXT NOT NULL,
+  client_id TEXT NOT NULL,
+  -- Ciphertext produced by core (secret box purpose "sso-client"), never the plain secret.
+  client_secret TEXT,
+  scopes TEXT NOT NULL DEFAULT '[]',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX ${p}sso_connections_tenant_id_idx ON ${t("sso_connections")} (tenant_id);
+`,
+  },
 ];
 
 /**

@@ -37,7 +37,12 @@
  *   (and set no cookie) when the user has MFA on. Finish with POST /mfa/verify `{ mfaToken, code }` or
  *   `{ mfaToken, recoveryCode }`, which sets the cookie.
  * - OAuth callbacks that hit MFA redirect to `oauthRedirect.success` with `?mfa=<mfaToken>` and no cookie;
- *   your page then collects the code and calls POST /mfa/verify.
+ *   your page then collects the code and calls POST /mfa/verify. SSO callbacks do the same.
+ *
+ * Enterprise SSO
+ * - GET /sso/:connectionId and GET /sso/:connectionId/callback (see the `sso` option). A tenant that enforces SSO
+ *   answers password sign-in, sign-up and password reset with 403 `{ error: { code: "SSO_REQUIRED", connectionId } }`
+ *   for emails at its verified domains, so the login page can send the user to /sso/<connectionId>.
  */
 import { json, Router, urlencoded } from "express";
 import type { Request, RequestHandler, Response, ErrorRequestHandler } from "express";
@@ -91,7 +96,16 @@ export interface AuthloomExpressOptions {
   cookie?: SessionCookieOptions;
   allowedOrigins?: string[];
   routes?: { tokens?: boolean };
+  /** Where OAuth and SSO logins send the browser afterwards. */
   oauthRedirect?: { success: string; failure: string };
+  /**
+   * Enterprise SSO: `GET /sso/:connectionId` starts a login with the tenant's connection and `GET
+   * /sso/:connectionId/callback` finishes it (state in a short-lived signed cookie, then `oauthRedirect`).
+   * `baseUrl` is where this router is publicly mounted (e.g. "https://app.example.com/api/auth"); the callback to
+   * register with each identity provider is `${baseUrl}/sso/<connectionId>/callback`. Without it the callback is
+   * derived from the request URL, so set `trust proxy` correctly.
+   */
+  sso?: { baseUrl?: string };
 }
 
 export interface AuthloomExpress {

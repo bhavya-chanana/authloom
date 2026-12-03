@@ -4,7 +4,7 @@ import { AuthloomError } from "../errors.js";
 import type { User } from "../types.js";
 import { addSeconds, toPublicUser, type AuthloomInternals } from "./context.js";
 import { isValidEmail, normalizeEmail } from "./email.js";
-import { applyAutoJoin, assertSignUpAllowed, isSignUpAllowed, scrubUnverifiedCredentials } from "./org.js";
+import { applyAutoJoin, assertSignUpAllowed, assertSsoNotRequired, isSignUpAllowed, scrubUnverifiedCredentials, ssoConnectionRequiredFor } from "./org.js";
 
 export function createMagicLinks(internals: AuthloomInternals, tenantId: string): MagicLinks {
   const { adapter, config, now, crypto } = internals;
@@ -22,6 +22,8 @@ export function createMagicLinks(internals: AuthloomInternals, tenantId: string)
       if (!hooks.sendMagicLink) throw new AuthloomError("CONFIG_ERROR", "hooks.sendMagicLink is not configured");
       // Everything below is silent: the caller must not learn whether the email exists.
       if (!isValidEmail(normalized)) return;
+      // SSO-enforced addresses get no link (and no hint why): they sign in through the identity provider.
+      if (await ssoConnectionRequiredFor(internals, tenantId, normalized)) return;
       const user = await adapter.getUserByEmail(tenantId, normalized);
       let identifier: string;
       let data: { signUp: true } | null = null;
@@ -65,6 +67,8 @@ export function createMagicLinks(internals: AuthloomInternals, tenantId: string)
       let user: User | null;
       if (row.data?.signUp === true) {
         const email = row.identifier;
+        // Links sent before SSO was enforced stop working: checked before any account is created or verified.
+        await assertSsoNotRequired(internals, tenantId, email);
         user = await adapter.getUserByEmail(tenantId, email);
         if (!user) {
           // The policy may have changed since the link was sent.
@@ -99,6 +103,7 @@ export function createMagicLinks(internals: AuthloomInternals, tenantId: string)
       }
       if (!user) throw new AuthloomError("INVALID_TOKEN", "Invalid token");
       if (user.disabledAt) throw new AuthloomError("USER_DISABLED", "Account disabled");
+      await assertSsoNotRequired(internals, tenantId, user.email);
 
       if (!user.emailVerifiedAt) {
         // Proving the inbox here must not leave a pre-registered password (or factors) usable by whoever set them.
