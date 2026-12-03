@@ -3,7 +3,8 @@ import tseslint from "typescript-eslint";
 import { builtinModules } from "node:module";
 
 export default tseslint.config(
-  { ignores: ["dist", "coverage", "node_modules"] },
+  // The examples are linted too; only their build output and generated files are skipped.
+  { ignores: ["dist", "coverage", "node_modules", "examples/*/.next*/**", "examples/*/next-env.d.ts"] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {

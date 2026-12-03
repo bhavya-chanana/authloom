@@ -1,0 +1,99 @@
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import type { NextFunction, Request, Response } from "express";
+
+export function parseCookies(header: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const part of (header ?? "").split(";")) {
+    const i = part.indexOf("=");
+    if (i < 0) continue;
+    const name = part.slice(0, i).trim();
+    if (!name || name in out) continue;
+    try {
+      out[name] = decodeURIComponent(part.slice(i + 1).trim());
+    } catch {
+      // ignore malformed cookies
+    }
+  }
+  return out;
+}
+
+/** Headers for every response. The CSP has no form-action because browsers apply it to the redirect after a POST. */
+export function securityHeaders(_req: Request, res: Response, next: NextFunction): void {
+  res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("Cache-Control", "no-store");
+  next();
+}
+
+/** Rejects cross-origin POSTs. Browsers always send Origin on them. */
+export function sameOriginPosts(origin: string) {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    if (req.method === "POST" && req.headers.origin !== undefined && req.headers.origin !== origin) {
+      res.status(403).type("text/plain").send(`Cross-origin request rejected. Use ${origin}.`);
+      return;
+    }
+    next();
+  };
+}
+
+/**
+ * CSRF protection for the forms: signed double-submit. A random id lives in an httpOnly cookie, and each form
+ * carries HMAC(secret, id) as a hidden field. An attacker who can plant a cookie still cannot compute the token.
+ * (On top of this, the session cookie is SameSite=Lax and POSTs are checked for a same-origin Origin header.)
+ */
+export function csrf(opts: { secret: string; cookieName: string; secure: boolean }) {
+  const sign = (id: string) => createHmac("sha256", opts.secret).update(`csrf:${id}`).digest("base64url");
+  const idOf = (req: Request) => {
+    const id = parseCookies(req.headers.cookie)[opts.cookieName];
+    return id && /^[\w-]{43}$/.test(id) ? id : null;
+  };
+  return {
+    /** The token to embed in a form. Sets the cookie on first use. */
+    token(req: Request, res: Response): string {
+      let id = idOf(req);
+      if (!id) {
+        id = randomBytes(32).toString("base64url");
+        res.cookie(opts.cookieName, id, { httpOnly: true, sameSite: "lax", secure: opts.secure, path: "/" });
+      }
+      return sign(id);
+    },
+    /** Express middleware for POST routes (the body must already be parsed). */
+    check(req: Request, res: Response, next: NextFunction): void {
+      const id = idOf(req);
+      const sent = typeof req.body?._csrf === "string" ? Buffer.from(req.body._csrf) : null;
+      const expected = id ? Buffer.from(sign(id)) : null;
+      if (!sent || !expected || sent.length !== expected.length || !timingSafeEqual(sent, expected)) {
+        res.status(403).type("text/plain").send("Invalid or missing CSRF token. Go back, reload the page and try again.");
+        return;
+      }
+      next();
+    },
+  };
+}
+
+/**
+ * Only an OIDC authorize URL on this server may be resumed after sign-in. Anything else (other hosts,
+ * other paths, junk) becomes null, so `returnTo` cannot be used as an open redirect. The result is relative.
+ */
+export function safeReturnTo(raw: unknown): string | null {
+  if (typeof raw !== "string" || raw.length > 4096) return null;
+  try {
+    const u = new URL(raw, "http://placeholder.invalid");
+    return /^(\/t\/[\w.-]+)?\/oauth2\/authorize$/.test(u.pathname) ? u.pathname + u.search : null;
+  } catch {
+    return null;
+  }
+}
+
+/** First string value of each query or body field. */
+export function strings(o: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (o && typeof o === "object") {
+    for (const [k, v] of Object.entries(o)) {
+      const s = Array.isArray(v) ? v[0] : v;
+      if (typeof s === "string") out[k] = s;
+    }
+  }
+  return out;
+}
