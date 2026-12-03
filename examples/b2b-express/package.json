@@ -1,0 +1,25 @@
+{
+  "name": "authloom-example-b2b-express",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Acme Projects: a multi-tenant B2B app (Express) whose customer organizations sign in through the central auth server.",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "tsx --env-file-if-exists=.env.local src/server.ts",
+    "dev": "tsx watch --env-file-if-exists=.env.local src/server.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "authloom": "file:../..",
+    "express": "5.3.0"
+  },
+  "devDependencies": {
+    "@types/express": "5.0.6",
+    "@types/node": "22.20.7",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3"
+  }
+}
