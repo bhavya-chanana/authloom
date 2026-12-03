@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createScimHandler } from "../../src/scim/index.js";
-import { setup } from "../core/helpers.js";
+import { code, setup } from "../core/helpers.js";
 
 const BASE = "https://app.test/t/acme/scim/v2";
 const PATCH = "urn:ietf:params:scim:api:messages:2.0:PatchOp";
@@ -212,6 +212,34 @@ describe("SCIM users", () => {
     expect((await w.acme.getUserByEmail("a@example.com"))).toBeNull();
     const other = await w.mk("c@example.com");
     expect((await w.call(`/Users/${other.id}`, { method: "PUT", body: { userName: "b@example.com" } })).status).toBe(409);
+  });
+
+  it("voids reset and magic-link tokens mailed to the old address when userName changes", async () => {
+    const w = await world();
+    const u = await w.mk("old@example.com");
+    await w.acme.requestPasswordReset("old@example.com");
+    await w.acme.magicLinks.request("old@example.com");
+    const reset = w.mails.find((m) => m.kind === "reset")!.token;
+    const magic = w.magic.at(-1)!.token;
+    expect((await w.patch(`/Users/${u.id}`, [{ op: "replace", path: "userName", value: "new@example.com" }])).status).toBe(200);
+    expect(await code(w.acme.resetPassword(reset, "a brand new password"))).toBe("INVALID_TOKEN");
+    expect(await code(w.acme.magicLinks.verify(magic))).toBe("INVALID_TOKEN");
+  });
+
+  it("lets only one of two concurrent writes with the same If-Match through", async () => {
+    const w = await world();
+    const u = await w.mk("race@example.com");
+    const g = (await w.call("/Groups", { method: "POST", body: { schemas: [GROUP], displayName: "Race" } })).body;
+    const send = (n: number) =>
+      w.call(`/Users/${u.id}`, { method: "PATCH", headers: { "if-match": u.meta.version }, body: { schemas: [PATCH], Operations: [{ op: "replace", path: "displayName", value: `n${n}` }] } });
+    const users = (await Promise.all([send(1), send(2)])).map((r) => r.status).sort();
+    expect(users).toEqual([200, 412]);
+    const rename = (n: number) => w.call(`/Groups/${g.id}`, { method: "PUT", headers: { "if-match": g.meta.version }, body: { displayName: `Race ${n}` } });
+    const groups = (await Promise.all([rename(1), rename(2)])).map((r) => r.status).sort();
+    expect(groups).toEqual([200, 412]);
+    // The claim is released afterwards: a write with the fresh version succeeds.
+    const fresh = (await w.call(`/Users/${u.id}`)).body.meta.version;
+    expect((await w.call(`/Users/${u.id}`, { method: "PATCH", headers: { "if-match": fresh }, body: { schemas: [PATCH], Operations: [{ op: "replace", path: "displayName", value: "n3" }] } })).status).toBe(200);
   });
 
   it("PATCH supports add/replace/remove, case-insensitive ops and Okta/Entra shapes", async () => {

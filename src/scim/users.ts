@@ -17,6 +17,7 @@ import { normalizeEmail, parseEmail } from "../core/email.js";
 import { scrubUnverifiedCredentials } from "../core/org.js";
 import type { Json, User } from "../types.js";
 import type { ScimCtx, ScimReply } from "./ctx.js";
+import { staleVersion, underVersion } from "./version.js";
 import {
   MAX_DISPLAY,
   MAX_EXTERNAL_ID,
@@ -457,6 +458,12 @@ async function commit(ctx: ScimCtx, before: User, s: UserState): Promise<User> {
       throw conflict(e) ?? e;
     }
   }
+  if (patch.email !== undefined) {
+    // Reset and sign-in links already mailed to the old address must not keep working once the account moved.
+    for (const type of ["password_reset", "email_verification", "magic_link"] as const) {
+      await adapter.deleteVerificationTokens(tenantId, before.id, type);
+    }
+  }
   if (activate) await ctx.tenant.enableUser(before.id);
 
   const after = (await adapter.getUserById(before.id)) ?? before;
@@ -471,7 +478,12 @@ async function commit(ctx: ScimCtx, before: User, s: UserState): Promise<User> {
 }
 
 function checkVersion(ifMatch: string | null, u: User): void {
-  if (!ifMatchOk(ifMatch, userEtag(u))) throw new ScimError(412, "The resource changed since it was read", "invalidVers");
+  if (!ifMatchOk(ifMatch, userEtag(u))) throw staleVersion();
+}
+
+/** Re-checks If-Match atomically with the write (see version.ts). */
+function guarded<T>(ctx: ScimCtx, before: User, ifMatch: string | null, write: () => Promise<T>): Promise<T> {
+  return underVersion(ctx, "User", before.id, ifMatch, userEtag(before), async () => userEtag(await requireUser(ctx, before.id)), write);
 }
 
 /** PUT: replaces the mutable attributes. Omitted name attributes and externalId are cleared; an omitted `active` is left alone. */
@@ -480,7 +492,7 @@ export async function replaceUser(ctx: ScimCtx, id: string, body: Record<string,
   checkVersion(ifMatch, before);
   const s = parseUserResource(body);
   checkEmailClaim(s);
-  return reply(ctx, 200, await commit(ctx, before, s));
+  return reply(ctx, 200, await guarded(ctx, before, ifMatch, () => commit(ctx, before, s)));
 }
 
 export async function patchUser(ctx: ScimCtx, id: string, body: Record<string, unknown>, ifMatch: string | null): Promise<ScimReply> {
@@ -489,12 +501,16 @@ export async function patchUser(ctx: ScimCtx, id: string, body: Record<string, u
   const ops = parsePatchBody(body);
   const s = stateOf(before);
   applyUserOps(s, ops);
-  return reply(ctx, 200, await commit(ctx, before, s));
+  return reply(ctx, 200, await guarded(ctx, before, ifMatch, () => commit(ctx, before, s)));
 }
 
 export async function deleteUser(ctx: ScimCtx, id: string, ifMatch: string | null): Promise<ScimReply> {
   const user = await requireUser(ctx, id);
   checkVersion(ifMatch, user);
+  return guarded(ctx, user, ifMatch, () => deprovision(ctx, user));
+}
+
+async function deprovision(ctx: ScimCtx, user: User): Promise<ScimReply> {
   const { adapter, tenantId, internals } = ctx;
   await ctx.tenant.disableUser(user.id); // also ends sessions and refresh tokens
   for (const k of await adapter.listApiKeys(tenantId, { userId: user.id })) {

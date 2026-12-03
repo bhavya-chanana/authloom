@@ -114,7 +114,9 @@ export type VerificationTokenType =
   | "password_reset"
   | "magic_link"
   | "mfa_pending"
-  | "webauthn_challenge";
+  | "webauthn_challenge"
+  /** A short-lived claim on one version of a SCIM resource while an If-Match write runs. */
+  | "scim_version";
 
 export interface VerificationToken {
   id: string;

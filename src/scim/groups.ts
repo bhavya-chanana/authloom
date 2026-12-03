@@ -11,6 +11,7 @@ import { AdapterConflictError } from "../adapter.js";
 import { AuthloomError } from "../errors.js";
 import type { Role, User } from "../types.js";
 import type { ScimCtx, ScimReply } from "./ctx.js";
+import { staleVersion, underVersion } from "./version.js";
 import { visibleUser } from "./users.js";
 import {
   MAX_DISPLAY,
@@ -206,7 +207,12 @@ const roleExists = (e: unknown): ScimError | null =>
   e instanceof AuthloomError && e.code === "ROLE_EXISTS" ? uniqueness("displayName is already taken") : null;
 
 function checkVersion(ifMatch: string | null, l: Loaded): void {
-  if (!ifMatchOk(ifMatch, etagOf(l))) throw new ScimError(412, "The resource changed since it was read", "invalidVers");
+  if (!ifMatchOk(ifMatch, etagOf(l))) throw staleVersion();
+}
+
+/** Re-checks If-Match atomically with the write (see version.ts). */
+function guarded<T>(ctx: ScimCtx, before: Loaded, ifMatch: string | null, write: () => Promise<T>): Promise<T> {
+  return underVersion(ctx, "Group", before.role.id, ifMatch, etagOf(before), async () => etagOf(await requireGroup(ctx, before.role.id)), write);
 }
 
 /** Brings the role to `name` and the member set to `wanted`. Returns what changed. */
@@ -293,7 +299,7 @@ export async function replaceGroup(ctx: ScimCtx, id: string, body: Record<string
   const name = parseName(body["displayName"]);
   const ids = body["members"] === undefined ? [] : parseMemberIds(body["members"]);
   await requireUsers(ctx, ids, new Map());
-  const r = await apply(ctx, before, name, new Set(ids));
+  const r = await guarded(ctx, before, ifMatch, () => apply(ctx, before, name, new Set(ids)));
   await emitUpdated(ctx, before.role, name, r);
   return reply(ctx, 200, await loadMembers(ctx, (await ctx.adapter.getRoleById(id)) ?? before.role));
 }
@@ -304,7 +310,7 @@ export async function patchGroup(ctx: ScimCtx, id: string, body: Record<string, 
   const ops = parsePatchBody(body);
   const s: GroupState = { name: before.role.name, members: new Set(before.memberIds) };
   await applyGroupOps(ctx, s, ops);
-  const r = await apply(ctx, before, s.name, s.members);
+  const r = await guarded(ctx, before, ifMatch, () => apply(ctx, before, s.name, s.members));
   await emitUpdated(ctx, before.role, s.name, r);
   return reply(ctx, 200, await loadMembers(ctx, (await ctx.adapter.getRoleById(id)) ?? before.role));
 }
@@ -312,7 +318,7 @@ export async function patchGroup(ctx: ScimCtx, id: string, body: Record<string, 
 export async function deleteGroup(ctx: ScimCtx, id: string, ifMatch: string | null): Promise<ScimReply> {
   const before = await requireGroup(ctx, id);
   checkVersion(ifMatch, before);
-  await ctx.tenant.rbac.deleteRole(before.role.name);
+  await guarded(ctx, before, ifMatch, () => ctx.tenant.rbac.deleteRole(before.role.name));
   await ctx.internals.emit({ type: "scim.group.deleted", tenantId: ctx.tenantId, roleId: before.role.id, name: before.role.name, apiKeyPublicId: ctx.apiKeyPublicId });
   return { status: 204 };
 }
