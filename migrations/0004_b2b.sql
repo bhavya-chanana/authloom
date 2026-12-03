@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS "authloom".invitations (
   CONSTRAINT invitations_token_hash_key UNIQUE (token_hash)
 );
 CREATE INDEX IF NOT EXISTS invitations_tenant_email_idx ON "authloom".invitations (tenant_id, email);
+CREATE UNIQUE INDEX IF NOT EXISTS invitations_open_email_key ON "authloom".invitations (tenant_id, email) WHERE accepted_at IS NULL AND revoked_at IS NULL;
 CREATE INDEX IF NOT EXISTS invitations_invited_by_idx ON "authloom".invitations (invited_by);
 CREATE INDEX IF NOT EXISTS invitations_accepted_user_id_idx ON "authloom".invitations (accepted_user_id);
 

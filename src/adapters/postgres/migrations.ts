@@ -270,6 +270,7 @@ CREATE TABLE IF NOT EXISTS ${S}.invitations (
   CONSTRAINT invitations_token_hash_key UNIQUE (token_hash)
 );
 CREATE INDEX IF NOT EXISTS invitations_tenant_email_idx ON ${S}.invitations (tenant_id, email);
+CREATE UNIQUE INDEX IF NOT EXISTS invitations_open_email_key ON ${S}.invitations (tenant_id, email) WHERE accepted_at IS NULL AND revoked_at IS NULL;
 CREATE INDEX IF NOT EXISTS invitations_invited_by_idx ON ${S}.invitations (invited_by);
 CREATE INDEX IF NOT EXISTS invitations_accepted_user_id_idx ON ${S}.invitations (accepted_user_id);
 

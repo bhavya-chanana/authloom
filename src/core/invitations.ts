@@ -18,7 +18,8 @@ const invalidToken = (): AuthloomError => new AuthloomError("INVALID_TOKEN", "In
 
 export function invitationStatus(inv: Invitation, at: Date): InvitationStatus {
   if (inv.acceptedAt) return "accepted";
-  if (inv.revokedAt) return "revoked";
+  // An expired invitation superseded by a new one is closed with revokedAt after its expiry; it still reads as expired.
+  if (inv.revokedAt) return inv.revokedAt.getTime() >= inv.expiresAt.getTime() ? "expired" : "revoked";
   if (inv.expiresAt.getTime() <= at.getTime()) return "expired";
   return "pending";
 }
@@ -72,13 +73,18 @@ export function createInvitations(internals: AuthloomInternals, tenantId: string
         invitedBy = inviter.id;
       }
       const t = now();
+      const exists = () => new AuthloomError("INVITATION_EXISTS", "A pending invitation for this email already exists; resend or revoke it");
       for (const existing of await adapter.listInvitations(tenantId, { email })) {
-        if (invitationStatus(existing, t) === "pending") {
-          throw new AuthloomError("INVITATION_EXISTS", "A pending invitation for this email already exists; resend or revoke it");
-        }
+        const status = invitationStatus(existing, t);
+        if (status === "pending") throw exists();
+        // An expired invitation is still open in storage (resend can revive it); close it so the new one may take its place.
+        if (status === "expired" && !existing.acceptedAt && !existing.revokedAt) await adapter.revokeInvitation(existing.id, t);
       }
       const token = crypto.randomToken();
-      const row = await adapter.createInvitation({
+      // The adapter allows one open invitation per tenant and email, so of two concurrent creates only one gets here.
+      let row: Invitation;
+      try {
+        row = await adapter.createInvitation({
         id: crypto.generateId(t.getTime()),
         tenantId,
         email,
@@ -91,6 +97,10 @@ export function createInvitations(internals: AuthloomInternals, tenantId: string
         revokedAt: null,
         createdAt: t,
       });
+      } catch (e) {
+        if (e instanceof AdapterConflictError && e.field === "email") throw exists();
+        throw e;
+      }
       const pub = toPublicInvitation(row, t);
       try {
         await send({ tenantId, invitation: pub, token });

@@ -105,6 +105,23 @@ describe("invitations.create", () => {
     expect(new Set([first.id, second.id, third.id, fourth.id]).size).toBe(4);
   });
 
+  it("of two concurrent invitations for one email, exactly one is created and sent", async () => {
+    const { acme, invites } = await withTenant();
+    const results = await Promise.all([1, 2, 3].map(() => code(acme.invitations.create({ email: "race@acme.com" }))));
+    expect(results.sort()).toEqual(["INVITATION_EXISTS", "INVITATION_EXISTS", "ok"]);
+    expect(invites).toHaveLength(1);
+    expect(await acme.invitations.list({ status: "pending" })).toHaveLength(1);
+  });
+
+  it("an expired invitation replaced by a new one still lists as expired and cannot be revived", async () => {
+    const { acme, clock } = await withTenant();
+    const old = await acme.invitations.create({ email: "x@acme.com", expiresInSeconds: 10 });
+    clock.advance(11_000);
+    await acme.invitations.create({ email: "x@acme.com" });
+    expect((await acme.invitations.list()).find((i) => i.id === old.id)!.status).toBe("expired");
+    expect(await code(acme.invitations.resend(old.id))).toBe("INVALID_REQUEST");
+  });
+
   it("the same email can be invited to two tenants", async () => {
     const { auth, acme } = await withTenant();
     await auth.tenants.create({ id: "globex", name: "Globex" });
@@ -324,6 +341,27 @@ describe("invitations.accept: existing user", () => {
     expect(await acme.validateSession(attacker.sessionToken)).toBeNull();
     expect(await acme.validateSession(r.sessionToken)).not.toBeNull();
     expect((await adapter.getUserById(r.user.id))!.passwordHash).toBeNull();
+  });
+
+  it("a password sign-in racing the acceptance does not keep its session", async () => {
+    const { acme, adapter, invites } = await withTenant();
+    const attacker = await acme.signUp({ email: "victim@acme.com", password: "attacker password 1" });
+    await acme.invitations.create({ email: "victim@acme.com", roles: ["member"] });
+    // Run the whole acceptance after the sign-in has verified the password but before it writes its session.
+    const create = adapter.createSession.bind(adapter);
+    let accepted = false;
+    adapter.createSession = async (sess) => {
+      if (!accepted && sess.userId === attacker.user.id) {
+        accepted = true;
+        await acme.invitations.accept(invites[0]!.token);
+      }
+      return create(sess);
+    };
+    expect(await code(acme.signIn({ email: "victim@acme.com", password: "attacker password 1" }))).toBe("INVALID_CREDENTIALS");
+    adapter.createSession = create;
+    const left = await adapter.listSessionsByUser(attacker.user.id);
+    expect(left).toHaveLength(1); // only the one the acceptance itself created
+    expect(left[0]!.amr).toEqual(["email"]);
   });
 
   it("removes OAuth identities the unverified registrant linked before acceptance", async () => {

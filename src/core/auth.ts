@@ -193,10 +193,20 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
         await emit({ type: "user.sign_in_failed", tenantId, email, reason: "email_not_verified", ctx });
         throw new AuthloomError("EMAIL_NOT_VERIFIED", "Email not verified");
       }
+      let verifiedHash = user.passwordHash;
       if (needsRehash(user.passwordHash)) {
-        await adapter.updateUser(user.id, { passwordHash: await hashPassword(password), updatedAt: now() });
+        verifiedHash = await hashPassword(password);
+        await adapter.updateUser(user.id, { passwordHash: verifiedHash, updatedAt: now() });
       }
-      return internals.completeSignIn(tenantId, user.id, ["pwd"], ctx);
+      const result = await internals.completeSignIn(tenantId, user.id, ["pwd"], ctx);
+      // The password may have been cleared or changed while this request was verifying it (an account reclaimed by
+      // its inbox owner, a reset). Re-read after the session exists, so a change before or during its creation undoes it.
+      const current = (await adapter.getUserById(user.id))?.passwordHash ?? null;
+      if (current !== verifiedHash && !(current && (await verifyPassword(current, password)))) {
+        if (!result.mfaRequired) await adapter.deleteSession(result.session.id);
+        return fail("bad_password");
+      }
+      return result;
     },
 
     async validateSession(sessionToken) {

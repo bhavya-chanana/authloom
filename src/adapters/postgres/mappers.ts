@@ -37,6 +37,7 @@ const CONSTRAINT_FIELDS: Record<string, string> = {
   api_keys_public_id_key: "publicId",
   users_tenant_external_id_key: "externalId",
   invitations_token_hash_key: "tokenHash",
+  invitations_open_email_key: "email",
   tenant_domains_tenant_domain_key: "domain",
   tenant_domains_verified_domain_key: "domain",
 };

@@ -198,6 +198,7 @@ export interface DatabaseAdapter {
 
   // ── invitations ─────────────────────────────────────────
   /** Unique on id and on tokenHash (conflict field "tokenHash"). */
+  /** Unique on tokenHash, and on (tenantId, email) among open invitations (acceptedAt and revokedAt null): a second open one conflicts on "email". */
   createInvitation(invitation: Invitation): Promise<Invitation>;
   getInvitation(id: string): Promise<Invitation | null>;
   /** Lookup by token hash, wherever it lives; core checks tenantId. */

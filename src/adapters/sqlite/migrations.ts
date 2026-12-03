@@ -265,6 +265,7 @@ CREATE TABLE ${t("invitations")} (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX ${p}invitations_tenant_email_idx ON ${t("invitations")} (tenant_id, email);
+CREATE UNIQUE INDEX ${p}invitations_open_email_key ON ${t("invitations")} (tenant_id, email) WHERE accepted_at IS NULL AND revoked_at IS NULL;
 CREATE INDEX ${p}invitations_invited_by_idx ON ${t("invitations")} (invited_by);
 CREATE INDEX ${p}invitations_accepted_user_id_idx ON ${t("invitations")} (accepted_user_id);
 

@@ -533,6 +533,9 @@ export function memoryAdapter(): DatabaseAdapter {
     async createInvitation(inv) {
       if (invitations.has(inv.id)) throw new AdapterConflictError("Invitation id exists", "id");
       if (find(invitations, (i) => i.tokenHash === inv.tokenHash)) throw new AdapterConflictError("Invitation token exists", "tokenHash");
+      if (!inv.acceptedAt && !inv.revokedAt && find(invitations, (i) => i.tenantId === inv.tenantId && i.email === inv.email && !i.acceptedAt && !i.revokedAt)) {
+        throw new AdapterConflictError("An open invitation for this email exists", "email");
+      }
       invitations.set(inv.id, clone(inv));
       return clone(inv);
     },

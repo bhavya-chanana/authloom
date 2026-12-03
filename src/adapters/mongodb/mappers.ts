@@ -45,6 +45,7 @@ export const INDEX_FIELDS: Record<string, string> = {
   uq_api_keys_public_id: "publicId",
   uq_users_tenant_external_id: "externalId",
   uq_invitations_token_hash: "tokenHash",
+  uq_invitations_open_email: "email",
   uq_tenant_domains_tenant_domain: "domain",
   uq_tenant_domains_verified_domain: "domain",
 };

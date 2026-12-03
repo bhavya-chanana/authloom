@@ -1351,6 +1351,16 @@ export function runAdapterConformance(
         expect(await a.getInvitation(id())).toBeNull();
         expect(await a.getInvitationByTokenHash("nope")).toBeNull();
       });
+      it("allows one open invitation per tenant and email (conflict on email), any number of closed ones", async () => {
+        const other = await a.createTenant(mkTenant());
+        const open = await a.createInvitation(mkInvitation(t.id, { email: "one@acme.com" }));
+        await expectConflict(a.createInvitation(mkInvitation(t.id, { email: "one@acme.com" })), "email");
+        await a.createInvitation(mkInvitation(other.id, { email: "one@acme.com" })); // another tenant
+        await a.createInvitation(mkInvitation(t.id, { email: "one@acme.com", revokedAt: at(1) }));
+        await a.createInvitation(mkInvitation(t.id, { email: "one@acme.com", acceptedAt: at(1) }));
+        await a.revokeInvitation(open.id, at(2));
+        await a.createInvitation(mkInvitation(t.id, { email: "one@acme.com" })); // the slot is free again
+      });
       it("rejects duplicate id and duplicate token hash (globally, across tenants)", async () => {
         const i = await a.createInvitation(mkInvitation(t.id));
         await expectConflict(a.createInvitation(mkInvitation(t.id, { id: i.id })), "id");

@@ -137,6 +137,8 @@ const INDEXES: Record<CollectionName, IndexDescription[]> = {
   invitations: [
     idx("uq_invitations_token_hash", { tokenHash: 1 }, true),
     idx("invitations_tenant_email", { tenantId: 1, email: 1 }),
+    // One open (not accepted, not revoked) invitation per tenant and email.
+    idx("uq_invitations_open_email", { tenantId: 1, email: 1 }, true, { acceptedAt: { $type: "null" }, revokedAt: { $type: "null" } }),
     idx("invitations_invited_by", { invitedBy: 1 }),
     idx("invitations_accepted_user", { acceptedUserId: 1 }),
   ],

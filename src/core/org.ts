@@ -182,19 +182,24 @@ export async function mergeSettings(internals: AuthloomInternals, tenant: Tenant
  */
 export async function scrubUnverifiedCredentials(internals: AuthloomInternals, userId: string): Promise<void> {
   const { adapter } = internals;
+  const at = internals.now();
+  // The password goes first so it cannot mint a new session while the rest is cleared; password sign-in also re-checks
+  // the stored hash after it creates a session (see signIn), so one already in flight is undone.
+  await adapter.updateUser(userId, { passwordHash: null, mfaEnabled: false, updatedAt: at });
   for (const f of await adapter.listMfaFactors(userId)) await adapter.deleteMfaFactor(f.id);
   await adapter.replaceRecoveryCodes(userId, []);
   for (const k of await adapter.listPasskeysByUser(userId)) await adapter.deletePasskey(k.id);
-  await adapter.deleteSessionsByUser(userId);
-  await adapter.revokeRefreshTokensByUser(userId, internals.now());
   // A linked OAuth identity registered before the address was verified could sign the registrant straight back in.
   for (const a of await adapter.listAccountsByUser(userId)) await adapter.deleteAccount(a.id);
   // Codes and user-bound API keys minted while the address was unproven would keep working otherwise.
-  await adapter.invalidateAuthorizationCodesByUser(userId, internals.now());
+  await adapter.invalidateAuthorizationCodesByUser(userId, at);
   const user = await adapter.getUserById(userId);
   if (user) {
     for (const k of await adapter.listApiKeys(user.tenantId, { userId })) {
-      if (!k.revokedAt) await adapter.revokeApiKey(k.id, internals.now());
+      if (!k.revokedAt) await adapter.revokeApiKey(k.id, at);
     }
   }
+  // Sessions and refresh tokens last, after every way of getting a new one is gone.
+  await adapter.deleteSessionsByUser(userId);
+  await adapter.revokeRefreshTokensByUser(userId, internals.now());
 }
