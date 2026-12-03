@@ -287,6 +287,27 @@ CREATE TABLE IF NOT EXISTS ${S}.tenant_domains (
 CREATE UNIQUE INDEX IF NOT EXISTS tenant_domains_verified_domain_key ON ${S}.tenant_domains (domain) WHERE verified_at IS NOT NULL;
 `,
   },
+  {
+    id: "0005_sso_connections",
+    sql: (S) => `
+CREATE TABLE IF NOT EXISTS ${S}.sso_connections (
+  id text PRIMARY KEY,
+  tenant_id text NOT NULL REFERENCES ${S}.tenants (id) ON DELETE CASCADE,
+  type text NOT NULL,
+  name text NOT NULL,
+  issuer text NOT NULL,
+  client_id text NOT NULL,
+  -- Ciphertext produced by core (secret box purpose "sso-client"), never the plain secret.
+  client_secret text,
+  scopes text[] NOT NULL DEFAULT '{}',
+  token_endpoint_auth_method text NOT NULL DEFAULT 'client_secret_basic',
+  enabled boolean NOT NULL DEFAULT true,
+  created_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sso_connections_tenant_id_idx ON ${S}.sso_connections (tenant_id);
+`,
+  },
 ];
 
 export interface RunMigrationsOptions {

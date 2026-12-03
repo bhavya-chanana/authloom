@@ -13,11 +13,12 @@ export interface SecretBox {
   needsReencrypt(token: string): boolean;
 }
 
-export type SecretBoxPurpose = "totp" | "oauth-tokens";
+export type SecretBoxPurpose = "totp" | "oauth-tokens" | "sso-client";
 
 const PURPOSES: Record<SecretBoxPurpose, { info: string; needs: string }> = {
   totp: { info: "authloom:totp:v1", needs: "MFA" },
   "oauth-tokens": { info: "authloom:oauth-tokens:v1", needs: "storing OAuth tokens" },
+  "sso-client": { info: "authloom:sso-client:v1", needs: "storing SSO client secrets" },
 };
 
 const b64 = (b: Uint8Array) => Buffer.from(b).toString("base64url");

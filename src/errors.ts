@@ -35,6 +35,9 @@ export type AuthloomErrorCode =
   | "DOMAIN_NOT_FOUND"
   | "INVITATION_EXISTS"
   | "INVITATION_NOT_FOUND"
+  | "SSO_REQUIRED"
+  | "SSO_EMAIL_REQUIRED"
+  | "SSO_CONNECTION_NOT_FOUND"
   | "CONFIG_ERROR";
 
 /** HTTP status that framework adapters should use for each code. */
@@ -75,6 +78,9 @@ export const errorStatus: Record<AuthloomErrorCode, number> = {
   DOMAIN_NOT_FOUND: 404,
   INVITATION_EXISTS: 409,
   INVITATION_NOT_FOUND: 404,
+  SSO_REQUIRED: 403,
+  SSO_EMAIL_REQUIRED: 400,
+  SSO_CONNECTION_NOT_FOUND: 404,
   CONFIG_ERROR: 500,
 };
 

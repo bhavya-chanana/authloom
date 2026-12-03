@@ -15,6 +15,7 @@ import type {
   RefreshToken,
   Role,
   Session,
+  SsoConnection,
   Tenant,
   TenantDomain,
   User,
@@ -221,6 +222,21 @@ const mkDomain = (tenantId: string, o: Partial<TenantDomain> = {}): TenantDomain
   verificationToken: id(),
   verifiedAt: null,
   createdAt: at(0),
+  ...o,
+});
+const mkSso = (tenantId: string, o: Partial<SsoConnection> = {}): SsoConnection => ({
+  id: id(),
+  tenantId,
+  type: "oidc",
+  name: "Okta",
+  issuer: "https://idp.example.com",
+  clientId: "client-1",
+  clientSecret: "v1.ciphertext",
+  scopes: ["openid", "email", "profile"],
+  tokenEndpointAuthMethod: "client_secret_basic",
+  enabled: true,
+  createdAt: at(0),
+  updatedAt: at(0),
   ...o,
 });
 const mkConsent = (userId: string, clientId: string, o: Partial<Consent> = {}): Consent => ({
@@ -1489,6 +1505,81 @@ export function runAdapterConformance(
         expect((await a.getInvitation(saved.id))!.roles).toEqual(["a"]);
         (await a.getInvitation(saved.id))!.roles.push("x");
         expect((await a.getInvitation(saved.id))!.roles).toEqual(["a"]);
+      });
+    });
+
+    describe("SSO connections", () => {
+      it("creates and reads, round-tripping every field (including a null secret)", async () => {
+        const c = mkSso(t.id, { createdAt: at(1), updatedAt: at(2), scopes: ["openid", "groups"] });
+        const pub = mkSso(t.id, { clientSecret: null, enabled: false, createdAt: at(3), updatedAt: at(3) });
+        expect(await a.createSsoConnection(c)).toEqual(c);
+        expect(await a.createSsoConnection(pub)).toEqual(pub);
+        expect(await a.getSsoConnection(c.id)).toEqual(c);
+        expect(await a.getSsoConnection(pub.id)).toEqual(pub);
+        expect((await a.getSsoConnection(c.id))!.createdAt).toBeInstanceOf(Date);
+        expect(await a.getSsoConnection(id())).toBeNull();
+      });
+      it("ids are unique", async () => {
+        const c = await a.createSsoConnection(mkSso(t.id));
+        await expectConflict(a.createSsoConnection(mkSso(t.id, { id: c.id })), "id");
+      });
+      it("lists a tenant's connections (disabled included) by createdAt, and only that tenant's", async () => {
+        const other = await a.createTenant(mkTenant());
+        const second = await a.createSsoConnection(mkSso(t.id, { createdAt: at(5) }));
+        const first = await a.createSsoConnection(mkSso(t.id, { createdAt: at(1), enabled: false }));
+        await a.createSsoConnection(mkSso(other.id));
+        expect((await a.listSsoConnections(t.id)).map((c) => c.id)).toEqual([first.id, second.id]);
+        expect(await a.listSsoConnections(`t-${id()}`)).toEqual([]);
+      });
+      it("updates only the given mutable fields; a missing id returns null", async () => {
+        const c = await a.createSsoConnection(mkSso(t.id));
+        const u = await a.updateSsoConnection(c.id, {
+          name: "Entra",
+          enabled: false,
+          scopes: ["openid"],
+          clientSecret: null,
+          clientId: "c2",
+          tokenEndpointAuthMethod: "client_secret_post",
+          updatedAt: at(9),
+        });
+        expect(u).toEqual({
+          ...c,
+          name: "Entra",
+          enabled: false,
+          scopes: ["openid"],
+          clientSecret: null,
+          clientId: "c2",
+          tokenEndpointAuthMethod: "client_secret_post",
+          updatedAt: at(9),
+        });
+        expect(await a.getSsoConnection(c.id)).toEqual(u);
+        const same = await a.updateSsoConnection(c.id, { updatedAt: at(10) });
+        expect(same).toMatchObject({ name: "Entra", issuer: c.issuer, tenantId: t.id, updatedAt: at(10) });
+        expect(await a.updateSsoConnection(id(), { name: "x" })).toBeNull();
+      });
+      it("deleteSsoConnection removes one and is a no-op when missing", async () => {
+        const c = await a.createSsoConnection(mkSso(t.id));
+        const keep = await a.createSsoConnection(mkSso(t.id));
+        await a.deleteSsoConnection(c.id);
+        await a.deleteSsoConnection(c.id);
+        expect(await a.getSsoConnection(c.id)).toBeNull();
+        expect(await a.getSsoConnection(keep.id)).not.toBeNull();
+      });
+      it("deleting a tenant removes its connections and leaves other tenants'", async () => {
+        const other = await a.createTenant(mkTenant());
+        const mine = await a.createSsoConnection(mkSso(t.id));
+        const keep = await a.createSsoConnection(mkSso(other.id));
+        await a.deleteTenant(t.id);
+        expect(await a.getSsoConnection(mine.id)).toBeNull();
+        expect(await a.getSsoConnection(keep.id)).not.toBeNull();
+      });
+      it("returns copies", async () => {
+        const saved = await a.createSsoConnection(mkSso(t.id));
+        saved.scopes.push("mutated");
+        saved.enabled = false;
+        const again = (await a.getSsoConnection(saved.id))!;
+        expect(again.scopes).toEqual(["openid", "email", "profile"]);
+        expect(again.enabled).toBe(true);
       });
     });
 

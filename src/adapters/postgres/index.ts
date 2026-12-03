@@ -15,6 +15,7 @@ import {
   mapRole,
   mapSession,
   mapTenant,
+  mapSsoConnection,
   mapTenantDomain,
   mapUser,
   mapVerification,
@@ -534,6 +535,37 @@ export function postgresAdapter(opts: PostgresAdapterOptions): DatabaseAdapter {
       one(`UPDATE ${T("tenant_domains")} SET verified_at = COALESCE(verified_at, $2) WHERE id = $1 RETURNING *`, [id, verifiedAt], mapTenantDomain),
     async deleteTenantDomain(id) {
       await q(`DELETE FROM ${T("tenant_domains")} WHERE id = $1`, [id]);
+    },
+
+    // ── enterprise SSO
+    createSsoConnection: (c) =>
+      insert(
+        `INSERT INTO ${T("sso_connections")} (id, tenant_id, type, name, issuer, client_id, client_secret, scopes, token_endpoint_auth_method, enabled, created_at, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
+        [c.id, c.tenantId, c.type, c.name, c.issuer, c.clientId, c.clientSecret, c.scopes, c.tokenEndpointAuthMethod, c.enabled, c.createdAt, c.updatedAt],
+        mapSsoConnection,
+      ),
+    getSsoConnection: (id) => one(`SELECT * FROM ${T("sso_connections")} WHERE id = $1`, [id], mapSsoConnection),
+    listSsoConnections: (tenantId) =>
+      many(`SELECT * FROM ${T("sso_connections")} WHERE tenant_id = $1 ORDER BY created_at, id`, [tenantId], mapSsoConnection),
+    updateSsoConnection: (id, patch) =>
+      update(
+        "sso_connections",
+        id,
+        patch,
+        {
+          name: "name",
+          clientId: "client_id",
+          clientSecret: "client_secret",
+          scopes: "scopes",
+          tokenEndpointAuthMethod: "token_endpoint_auth_method",
+          enabled: "enabled",
+          updatedAt: "updated_at",
+        },
+        mapSsoConnection,
+      ),
+    async deleteSsoConnection(id) {
+      await q(`DELETE FROM ${T("sso_connections")} WHERE id = $1`, [id]);
     },
   };
 }

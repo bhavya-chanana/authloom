@@ -8,6 +8,7 @@ import { AuthloomError } from "../errors.js";
 import { defaultTenantSettings, resolveTenantSettings, SIGN_UP_POLICIES } from "../settings.js";
 import type { Tenant, TenantSettings, User } from "../types.js";
 import type { AuthloomInternals } from "./context.js";
+import { isValidEmail } from "./email.js";
 
 /** How an account is about to be created. `invitation` is always allowed. */
 export type SignUpVia = "password" | "magic-link" | "oauth" | "sso" | "invitation";
@@ -67,8 +68,8 @@ async function signUpAllowed(
   const s = await loadSettings(internals, tenantId);
   if (s.signUpPolicy === "open") return true;
   if (s.signUpPolicy === "invite-only") return false;
-  // "domain". An OAuth profile whose email the provider did not verify proves nothing about the domain.
-  if (via === "oauth" && opts.emailVerified !== true) return false;
+  // "domain". An OAuth or SSO profile whose email the provider did not verify proves nothing about the domain.
+  if ((via === "oauth" || via === "sso") && opts.emailVerified !== true) return false;
   const domain = emailDomain(email);
   if (s.allowedDomains.includes(domain)) return true;
   const verified = await internals.adapter.getVerifiedTenantDomain(domain);
@@ -81,7 +82,7 @@ export const isSignUpAllowed = signUpAllowed;
 /**
  * Throws SIGNUP_NOT_ALLOWED (403) when the tenant's policy forbids creating an account for `email`.
  * Only account creation is gated: existing users keep signing in. `email` must be normalized.
- * `emailVerified` matters for `oauth` under the `domain` policy: it must be true.
+ * `emailVerified` matters for `oauth` and `sso` under the `domain` policy: it must be true.
  */
 export async function assertSignUpAllowed(
   internals: AuthloomInternals,
@@ -93,6 +94,28 @@ export async function assertSignUpAllowed(
   if (!(await signUpAllowed(internals, tenantId, email, via, opts))) {
     throw new AuthloomError("SIGNUP_NOT_ALLOWED", "Sign-up is not allowed for this email address");
   }
+}
+
+/**
+ * When the tenant enforces SSO for this email, the id of the connection to send the user to; otherwise null.
+ * Enforcement needs all three: `enforceSso` on, the email's domain verified for this tenant, and at least one enabled
+ * connection (so a tenant can never lock itself out by switching it on before it has an identity provider).
+ * `email` must be normalized; anything that is not a valid email is never enforced.
+ */
+export async function ssoConnectionRequiredFor(internals: AuthloomInternals, tenantId: string, email: string): Promise<string | null> {
+  if (typeof email !== "string" || !isValidEmail(email)) return null;
+  const settings = await loadSettings(internals, tenantId);
+  if (!settings.enforceSso) return null;
+  const claim = await internals.adapter.getVerifiedTenantDomain(emailDomain(email));
+  if (!claim || claim.tenantId !== tenantId) return null;
+  const connection = (await internals.adapter.listSsoConnections(tenantId)).find((c) => c.enabled);
+  return connection?.id ?? null;
+}
+
+/** Throws SSO_REQUIRED (403, with `details.connectionId`) when the tenant enforces SSO for `email`. */
+export async function assertSsoNotRequired(internals: AuthloomInternals, tenantId: string, email: string): Promise<void> {
+  const connectionId = await ssoConnectionRequiredFor(internals, tenantId, email);
+  if (connectionId) throw new AuthloomError("SSO_REQUIRED", "Single sign-on is required for this email address", { connectionId });
 }
 
 /**
@@ -157,7 +180,7 @@ export async function mergeSettings(internals: AuthloomInternals, tenant: Tenant
   }
   if (patch.enforceSso !== undefined) {
     if (typeof patch.enforceSso !== "boolean") throw bad("enforceSso must be a boolean");
-    // Enforced once the tenant has an SSO connection; until then it is recorded and changes no sign-in behaviour.
+    // Enforced (see ssoConnectionRequiredFor) while the tenant has an enabled SSO connection; until then it is only recorded.
     next.enforceSso = patch.enforceSso;
   }
   if (patch.autoJoin !== undefined) {

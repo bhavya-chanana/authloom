@@ -5,7 +5,7 @@ import { AuthloomError } from "../errors.js";
 import type { Invitation, InvitationStatus, PublicInvitation, User } from "../types.js";
 import { addSeconds, DAY, toPublicUser, type AuthloomInternals } from "./context.js";
 import { parseEmail } from "./email.js";
-import { applyAutoJoin, scrubUnverifiedCredentials, validateRoleNames } from "./org.js";
+import { applyAutoJoin, scrubUnverifiedCredentials, ssoConnectionRequiredFor, validateRoleNames } from "./org.js";
 import { checkPasswordPolicy, hashPassword } from "./password.js";
 
 const DEFAULT_TTL_SECONDS = 7 * DAY;
@@ -157,6 +157,13 @@ export function createInvitations(internals: AuthloomInternals, tenantId: string
       const { password, name } = input ?? {};
       if (password !== undefined && typeof password !== "string") throw bad("password must be a string");
       if (name !== undefined && (typeof name !== "string" || name.length > MAX_NAME_LENGTH)) throw bad("name must be a string of at most 200 characters");
+
+      // At an SSO-enforced domain accepting still works (the invitee proved their inbox), but it can never set a password.
+      // Refused up front, before the token is consumed, so the invitee can retry without one.
+      if (password !== undefined) {
+        const connectionId = await ssoConnectionRequiredFor(internals, tenantId, peek.email);
+        if (connectionId) throw new AuthloomError("SSO_REQUIRED", "Single sign-on is required for this email address; accept without a password", { connectionId });
+      }
 
       let existing = await adapter.getUserByEmail(tenantId, peek.email);
       if (existing?.disabledAt) throw new AuthloomError("USER_DISABLED", "Account disabled");

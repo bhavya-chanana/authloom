@@ -12,6 +12,7 @@ import type {
   RefreshToken,
   Role,
   Session,
+  SsoConnection,
   Tenant,
   TenantDomain,
   User,
@@ -52,6 +53,7 @@ export function memoryAdapter(): DatabaseAdapter {
   const apiKeys = new Map<string, ApiKey>();
   const invitations = new Map<string, Invitation>();
   const domains = new Map<string, TenantDomain>();
+  const ssoConnections = new Map<string, SsoConnection>();
 
   const find = <T>(m: Map<string, T>, pred: (v: T) => boolean): T | undefined => {
     for (const v of m.values()) if (pred(v)) return v;
@@ -139,6 +141,7 @@ export function memoryAdapter(): DatabaseAdapter {
       removeWhere(codes, (c) => c.tenantId === id);
       removeWhere(invitations, (i) => i.tenantId === id);
       removeWhere(domains, (d) => d.tenantId === id);
+      removeWhere(ssoConnections, (c) => c.tenantId === id);
     },
 
     // ── users ──
@@ -607,6 +610,29 @@ export function memoryAdapter(): DatabaseAdapter {
     },
     async deleteTenantDomain(id) {
       domains.delete(id);
+    },
+
+    // ── enterprise SSO ──
+    async createSsoConnection(c) {
+      if (ssoConnections.has(c.id)) throw new AdapterConflictError("SSO connection id exists", "id");
+      ssoConnections.set(c.id, clone(c));
+      return clone(c);
+    },
+    async getSsoConnection(id) {
+      return cloneOrNull(ssoConnections.get(id));
+    },
+    async listSsoConnections(tenantId) {
+      return sortedCopies([...ssoConnections.values()].filter((c) => c.tenantId === tenantId), (c) => c.id);
+    },
+    async updateSsoConnection(id, patch) {
+      const c = ssoConnections.get(id);
+      if (!c) return null;
+      const next = { ...c, ...clone(defined(patch)), id: c.id, tenantId: c.tenantId, type: c.type, issuer: c.issuer, createdAt: c.createdAt };
+      ssoConnections.set(id, next);
+      return clone(next);
+    },
+    async deleteSsoConnection(id) {
+      ssoConnections.delete(id);
     },
   };
 }

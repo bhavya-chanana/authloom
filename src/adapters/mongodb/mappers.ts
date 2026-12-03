@@ -16,6 +16,7 @@ import type {
   RefreshToken,
   Role,
   Session,
+  SsoConnection,
   Tenant,
   TenantDomain,
   User,
@@ -452,6 +453,35 @@ export const mapInvitation = (d: Row): Invitation => ({
   acceptedUserId: str(d.acceptedUserId),
   revokedAt: date(d.revokedAt),
   createdAt: reqDate(d.createdAt),
+});
+
+export const ssoConnectionDoc = (c: SsoConnection): Doc => ({
+  _id: c.id,
+  tenantId: c.tenantId,
+  type: c.type,
+  name: c.name,
+  issuer: c.issuer,
+  clientId: c.clientId,
+  clientSecret: c.clientSecret ?? null,
+  scopes: [...c.scopes],
+  tokenEndpointAuthMethod: c.tokenEndpointAuthMethod,
+  enabled: c.enabled,
+  createdAt: reqDate(c.createdAt),
+  updatedAt: reqDate(c.updatedAt),
+});
+export const mapSsoConnection = (d: Row): SsoConnection => ({
+  id: d._id as string,
+  tenantId: d.tenantId as string,
+  type: d.type as SsoConnection["type"],
+  name: d.name as string,
+  issuer: d.issuer as string,
+  clientId: d.clientId as string,
+  clientSecret: str(d.clientSecret),
+  scopes: strs(d.scopes),
+  tokenEndpointAuthMethod: d.tokenEndpointAuthMethod === "client_secret_post" ? "client_secret_post" : "client_secret_basic",
+  enabled: d.enabled === true,
+  createdAt: reqDate(d.createdAt),
+  updatedAt: reqDate(d.updatedAt),
 });
 
 export const tenantDomainDoc = (t: TenantDomain): Doc => ({
