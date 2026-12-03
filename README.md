@@ -15,6 +15,8 @@ Self-hosted authentication and authorization for Node.js. Use it for in-house au
 
 > Status: pre-release (0.x). Not yet published to npm. See [docs/SPEC.md](docs/SPEC.md) for the spec and roadmap.
 
+**New here? Start with the [onboarding guide](docs/onboarding.md):** choose a mode (embedded, central login service, B2B), follow a runnable path, then use the production checklist and troubleshooting tables.
+
 ## Install
 
 ```bash
