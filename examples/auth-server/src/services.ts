@@ -1,15 +1,40 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createAuthloom } from "authloom";
-import type { DatabaseAdapter } from "authloom";
+import type { Authloom, AuthloomConfig, DatabaseAdapter, Json } from "authloom";
 import { memoryAdapter } from "authloom/adapters/memory";
 import { sqliteAdapter } from "authloom/adapters/sqlite";
 import { createProvider } from "authloom/provider";
-import { EXTRA_SCOPES, type Config } from "./config.js";
+import { DEFAULT_TENANT, EXTRA_SCOPES, type Config } from "./config.js";
+import { createOutbox } from "./outbox.js";
+
+/** URL prefix of a tenant's pages and endpoints: "" for the default tenant (B2C), "/t/<id>" for an organization. */
+export const basePath = (tenantId: string): string => (tenantId === DEFAULT_TENANT ? "" : `/t/${encodeURIComponent(tenantId)}`);
+
+/** Development only: TXT records from a JSON file ({ "_authloom.acme.com": ["authloom-verification=..."] }) in place of DNS. */
+function fileDns(path: string): NonNullable<AuthloomConfig["dns"]> {
+  return {
+    async resolveTxt(name) {
+      try {
+        const records = (JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>)[name];
+        return Array.isArray(records) ? records.filter((r): r is string => typeof r === "string").map((r) => [r]) : [];
+      } catch {
+        return [];
+      }
+    },
+  };
+}
+
+export interface ServiceOverrides {
+  /** Replaces the default mail hooks (the seed script captures invitation tokens this way). */
+  hooks?: AuthloomConfig["hooks"];
+  /** Replaces the DNS resolver (the seed script proves its demo domains this way). */
+  dns?: AuthloomConfig["dns"];
+}
 
 /** The authloom instance and the OIDC provider on top of it. Shared by the server and the seed script. */
-export async function createServices(config: Config) {
+export async function createServices(config: Config, overrides: ServiceOverrides = {}) {
   let adapter: DatabaseAdapter;
   if (config.database === "memory") {
     adapter = memoryAdapter();
@@ -19,23 +44,52 @@ export async function createServices(config: Config) {
   }
   await adapter.migrate?.();
 
-  const auth = createAuthloom({
+  const dns = overrides.dns ?? (config.devDnsFile ? fileDns(config.devDnsFile) : undefined);
+  const outbox = createOutbox(config.outboxDir);
+  const link = (tenantId: string, path: string, token: string) => `${config.issuer}${basePath(tenantId)}${path}?${new URLSearchParams({ token })}`;
+  const orgName = async (tenantId: string) => (await auth.tenants.get(tenantId))?.name ?? tenantId;
+
+  const auth: Authloom = createAuthloom({
     adapter,
     secret: config.secret,
     jwt: { issuer: config.issuer, audience: config.audience, privateKeyPem: config.privateKeyPem },
+    // Local development may use an http:// identity provider (the issuer itself is http then); production never does.
+    sso: { allowInsecureRequests: config.issuer.startsWith("http://") },
+    ...(dns ? { dns } : {}),
+    hooks: overrides.hooks ?? {
+      // Organizations only: the B2C tenant has no email flows in this sample.
+      sendInvitation: async ({ tenantId, invitation, token }) => {
+        await outbox.send({
+          kind: "invitation",
+          tenantId,
+          to: invitation.email,
+          subject: `You are invited to join ${await orgName(tenantId)}`,
+          link: link(tenantId, "/invitations/accept", token),
+        });
+      },
+      sendVerificationEmail: async ({ tenantId, user, token }) => {
+        if (tenantId === DEFAULT_TENANT) return;
+        await outbox.send({ kind: "verification", tenantId, to: user.email, subject: "Confirm your email address", link: link(tenantId, "/verify-email", token) });
+      },
+    },
   });
 
   const provider = createProvider(auth, {
     extraScopes: EXTRA_SCOPES,
     // authorize() sends the browser here when nobody is signed in (or the client asked for a fresh login).
-    // After sign-in, our page sends it back to `returnTo` and the flow resumes.
-    loginUrl: ({ returnTo, loginHint }) => {
+    // After sign-in, our page sends it back to `returnTo` and the flow resumes. Each tenant has its own pages.
+    loginUrl: ({ tenantId, returnTo, loginHint }) => {
       const q = new URLSearchParams({ returnTo });
       if (loginHint) q.set("login_hint", loginHint);
-      return `/sign-in?${q}`;
+      return `${basePath(tenantId)}/sign-in?${q}`;
     },
     // ...and here when the user has not yet approved the scopes a third-party client asked for.
-    consentUrl: ({ consentToken }) => `/consent?${new URLSearchParams({ token: consentToken })}`,
+    consentUrl: ({ tenantId, consentToken }) => `${basePath(tenantId)}/consent?${new URLSearchParams({ token: consentToken })}`,
+    // The access token carries no roles (authloom puts none in it), so apps read them from the ID token and userinfo.
+    extraClaims: async ({ tenantId, userId }): Promise<Record<string, Json>> => {
+      if (tenantId === DEFAULT_TENANT) return {};
+      return { roles: await auth.tenant(tenantId).rbac.getUserRoles(userId) };
+    },
   });
 
   return { auth, provider };

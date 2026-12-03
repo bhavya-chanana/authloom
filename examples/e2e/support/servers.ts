@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 const examples = fileURLToPath(new URL("../..", import.meta.url));
 const authServerDir = join(examples, "auth-server");
 const b2cDir = join(examples, "b2c-next");
+const b2bDir = join(examples, "b2b-express");
 
 export interface Stack {
   /** Origins, e.g. http://localhost:51234 */
@@ -98,7 +99,7 @@ export async function startStack(): Promise<Stack> {
   const idp = `http://localhost:${idpPort}`;
   const app = `http://localhost:${appPort}`;
   const envFile = join(dir, "b2c.env");
-  const authEnv = { ...process.env, ISSUER: idp, PORT: String(idpPort), DATABASE: join(dir, "auth.db"), B2C_URL: app, ENV_FILE: envFile, NODE_ENV: "test" };
+  const authEnv = { ...process.env, ISSUER: idp, PORT: String(idpPort), DATABASE: join(dir, "auth.db"), B2C_URL: app, ENV_FILE: envFile, B2B_ENV_FILE: join(dir, "b2b.env"), NODE_ENV: "test" };
   const started: ChildProcess[] = [];
   try {
     runTs("src/seed.ts", authEnv);
@@ -129,6 +130,91 @@ export async function startStack(): Promise<Stack> {
       idp,
       app,
       probeClientId: clientId,
+      probeRedirectUri: "http://localhost/e2e-probe/callback",
+      async stop() {
+        await Promise.all(started.map(stopChild));
+        rmSync(dir, { recursive: true, force: true });
+      },
+    };
+  } catch (e) {
+    await Promise.all(started.map(stopChild));
+    rmSync(dir, { recursive: true, force: true });
+    throw e;
+  }
+}
+
+export interface B2bStack {
+  /** Origins, e.g. http://localhost:51234 */
+  idp: string;
+  app: string;
+  /** Where the auth server writes the "emails" it would send (invitation and confirmation links). */
+  outboxDir: string;
+  /** A JSON file of TXT records the auth server's domain verification reads in place of DNS. */
+  dnsFile: string;
+  /** The auth server's SQLite file, for tests that need to age a session or clear a password. */
+  authDb: string;
+  /** The password of both seeded org admins (admin@acme.example, admin@globex.example). */
+  adminPassword: string;
+  /** Client ids of the public probe clients, one per organization (see probe-b2b-clients.ts). */
+  probe: Record<"acme" | "globex", string>;
+  probeRedirectUri: string;
+  stop(): Promise<void>;
+}
+
+/**
+ * Seeds a fresh database (two organizations), then starts the auth server and Acme Projects (the b2b-express app) on free
+ * ports, with all state in a temp directory.
+ */
+export async function startB2bStack(): Promise<B2bStack> {
+  const dir = mkdtempSync(join(tmpdir(), "authloom-e2e-b2b-"));
+  const [idpPort, appPort] = [await freePort(), await freePort()];
+  const idp = `http://localhost:${idpPort}`;
+  const app = `http://localhost:${appPort}`;
+  const outboxDir = join(dir, "outbox");
+  const dnsFile = join(dir, "dns.json");
+  const b2bEnvFile = join(dir, "b2b.env");
+  writeFileSync(dnsFile, "{}");
+  const adminPassword = "admin-password-123";
+  const authEnv = {
+    ...process.env,
+    ISSUER: idp,
+    PORT: String(idpPort),
+    DATABASE: join(dir, "auth.db"),
+    ENV_FILE: join(dir, "b2c.env"),
+    B2B_URL: app,
+    B2B_ENV_FILE: b2bEnvFile,
+    ADMIN_PASSWORD: adminPassword,
+    OUTBOX_DIR: outboxDir,
+    DEV_DNS_FILE: dnsFile,
+    NODE_ENV: "test",
+  };
+  const started: ChildProcess[] = [];
+  try {
+    runTs("src/seed.ts", authEnv);
+    const probe = JSON.parse(runTs("../e2e/support/probe-b2b-clients.ts", authEnv).trim().split("\n").pop()!) as Record<"acme" | "globex", string>;
+
+    const authServer = start("auth-server", process.execPath, ["--import", "tsx", "src/server.ts"], authServerDir, authEnv);
+    started.push(authServer.child);
+    await waitFor(`${idp}/.well-known/openid-configuration`, authServer, "auth server");
+
+    const appEnv: NodeJS.ProcessEnv = { ...process.env, DATABASE: join(dir, "projects.db") };
+    delete appEnv.NODE_ENV;
+    for (const line of readFileSync(b2bEnvFile, "utf8").split("\n")) {
+      const m = /^([A-Z0-9_]+)=(.*)$/.exec(line);
+      if (m) appEnv[m[1]!] = m[2]!;
+    }
+    const web = start("b2b-express", process.execPath, ["--import", "tsx", "src/server.ts"], b2bDir, appEnv);
+    started.push(web.child);
+    await waitFor(`${app}/`, web, "Acme Projects");
+
+    return {
+      idp,
+      app,
+      outboxDir,
+      dnsFile,
+      authDb: authEnv.DATABASE,
+      adminPassword,
+      probe,
       probeRedirectUri: "http://localhost/e2e-probe/callback",
       async stop() {
         await Promise.all(started.map(stopChild));

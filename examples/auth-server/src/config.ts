@@ -19,10 +19,21 @@ export interface Config {
   secureCookies: boolean;
   /** Passed to express "trust proxy" when set (e.g. "1" behind one reverse proxy). */
   trustProxy: string | undefined;
+  /**
+   * Where the "emails" go (invitation and verification links): this sample has no mail transport, so it writes one
+   * JSON file per message here. null for an in-memory database, where messages are only logged (without the link).
+   * Replace `sendInvitation` and `sendVerificationEmail` in services.ts with your mail provider.
+   */
+  outboxDir: string | null;
+  /** Development and tests only: a JSON file of TXT records that replaces DNS when an admin verifies a domain. Refused in production. */
+  devDnsFile: string | null;
 }
 
-/** Scopes this server offers on top of the OIDC ones. */
-export const EXTRA_SCOPES = ["orders:read"];
+/** The tenant authloom calls the default one: the B2C accounts at the root of this server. Organizations live under /t/<id>. */
+export const DEFAULT_TENANT = "default";
+
+/** Scopes this server offers on top of the OIDC ones. "projects:*" belong to the B2B sample (examples/b2b-express). */
+export const EXTRA_SCOPES = ["orders:read", "projects:read", "projects:write"];
 
 /** Reads a dev secret from `dir`, creating it on first use. */
 function persisted(dir: string, file: string, create: () => string, memory: boolean): string {
@@ -59,8 +70,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   secret ??= persisted(dataDir, "dev-secret", () => randomBytes(48).toString("base64url"), memory);
   privateKeyPem ??= persisted(dataDir, "dev-signing-key.pem", () => generateKeyPairPem("ES256").privateKeyPem, memory);
 
+  const devDnsFile = env.DEV_DNS_FILE ? resolve(env.DEV_DNS_FILE) : null;
+  if (production && devDnsFile) throw new Error("DEV_DNS_FILE replaces DNS domain verification and must not be set when NODE_ENV=production");
+
   return {
     issuer,
+    outboxDir: env.OUTBOX_DIR ? resolve(env.OUTBOX_DIR) : memory ? null : resolve(dataDir, "outbox"),
+    devDnsFile,
     port: Number(env.PORT ?? (url.port || 4000)),
     database,
     audience: env.AUDIENCE ?? "sample-api",

@@ -73,17 +73,44 @@ export function csrf(opts: { secret: string; cookieName: string; secure: boolean
 }
 
 /**
- * Only an OIDC authorize URL on this server may be resumed after sign-in. Anything else (other hosts,
- * other paths, junk) becomes null, so `returnTo` cannot be used as an open redirect. The result is relative.
+ * Only an OIDC authorize URL on this server, or one of the organization admin pages (after "sign in again"), may be
+ * resumed after sign-in. Anything else (other hosts, other paths, junk) becomes null, so `returnTo` cannot be used as
+ * an open redirect. The result is relative.
  */
 export function safeReturnTo(raw: unknown): string | null {
   if (typeof raw !== "string" || raw.length > 4096) return null;
   try {
     const u = new URL(raw, "http://placeholder.invalid");
-    return /^(\/t\/[\w.-]+)?\/oauth2\/authorize$/.test(u.pathname) ? u.pathname + u.search : null;
+    if (/^(\/t\/[\w.-]+)?\/oauth2\/authorize$/.test(u.pathname)) return u.pathname + u.search;
+    if (/^\/t\/[\w.-]+\/admin(\/[a-z]+)?$/.test(u.pathname)) return u.pathname;
+    return null;
   } catch {
     return null;
   }
+}
+
+/** A tamper-proof value for a short-lived cookie (HMAC-SHA-256 over the JSON, keyed by the server secret and a purpose label). */
+export function signedValue(secret: string, purpose: string) {
+  const mac = (payload: string) => createHmac("sha256", secret).update(`${purpose}:${payload}`).digest("base64url");
+  return {
+    sign(value: unknown): string {
+      const payload = Buffer.from(JSON.stringify(value)).toString("base64url");
+      return `${payload}.${mac(payload)}`;
+    },
+    verify(raw: string | undefined): unknown {
+      if (!raw) return null;
+      const [payload, tag, extra] = raw.split(".");
+      if (!payload || !tag || extra !== undefined) return null;
+      const expected = Buffer.from(mac(payload));
+      const given = Buffer.from(tag);
+      if (given.length !== expected.length || !timingSafeEqual(given, expected)) return null;
+      try {
+        return JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as unknown;
+      } catch {
+        return null;
+      }
+    },
+  };
 }
 
 /** First string value of each query or body field. */

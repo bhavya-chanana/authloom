@@ -6,7 +6,10 @@ authloom as a **central login service** ("Sign in with Acme Accounts") and a sam
 | --- | --- |
 | `auth-server/` | Express app running authloom as an OpenID Connect provider: sign up, sign in (password + optional TOTP), consent, sign out. Server-rendered pages, CSRF-protected forms, SQLite storage. |
 | `b2c-next/` | "B2C Shop", a Next.js App Router relying party. Uses `authloom/oauth` (`oidc()`, PKCE, state, nonce) for sign-in and `authloom/resource` to verify the bearer token on `/api/orders`. Pages: home, profile, sign out (RP-initiated logout). |
-| `e2e/` | HTTP-level end-to-end tests (no browser) that start both apps and drive the whole flow with a cookie jar. |
+| `b2b-express/` | "Acme Projects", an Express relying party for organizations (B2B). Sign-in starts from a work email: the auth server's discovery picks the organization, then the OIDC code flow (PKCE, state, nonce) runs against that organization's issuer `/t/<id>`. `/api/projects` is protected by `authloom/resource` and scoped to the token's tenant; creating and deleting need the `admin` role (403 otherwise). Pages: dashboard, members, sign out (RP-initiated logout). |
+| `e2e/` | HTTP-level end-to-end tests (no browser) that start the apps and drive the whole flows with a cookie jar: `central-login.test.ts` (B2C) and `b2b.test.ts` (organizations: invitations, verified domains and auto-join, enterprise SSO with a fake in-process IdP, SCIM provisioning and deactivation, tenant isolation). |
+
+The auth server also serves organizations (tenants) under `/t/<id>`: tenant-scoped sign-in and OIDC provider, an invitation page, sign-up that honors the tenant's policy, the work-email step (password, SSO, or "ask your admin"), an admin console (`/t/<id>/admin`: invite members, add and verify domains, sign-in policy and SSO connection, SCIM keys; admin role and a recent sign-in required) and a SCIM 2.0 endpoint at `/t/<id>/scim/v2`. The seed creates two organizations, Acme (invite-only) and Globex (anyone at the verified domain joins as member), each with an admin.
 
 ## Run it
 
@@ -27,10 +30,25 @@ cd examples/b2c-next && npm run dev      # http://localhost:3000
 
 Open http://localhost:3000, press Sign in, and use the demo user (`demo@example.com` / `demo-password-123`) or sign up.
 
+### Organizations (B2B)
+
+The same seed also registers Acme Projects in each organization and writes `../b2b-express/.env.local`:
+
+```sh
+(cd examples/b2b-express && npm ci)
+cd examples/b2b-express && npm start     # http://localhost:3100 (restart the auth server after seeding)
+```
+
+Open http://localhost:3100 and enter `admin@acme.example` or `admin@globex.example` (password `admin-password-123`, or `ADMIN_PASSWORD`). The admin console is at http://localhost:4000/t/acme/admin. There is no mail server: invitation and confirmation links are written to `data/outbox/` (JSON files, mode 0600, gitignored). To verify a domain without DNS, set `DEV_DNS_FILE` to a JSON file of TXT records (`{"_authloom.example.com": ["authloom-verification=..."]}`); it is refused when `NODE_ENV=production`.
+
+Discovery only knows verified domains, so an invited guest at another domain uses the second form on the home page ("Sign in to a specific organization", an organization ID their admin gives them). The organizations are never listed.
+
+Notes: the auth server has one session cookie, so a browser signed in to one organization and then sent to another is signed out of the first (use separate browsers). Access tokens carry no roles; roles are in the ID token and userinfo, so the API asks userinfo on each request, which also cuts a deactivated user off immediately.
+
 ## Tests
 
 ```sh
-npm run e2e        # from the repo root (run `npm ci` in examples/e2e, examples/auth-server and examples/b2c-next first)
+npm run e2e        # from the repo root (run `npm ci` in examples/e2e, examples/auth-server, examples/b2c-next and examples/b2b-express first)
 ```
 
 It builds the Next app (`next build && next start`) and starts both servers on free ports, so the first run takes a minute. Servers are always stopped afterwards. Set `E2E_VERBOSE=1` to see their logs. This suite is not part of the root `npm test`.
@@ -50,7 +68,11 @@ Auth server (`examples/auth-server`):
 | `COMPANY_NAME` | `Acme Accounts` | Shown on the pages. |
 | `TRUST_PROXY` | unset | Passed to Express `trust proxy`. |
 
-Seed script: `B2C_URL`, `ENV_FILE`, `DEMO_EMAIL`, `DEMO_PASSWORD`.
+Also: `OUTBOX_DIR` (default `<data dir>/outbox`; where invitation and confirmation links are written) and `DEV_DNS_FILE` (development only, see above).
+
+Seed script: `B2C_URL`, `ENV_FILE`, `DEMO_EMAIL`, `DEMO_PASSWORD`, `B2B_URL` (default `http://localhost:3100`), `B2B_ENV_FILE` (default `../b2b-express/.env.local`), `ADMIN_PASSWORD`.
+
+B2B app (`examples/b2b-express`, see `.env.example`): `APP_URL`, `AUTH_ISSUER`, `AUTH_AUDIENCE`, `ORGS` (JSON of per-organization client ids and secrets, written by the seed), `SESSION_SECRET` (32+ chars), optional `DATABASE`, `PORT`.
 
 B2C app (`examples/b2c-next`, see `.env.example`): `APP_URL`, `AUTH_ISSUER`, `AUTH_AUDIENCE`, `AUTH_CLIENT_ID`, `AUTH_CLIENT_SECRET`, `SESSION_SECRET` (32+ chars), optional `DATABASE`.
 

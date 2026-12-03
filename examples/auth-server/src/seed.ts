@@ -1,11 +1,13 @@
 /**
- * Registers the sample apps as OIDC clients, creates a demo user, and writes each app's client id and secret
- * to its own .env.local. Safe to re-run: existing clients are updated and get a new secret.
+ * Registers the sample apps as OIDC clients, creates a demo user and two organizations (Acme and Globex, each with an
+ * admin, the roles admin and member, a verified domain and a client for "Acme Projects"), and writes each app's client
+ * ids and secrets to its own .env.local. Safe to re-run: existing clients are updated and get a new secret.
  *
  *   npm run seed
  *
  * Env: the same DATABASE / ISSUER / AUDIENCE as the server, plus B2C_URL (default http://localhost:3000),
- * ENV_FILE (default ../b2c-next/.env.local), DEMO_EMAIL and DEMO_PASSWORD.
+ * ENV_FILE (default ../b2c-next/.env.local), DEMO_EMAIL and DEMO_PASSWORD, B2B_URL (default http://localhost:3100),
+ * B2B_ENV_FILE (default ../b2b-express/.env.local) and ADMIN_PASSWORD (the password of both org admins).
  */
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -16,7 +18,14 @@ import { createServices } from "./services.js";
 
 const config = loadConfig();
 if (config.database === "memory") throw new Error("Seeding needs a database file: an in-memory database is gone when this script exits.");
-const { auth, provider } = await createServices(config);
+// Invitation tokens are only ever handed to a hook, so the seed catches them to create the org admins; and it plays DNS
+// for the two demo domains (a real admin publishes the TXT record instead).
+const invitationTokens: string[] = [];
+const dnsRecords = new Map<string, string[][]>();
+const { auth, provider } = await createServices(config, {
+  hooks: { sendInvitation: ({ token }) => void invitationTokens.push(token) },
+  dns: { resolveTxt: async (name) => dnsRecords.get(name) ?? [] },
+});
 
 /** Writes KEY=value lines. Other keys already in the file are kept, and so are `keep` keys that have a value. */
 function writeEnvFile(path: string, values: Record<string, string>, keep: string[] = []): void {
@@ -80,3 +89,71 @@ try {
   if (!isAuthloomError(e) || e.code !== "EMAIL_TAKEN") throw e;
   console.log(`[seed] demo user ${email} already exists`);
 }
+
+// ── B2B: organizations, each a tenant with its own users, roles, issuer (/t/<id>) and OIDC clients ──
+const b2bUrl = (process.env.B2B_URL ?? "http://localhost:3100").replace(/\/+$/, "");
+const adminPassword = process.env.ADMIN_PASSWORD ?? "admin-password-123";
+const ORGS = [
+  // Acme: invitations only. Globex: anyone at its verified domain may sign up and becomes a member.
+  { id: "acme", name: "Acme", domain: "acme.example", admin: "admin@acme.example", open: false },
+  { id: "globex", name: "Globex", domain: "globex.example", admin: "admin@globex.example", open: true },
+] as const;
+
+const orgClients: Record<string, { name: string; clientId: string; clientSecret: string }> = {};
+for (const org of ORGS) {
+  if (!(await auth.tenants.get(org.id))) await auth.tenants.create({ id: org.id, name: org.name });
+  const tenant = auth.tenant(org.id);
+
+  const roles = (await tenant.rbac.listRoles()).map((r) => r.name);
+  if (!roles.includes("admin")) await tenant.rbac.createRole("admin", { description: "Manages the organization", permissions: ["*"] });
+  if (!roles.includes("member")) await tenant.rbac.createRole("member", { description: "A regular member" });
+
+  const { domain, txtRecord } = await tenant.domains.add(org.domain);
+  dnsRecords.set(txtRecord.name, [[txtRecord.value]]);
+  if (!domain.verifiedAt && !(await tenant.domains.verify(domain.id)).verified) throw new Error(`could not verify ${org.domain}`);
+
+  if (await tenant.getUserByEmail(org.admin)) {
+    console.log(`[seed] ${org.name} admin ${org.admin} already exists`);
+  } else {
+    // An accepted invitation gives a user with a verified email and the role, which is what an org admin should be.
+    await tenant.invitations.create({ email: org.admin, roles: ["admin"] });
+    await tenant.invitations.accept(invitationTokens.pop()!, { password: adminPassword, name: `${org.name} Admin` });
+    console.log(`[seed] created ${org.name} admin ${org.admin} / ${adminPassword}`);
+  }
+  await auth.tenants.updateSettings(org.id, {
+    signUpPolicy: org.open ? "domain" : "invite-only",
+    autoJoin: { enabled: org.open, roles: ["member"] },
+  });
+
+  // "Acme Projects" is one app registered once per organization (clients belong to a tenant). First party, so no consent screen.
+  const app = {
+    name: "Acme Projects",
+    redirectUris: [`${b2bUrl}/t/${org.id}/auth/callback`],
+    postLogoutRedirectUris: [`${b2bUrl}/t/${org.id}/signed-out`],
+    scopes: ["openid", "profile", "email", "projects:read", "projects:write"],
+    grantTypes: ["authorization_code" as const],
+    tokenEndpointAuthMethod: "client_secret_post" as const,
+    firstParty: true,
+  };
+  const clients = provider.tenant(org.id).clients;
+  const found = (await clients.list()).find((c) => c.name === app.name);
+  if (found) {
+    await clients.update(found.id, app);
+    orgClients[org.id] = { name: org.name, clientId: found.id, clientSecret: (await clients.rotateSecret(found.id)).clientSecret };
+  } else {
+    const created = await clients.create(app);
+    orgClients[org.id] = { name: org.name, clientId: created.client.id, clientSecret: created.clientSecret! };
+  }
+  console.log(`[seed] ${org.name}: tenant "${org.id}", domain ${org.domain}, client "${app.name}" (${orgClients[org.id]!.clientId})`);
+}
+
+const b2bEnvFile = process.env.B2B_ENV_FILE ?? fileURLToPath(new URL("../../b2b-express/.env.local", import.meta.url));
+writeEnvFile(b2bEnvFile, {
+  APP_URL: b2bUrl,
+  AUTH_ISSUER: config.issuer,
+  AUTH_AUDIENCE: config.audience,
+  // One client per organization: {"acme":{"name":"Acme","clientId":"...","clientSecret":"..."},...}
+  ORGS: JSON.stringify(orgClients),
+  SESSION_SECRET: randomBytes(32).toString("base64url"),
+}, ["SESSION_SECRET"]);
+console.log(`[seed] wrote ${b2bEnvFile}`);

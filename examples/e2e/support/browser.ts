@@ -86,6 +86,18 @@ export class Browser {
   }
 }
 
+/** The POST form whose action ends with `actionSuffix` on a page that has several (the admin console's). */
+export function submitForm(b: Browser, page: Page, actionSuffix: string, fields: Record<string, string> = {}): Promise<Page> {
+  for (const m of page.text.matchAll(/<form\b([^>]*)>([\s\S]*?)<\/form>/g)) {
+    const attrs = m[1]!;
+    const action = unescapeHtml(/action="([^"]*)"/.exec(attrs)?.[1] ?? "");
+    if (/method="post"/i.test(attrs) && action.split("?")[0]!.endsWith(actionSuffix)) {
+      return b.request(new URL(action, page.url), { form: { ...hiddenFields(m[2]!), ...fields } });
+    }
+  }
+  throw new Error(`No POST form ending in ${actionSuffix} on ${page.url}`);
+}
+
 export function formAction(page: Page): string {
   for (const m of page.text.matchAll(/<form\b([^>]*)>/g)) {
     const attrs = m[1]!;
