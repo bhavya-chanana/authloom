@@ -4,7 +4,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { createHmac, createPublicKey, generateKeyPairSync } from "node:crypto";
 import express from "express";
 import request from "supertest";
-import { SignJWT, exportJWK, decodeProtectedHeader } from "jose";
+import { SignJWT, exportJWK, decodeProtectedHeader, generateKeyPair } from "jose";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createResourceServer, ResourceServerError } from "../../src/resource/index.js";
 import type { ResourceServer, VerifiedToken } from "../../src/resource/index.js";
@@ -402,5 +402,33 @@ describe("next withToken", () => {
   it("rethrows unexpected errors instead of answering", async () => {
     const boom = { fromRequest: () => "t", verify: async () => Promise.reject(new Error("jwks down")) } as unknown as ResourceServer;
     await expect(withToken(boom, () => new Response("ok"))(new Request("https://api.test/x"), undefined)).rejects.toThrow("jwks down");
+  });
+});
+
+const mldsa = await generateKeyPair("ML-DSA-65").then(() => true, () => false);
+describe.skipIf(!mldsa)("resource server: ML-DSA-65 tokens", () => {
+  async function setupPq(declareAlg: boolean) {
+    const { publicKey, privateKey } = await generateKeyPair("ML-DSA-65");
+    const jwk = { ...(await exportJWK(publicKey)), kid: "pq", use: "sig", ...(declareAlg ? { alg: "ML-DSA-65" } : {}) };
+    const now = Math.floor(Date.now() / 1000);
+    const token = await new SignJWT({ scope: "api:read", client_id: "c" })
+      .setProtectedHeader({ alg: "ML-DSA-65", typ: "at+jwt", kid: "pq" })
+      .setIssuer(ISS).setAudience("api").setSubject("u").setIssuedAt(now).setExpirationTime(now + 600).setJti("j")
+      .sign(privateKey);
+    return { token, rs: createResourceServer({ issuer: ISS, audience: "api", jwks: { keys: [jwk] } as never }) };
+  }
+  it("verifies with a declared alg", async () => {
+    const { token, rs } = await setupPq(true);
+    expect((await rs.verify(token)).sub).toBe("u");
+  });
+  it("verifies via the default list when the JWKS has no alg", async () => {
+    const { token, rs } = await setupPq(false);
+    expect((await rs.verify(token)).sub).toBe("u");
+  });
+  it("rejects a tampered token", async () => {
+    const { token, rs } = await setupPq(true);
+    const [h, , s] = token.split(".");
+    const body = Buffer.from(JSON.stringify({ sub: "attacker", iss: ISS, aud: "api", exp: 9999999999, iat: 1 })).toString("base64url");
+    expect(await code(rs.verify(`${h}.${body}.${s}`))).toBe("invalid_token/401");
   });
 });

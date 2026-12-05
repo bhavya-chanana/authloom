@@ -94,7 +94,7 @@ export class ResourceServerError extends Error {
   }
 }
 
-const ASYMMETRIC_ALGS = ["ES256", "ES384", "ES512", "EdDSA", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512"];
+const ASYMMETRIC_ALGS = ["ES256", "ES384", "ES512", "EdDSA", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"];
 const AT_TYPES = new Set(["at+jwt", "application/at+jwt"]);
 
 function normalizeTyp(typ: unknown): string | null {

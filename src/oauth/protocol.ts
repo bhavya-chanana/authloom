@@ -13,7 +13,7 @@ import type { AuthorizationRequest, OAuthCallbackInput, OAuthProfile, OAuthProvi
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ISS_PARAM = new RegExp(`^${MICROSOFT_LOGIN_HOST.replace(/\./g, "\\.")}/[0-9a-f-]{36}/v2\\.0$`, "i");
 const MS_TEMPLATE_ISSUER = `${MICROSOFT_LOGIN_HOST}/{tenantid}/v2.0`;
-const ASYMMETRIC_ALGS = /^(RS|PS|ES)(256|384|512)$|^EdDSA$/;
+const ASYMMETRIC_ALGS = /^(RS|PS|ES)(256|384|512)$|^EdDSA$|^ML-DSA-(44|65|87)$/;
 
 export interface Exchange {
   profile: OAuthProfile;
