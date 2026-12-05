@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [main]
+    branches: [main, queue/train]   # queue/train = ship-review merge queue: main + next PR, tested before main moves
   pull_request:
 
 jobs:
