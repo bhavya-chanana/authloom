@@ -1,11 +1,13 @@
 import { createPrivateKey, createPublicKey, generateKeyPairSync, type KeyObject } from "node:crypto";
 import { calculateJwkThumbprint, exportJWK, importPKCS8, jwtVerify, SignJWT, errors, type JWK, type JWTPayload } from "jose";
-import type { AccessTokenClaims, JwtConfig } from "../config.js";
+import type { AccessTokenClaims, JwtConfig, JwtSigningKey } from "../config.js";
 import type { AuthMethod } from "../types.js";
 import { AuthloomError } from "../errors.js";
 import { generateId } from "./crypto.js";
 
 type Alg = NonNullable<JwtConfig["alg"]>;
+type KeyAlg = NonNullable<JwtSigningKey["alg"]>;
+const KEY_ALGS: readonly string[] = ["ES256", "EdDSA", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "RS256"];
 
 export interface JwtService {
   /** `opts.issuer` overrides the configured issuer (per-tenant issuers); `tid` and `amr` become claims. */
@@ -16,7 +18,7 @@ export interface JwtService {
   ): Promise<{ token: string; expiresIn: number }>;
   verify(token: string, opts?: { audience?: string | string[]; issuer?: string }): Promise<AccessTokenClaims>;
   getJwks(): Promise<{ keys: Record<string, unknown>[] }>;
-  /** Signing algorithm in use. */
+  /** Signing algorithm in use (the active key's). */
   readonly alg: Alg;
   /**
    * Signs arbitrary claims with the service key (OIDC ID tokens, RFC 9068 access tokens, signed state).
@@ -35,27 +37,33 @@ export interface JwtService {
 
 const RESERVED = new Set(["iss", "aud", "sub", "iat", "exp", "jti", "nbf", "tid", "amr"]);
 
-export function generateKeyPairPem(alg: "ES256" | "EdDSA" | "RS256" = "ES256"): { privateKeyPem: string; publicKeyPem: string } {
+export function generateKeyPairPem(alg: "ES256" | "EdDSA" | "ML-DSA-44" | "ML-DSA-65" | "ML-DSA-87" = "ES256"): { privateKeyPem: string; publicKeyPem: string } {
   const opts = { privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } } as const;
   const r = (
     alg === "ES256"
       ? generateKeyPairSync("ec", { namedCurve: "P-256", ...opts })
       : alg === "EdDSA"
         ? generateKeyPairSync("ed25519", opts)
-        : generateKeyPairSync("rsa", { modulusLength: 2048, ...opts })
+        : generateKeyPairSync(alg.toLowerCase() as "x448", opts) // cast: @types/node predates ml-dsa
   ) as unknown as { privateKey: string; publicKey: string };
   return { privateKeyPem: r.privateKey, publicKeyPem: r.publicKey };
 }
 
 interface SigningEntry {
   kid: string;
-  alg: Alg;
+  alg: KeyAlg;
   verifyKey: KeyObject;
   publicJwk: JWK;
 }
 
 export async function createJwtService(cfg: JwtConfig, now: () => Date): Promise<JwtService> {
-  const alg: Alg = cfg.alg ?? "ES256";
+  if ((cfg.alg as string) === "RS256") {
+    throw new AuthloomError(
+      "CONFIG_ERROR",
+      'jwt.alg "RS256" is no longer supported for signing. Put the RSA key in jwt.keys as { alg: "RS256", status: "verify-only" } and sign with a new ES256 or ML-DSA key',
+    );
+  }
+  let alg: Alg = cfg.alg ?? "ES256";
   const ttl = cfg.accessTokenTtlSeconds ?? 900;
   const tolerance = cfg.clockToleranceSeconds ?? 30;
 
@@ -66,7 +74,7 @@ export async function createJwtService(cfg: JwtConfig, now: () => Date): Promise
   let enforceKid = false;
   let fixedVerifyKey: KeyObject | Uint8Array | null = null;
 
-  async function loadAsymmetric(pem: string, explicitKid: string | undefined) {
+  async function loadAsymmetric(pem: string, explicitKid: string | undefined, alg: KeyAlg) {
     try {
       await importPKCS8(pem, alg); // validates alg/key match
       const priv = createPrivateKey(pem);
@@ -75,33 +83,46 @@ export async function createJwtService(cfg: JwtConfig, now: () => Date): Promise
       return { priv, entry: { kid: explicitKid ?? (await calculateJwkThumbprint(jwk)), alg, verifyKey: pub, publicJwk: jwk } satisfies SigningEntry };
     } catch (e) {
       if (e instanceof AuthloomError) throw e;
+      if (alg.startsWith("ML-DSA")) {
+        try {
+          generateKeyPairSync("ml-dsa-44" as "x448");
+        } catch {
+          throw new AuthloomError("CONFIG_ERROR", `ML-DSA requires Node.js 24.7 or later (${(e as Error).message})`);
+        }
+      }
       throw new AuthloomError("CONFIG_ERROR", `Invalid private key for ${alg}: ${(e as Error).message}`);
     }
   }
 
   if (cfg.keys !== undefined) {
-    if (alg === "HS256") throw new AuthloomError("CONFIG_ERROR", "jwt.keys requires an asymmetric alg (ES256, EdDSA or RS256)");
+    if (alg === "HS256") throw new AuthloomError("CONFIG_ERROR", "jwt.keys requires an asymmetric alg (ES256, EdDSA or ML-DSA)");
     if (cfg.privateKeyPem || cfg.kid || cfg.secret) {
       throw new AuthloomError("CONFIG_ERROR", "Use either jwt.keys or jwt.privateKeyPem/kid/secret, not both");
     }
     if (!Array.isArray(cfg.keys) || cfg.keys.length === 0) throw new AuthloomError("CONFIG_ERROR", "jwt.keys must list at least one key");
-    let active: { priv: KeyObject; kid: string } | null = null;
+    let active: { priv: KeyObject; kid: string; alg: KeyAlg } | null = null;
     for (const k of cfg.keys) {
       const status = k.status ?? "active";
       if (status !== "active" && status !== "verify-only") throw new AuthloomError("CONFIG_ERROR", `Invalid jwt.keys status "${String(status)}"`);
       if (typeof k.privateKeyPem !== "string" || !k.privateKeyPem) throw new AuthloomError("CONFIG_ERROR", "Every jwt.keys entry needs privateKeyPem (PKCS#8 PEM)");
       if (k.kid !== undefined && (typeof k.kid !== "string" || !k.kid)) throw new AuthloomError("CONFIG_ERROR", "jwt.keys kid must be a non-empty string");
-      const { priv, entry } = await loadAsymmetric(k.privateKeyPem, k.kid);
+      const keyAlg: KeyAlg = k.alg ?? (alg as KeyAlg);
+      if (!KEY_ALGS.includes(keyAlg)) throw new AuthloomError("CONFIG_ERROR", `Invalid jwt.keys alg "${String(keyAlg)}"`);
+      if (keyAlg === "RS256" && status === "active") {
+        throw new AuthloomError("CONFIG_ERROR", 'RS256 keys are verify-only: set status "verify-only" and sign with an ES256 or ML-DSA key');
+      }
+      const { priv, entry } = await loadAsymmetric(k.privateKeyPem, k.kid, keyAlg);
       if (verifyKeys.has(entry.kid)) throw new AuthloomError("CONFIG_ERROR", `Duplicate jwt.keys kid "${entry.kid}"`);
       verifyKeys.set(entry.kid, entry);
       if (status === "active") {
         if (active) throw new AuthloomError("CONFIG_ERROR", "jwt.keys must have exactly one active key, found more than one");
-        active = { priv, kid: entry.kid };
+        active = { priv, kid: entry.kid, alg: keyAlg };
       }
     }
     if (!active) throw new AuthloomError("CONFIG_ERROR", "jwt.keys must have exactly one active key, found none");
     signKey = active.priv;
     kid = active.kid;
+    alg = active.alg as Alg;
     enforceKid = true;
   } else if (alg === "HS256") {
     if (!cfg.secret || Buffer.byteLength(cfg.secret) < 32) {
@@ -111,7 +132,7 @@ export async function createJwtService(cfg: JwtConfig, now: () => Date): Promise
     kid = cfg.kid ?? "hs256";
   } else {
     if (!cfg.privateKeyPem) throw new AuthloomError("CONFIG_ERROR", `${alg} requires jwt.privateKeyPem (PKCS#8 PEM)`);
-    const { priv, entry } = await loadAsymmetric(cfg.privateKeyPem, cfg.kid);
+    const { priv, entry } = await loadAsymmetric(cfg.privateKeyPem, cfg.kid, alg as KeyAlg);
     signKey = priv;
     fixedVerifyKey = entry.verifyKey;
     kid = entry.kid;
@@ -119,12 +140,14 @@ export async function createJwtService(cfg: JwtConfig, now: () => Date): Promise
   }
 
   /** jose key resolver: by header `kid` in rotation mode (unknown or missing kid fails closed), else the one key. */
-  const resolveKey = async (header: { kid?: string }): Promise<KeyObject | Uint8Array> => {
+  const resolveKey = async (header: { kid?: string; alg?: string }): Promise<KeyObject | Uint8Array> => {
     if (!enforceKid) return fixedVerifyKey!;
     const entry = typeof header.kid === "string" ? verifyKeys.get(header.kid) : undefined;
     if (!entry) throw new AuthloomError("INVALID_TOKEN", "Unknown signing key");
+    if (header.alg !== entry.alg) throw new AuthloomError("INVALID_TOKEN", "Token alg does not match key");
     return entry.verifyKey;
   };
+  const algorithms = [...new Set<string>([alg, ...[...verifyKeys.values()].map((e) => e.alg)])];
 
   return {
     alg,
@@ -146,7 +169,7 @@ export async function createJwtService(cfg: JwtConfig, now: () => Date): Promise
           issuer: o.issuer,
           ...(o.audience !== undefined ? { audience: o.audience } : {}),
           ...(o.typ ? { typ: o.typ } : {}),
-          algorithms: [alg],
+          algorithms,
           clockTolerance: o.ignoreExpiration ? 10 * 365 * 86_400 : tolerance,
           currentDate: now(),
         });
@@ -178,7 +201,7 @@ export async function createJwtService(cfg: JwtConfig, now: () => Date): Promise
         const { payload } = await jwtVerify(token, resolveKey, {
           issuer: opts?.issuer ?? cfg.issuer,
           audience: opts?.audience ?? cfg.audience,
-          algorithms: [alg],
+          algorithms,
           clockTolerance: tolerance,
           currentDate: now(),
         });
@@ -193,7 +216,7 @@ export async function createJwtService(cfg: JwtConfig, now: () => Date): Promise
       }
     },
     async getJwks() {
-      return { keys: [...verifyKeys.values()].map((e) => ({ ...e.publicJwk, kid: e.kid, alg, use: "sig" })) };
+      return { keys: [...verifyKeys.values()].map((e) => ({ ...e.publicJwk, kid: e.kid, alg: e.alg, use: "sig" })) };
     },
   };
 }

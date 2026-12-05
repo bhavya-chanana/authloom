@@ -1,4 +1,4 @@
-import { createPrivateKey } from "node:crypto";
+import { createPrivateKey, generateKeyPairSync } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { decodeProtectedHeader, SignJWT } from "jose";
 import { createJwtService, generateKeyPairPem } from "../../src/core/jwt.js";
@@ -9,6 +9,15 @@ const clock = (start = 1_700_000_000_000) => {
   return { now: () => new Date(t), advance: (s: number) => (t += s * 1000) };
 };
 const base = { issuer: "https://auth.test", audience: "api" };
+const rsaPem = () => generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } }).privateKey;
+const mlSupported = (() => {
+  try {
+    generateKeyPairSync("ml-dsa-44" as "x448");
+    return true;
+  } catch {
+    return false;
+  }
+})();
 const code = (p: Promise<unknown>) => p.then(() => "ok", (e: { code?: string }) => e.code);
 
 describe("jwt key rotation (jwt.keys)", () => {
@@ -94,7 +103,7 @@ describe("jwt key rotation (jwt.keys)", () => {
     expect(await code(svc([{ privateKeyPem: "not a pem" }]))).toBe("CONFIG_ERROR");
     expect(await code(svc([{ ...ok, status: "bogus" as "active" }]))).toBe("CONFIG_ERROR");
     // keys must match alg: RSA and Ed25519 keys under ES256
-    expect(await code(svc([{ privateKeyPem: generateKeyPairPem("RS256").privateKeyPem }]))).toBe("CONFIG_ERROR");
+    expect(await code(svc([{ privateKeyPem: rsaPem() }]))).toBe("CONFIG_ERROR");
     expect(await code(svc([ok, { privateKeyPem: generateKeyPairPem("EdDSA").privateKeyPem, status: "verify-only" }]))).toBe("CONFIG_ERROR");
     // HS256 and mixing with the single-key options
     expect(await code(createJwtService({ ...base, alg: "HS256", keys: [ok] }, clock().now))).toBe("CONFIG_ERROR");
@@ -110,5 +119,55 @@ describe("jwt key rotation (jwt.keys)", () => {
     const hs = await createJwtService({ ...base, alg: "HS256", secret: "x".repeat(40) }, c.now);
     expect((await hs.getJwks()).keys).toEqual([]);
     expect((await hs.verify((await hs.sign("u")).token)).sub).toBe("u");
+  });
+});
+
+describe("jwt.keys with per-key alg", () => {
+  const es = generateKeyPairPem("ES256").privateKeyPem;
+  const rsa = rsaPem();
+  const svc = (keys: JwtSigningKey[], c = clock()) => createJwtService({ ...base, keys }, c.now);
+  const rsaToken = async (kid: string, c: ReturnType<typeof clock>) => {
+    const iat = Math.floor(c.now().getTime() / 1000);
+    return new SignJWT({})
+      .setProtectedHeader({ alg: "RS256", kid })
+      .setIssuer(base.issuer).setAudience("api").setSubject("old").setJti("j").setIssuedAt(iat).setExpirationTime(iat + 60)
+      .sign(createPrivateKey(rsa));
+  };
+
+  it("verify-only RS256 verifies legacy tokens while ES256 signs; JWKS carries each alg", async () => {
+    const c = clock();
+    const s = await svc([{ privateKeyPem: rsa, alg: "RS256", kid: "r", status: "verify-only" }, { privateKeyPem: es }], c);
+    expect(s.alg).toBe("ES256");
+    expect((await s.verify(await rsaToken("r", c))).sub).toBe("old");
+    expect((await s.getJwks()).keys.map((k) => k.alg)).toEqual(["RS256", "ES256"]);
+  });
+
+  it("rejects an active RS256 key", async () => {
+    expect(await code(svc([{ privateKeyPem: rsa, alg: "RS256" }]))).toBe("CONFIG_ERROR");
+    expect(await code(svc([{ privateKeyPem: rsa, alg: "RS256", status: "verify-only" }, { privateKeyPem: es }]))).toBe("ok");
+  });
+
+  it("rejects a header alg that differs from the resolved key's alg", async () => {
+    const c = clock();
+    // kid "r" is an RS256 key, but the token claims ES256 (both algs are allowed globally).
+    const s = await svc([{ privateKeyPem: rsa, alg: "RS256", kid: "r", status: "verify-only" }, { privateKeyPem: es, kid: "e" }], c);
+    const forged = await new SignJWT({}).setProtectedHeader({ alg: "ES256", kid: "r" }).setIssuer(base.issuer).setAudience("api").setSubject("u").setJti("j")
+      .setIssuedAt(Math.floor(c.now().getTime() / 1000)).setExpirationTime(Math.floor(c.now().getTime() / 1000) + 60).sign(createPrivateKey(es));
+    await expect(s.verify(forged)).rejects.toMatchObject({ code: "INVALID_TOKEN" });
+  });
+
+  it.skipIf(!mlSupported)("rotates from ES256 to ML-DSA-65 across algs", async () => {
+    const c = clock();
+    const ml = generateKeyPairPem("ML-DSA-65").privateKeyPem;
+    const old = (await (await svc([{ privateKeyPem: es }], c)).sign("u1")).token;
+    const s = await svc([{ privateKeyPem: es, status: "verify-only" }, { privateKeyPem: ml, alg: "ML-DSA-65" }], c);
+    expect(s.alg).toBe("ML-DSA-65");
+    const fresh = (await s.sign("u2")).token;
+    expect(decodeProtectedHeader(fresh).alg).toBe("ML-DSA-65");
+    expect((await s.verify(old)).sub).toBe("u1");
+    expect((await s.verify(fresh)).sub).toBe("u2");
+    expect((await s.getJwks()).keys.map((k) => k.alg)).toEqual(["ES256", "ML-DSA-65"]);
+    // a service that only knows the ES256 key rejects ML-DSA tokens
+    await expect((await svc([{ privateKeyPem: es }], c)).verify(fresh)).rejects.toMatchObject({ code: "INVALID_TOKEN" });
   });
 });

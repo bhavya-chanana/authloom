@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { decodeProtectedHeader } from "jose";
 import { createJwtService, generateKeyPairPem } from "../../src/core/jwt.js";
@@ -8,7 +9,17 @@ const clock = (start = 1_700_000_000_000) => {
 };
 const base = { issuer: "https://auth.test", audience: "api" };
 
-describe.each(["ES256", "EdDSA", "RS256"] as const)("jwt %s", (alg) => {
+const rsaPem = () => generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } }).privateKey;
+const mlSupported = (() => {
+  try {
+    generateKeyPairSync("ml-dsa-44" as "x448");
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
+describe.each(["ES256", "EdDSA"] as const)("jwt %s", (alg) => {
   const { privateKeyPem } = generateKeyPairPem(alg);
   it("signs, verifies and exposes JWKS", async () => {
     const c = clock();
@@ -73,9 +84,34 @@ describe("jwt misc", () => {
   it("missing or bad key is CONFIG_ERROR", async () => {
     await expect(createJwtService({ ...base }, () => new Date())).rejects.toMatchObject({ code: "CONFIG_ERROR" });
     await expect(createJwtService({ ...base, privateKeyPem: "nope" }, () => new Date())).rejects.toMatchObject({ code: "CONFIG_ERROR" });
-    const rsa = generateKeyPairPem("RS256").privateKeyPem;
+    const rsa = rsaPem();
     await expect(createJwtService({ ...base, alg: "ES256", privateKeyPem: rsa }, () => new Date())).rejects.toMatchObject({
       code: "CONFIG_ERROR",
     });
+  });
+});
+
+describe.skipIf(!mlSupported)("jwt ML-DSA", () => {
+  it.each(["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"] as const)("%s signs, verifies and exposes JWKS", async (alg) => {
+    const svc = await createJwtService({ ...base, alg, privateKeyPem: generateKeyPairPem(alg).privateKeyPem }, clock().now);
+    const { token } = await svc.sign("u1");
+    expect(decodeProtectedHeader(token).alg).toBe(alg);
+    expect(svc.alg).toBe(alg);
+    expect((await svc.verify(token)).sub).toBe("u1");
+    const { keys } = await svc.getJwks();
+    expect(keys[0]).toMatchObject({ kty: "AKP", alg, use: "sig", kid: decodeProtectedHeader(token).kid });
+    expect(keys[0]).not.toHaveProperty("priv");
+  });
+  it("rejects a key of another alg", async () => {
+    await expect(createJwtService({ ...base, alg: "ML-DSA-65", privateKeyPem: generateKeyPairPem("ML-DSA-44").privateKeyPem }, () => new Date())).rejects.toMatchObject({
+      code: "CONFIG_ERROR",
+    });
+  });
+});
+
+describe("jwt RS256 is verify-only", () => {
+  it("rejects jwt.alg RS256 with a migration hint", async () => {
+    const p = createJwtService({ ...base, alg: "RS256" as "ES256", privateKeyPem: rsaPem() }, () => new Date());
+    await expect(p).rejects.toMatchObject({ code: "CONFIG_ERROR", message: expect.stringContaining("verify-only") });
   });
 });

@@ -81,6 +81,11 @@ export interface JwtSigningKey {
   kid?: string;
   /** Default "active". */
   status?: "active" | "verify-only";
+  /**
+   * Algorithm of this key. Defaults to `jwt.alg` (ES256). RS256 is verify-only (legacy tokens); the active
+   * key's alg signs, so keys of different algs can be rotated into each other.
+   */
+  alg?: "ES256" | "EdDSA" | "ML-DSA-44" | "ML-DSA-65" | "ML-DSA-87" | "RS256";
 }
 
 /**
@@ -100,8 +105,11 @@ export interface JwtConfig {
   issuer: string;
   /** Default audience (`aud`) for first-party access tokens. */
   audience: string | string[];
-  /** ES256 (default) | EdDSA | RS256 | HS256. OIDC provider mode requires an asymmetric alg. */
-  alg?: "ES256" | "EdDSA" | "RS256" | "HS256";
+  /**
+   * ES256 (default) | EdDSA | ML-DSA-44 | ML-DSA-65 | ML-DSA-87 | HS256. OIDC provider mode requires an
+   * asymmetric alg. ML-DSA (post-quantum) needs Node.js 24.7+. RS256 is verify-only: see `JwtSigningKey.alg`.
+   */
+  alg?: "ES256" | "EdDSA" | "ML-DSA-44" | "ML-DSA-65" | "ML-DSA-87" | "HS256";
   /** PKCS#8 PEM private key for asymmetric algs. */
   privateKeyPem?: string;
   /** Shared secret (>= 32 bytes) for HS256. */
@@ -111,7 +119,7 @@ export interface JwtConfig {
   /**
    * Signing key set for rotation (asymmetric algs only; replaces `privateKeyPem`/`kid`). Exactly one key is
    * `active` (the default status) and signs; every listed key verifies by header `kid` and is published in
-   * the JWKS. All keys must match `alg`.
+   * the JWKS. Each key's `alg` defaults to `jwt.alg`; the active key's alg signs.
    */
   keys?: JwtSigningKey[];
   /** Access token lifetime in seconds. Default 900 (15 min). */

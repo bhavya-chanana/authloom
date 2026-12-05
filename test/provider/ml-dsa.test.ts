@@ -1,0 +1,42 @@
+import { generateKeyPairSync } from "node:crypto";
+import { createLocalJWKSet, decodeProtectedHeader, jwtVerify } from "jose";
+import { describe, expect, it } from "vitest";
+import { generateKeyPairPem } from "../../src/index.js";
+import { basic, form, getCode, ISS, newClient, setup, signedUp } from "./helpers.js";
+
+const supported = (() => {
+  try {
+    generateKeyPairSync("ml-dsa-44" as "x448");
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
+describe.skipIf(!supported)("provider with an ML-DSA signing key", () => {
+  // Active ML-DSA-65 key with jwt.alg left at its ES256 default: discovery must follow the active key.
+  const mkKeys = () => [
+    { privateKeyPem: generateKeyPairPem("ES256").privateKeyPem, status: "verify-only" as const },
+    { privateKeyPem: generateKeyPairPem("ML-DSA-65").privateKeyPem, alg: "ML-DSA-65" as const },
+  ];
+
+  it("advertises the active key's alg in discovery", () => {
+    const h = setup({ jwt: { issuer: ISS, audience: "api", keys: mkKeys() } });
+    expect(h.provider.discovery().id_token_signing_alg_values_supported).toEqual(["ML-DSA-65"]);
+  });
+
+  it("issues an ID token without at_hash", async () => {
+    const h = setup({ jwt: { issuer: ISS, audience: "api", keys: mkKeys() } });
+    const c = await newClient(h, { scopes: ["openid"], grantTypes: ["authorization_code"] });
+    const { session } = await signedUp(h);
+    const g = await getCode(h, c.client.id, session, { scope: "openid", nonce: "n-1" });
+    const r = await h.provider.token(
+      form({ grant_type: "authorization_code", code: g.code, redirect_uri: "https://app.test/cb", code_verifier: g.verifier }, basic(c.client.id, c.secret!)),
+    );
+    const body = r.body as unknown as { id_token: string };
+    expect(decodeProtectedHeader(body.id_token).alg).toBe("ML-DSA-65");
+    const idt = await jwtVerify(body.id_token, createLocalJWKSet((await h.auth.getJwks()) as never), { issuer: ISS, audience: c.client.id });
+    expect(idt.payload.nonce).toBe("n-1");
+    expect(idt.payload).not.toHaveProperty("at_hash");
+  });
+});
