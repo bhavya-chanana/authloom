@@ -41,7 +41,7 @@ export interface FakeProvider {
 
 const b64url = (buf: Buffer) => buf.toString("base64url");
 
-export async function startFakeProvider(alg: "ES256" | "RS256" = "ES256"): Promise<FakeProvider> {
+export async function startFakeProvider(alg: "ES256" | "RS256" | "ML-DSA-65" = "ES256"): Promise<FakeProvider> {
   const { publicKey, privateKey } = await generateKeyPair(alg);
   const other = await generateKeyPair(alg);
   const jwk: JWK = { ...(await exportJWK(publicKey)), kid: "k1", alg, use: "sig" };
