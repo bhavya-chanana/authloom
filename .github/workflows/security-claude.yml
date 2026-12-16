@@ -1,6 +1,7 @@
 # ship-review security gate (Claude): a blocking check on every PR push. It uses the same prompt, rules and
-# schema as the local gate (security-local.sh). They are read from the BASE branch, so a PR cannot weaken its
-# own review.
+# schema as the local gate (security-local.sh). They are read from the BASE branch, so a PR cannot weaken the
+# prompt. GitHub runs the PR's own copy of THIS workflow, though, so protect .github/** with a ruleset that
+# requires this check and code-owner review; otherwise a writer can edit the gate in their PR.
 # Auth: a Claude Pro/Max subscription token. Run `claude setup-token`, then `gh secret set CLAUDE_CODE_OAUTH_TOKEN`.
 # (install-gate.sh --auth apikey swaps in ANTHROPIC_API_KEY instead.)
 name: Security (Claude)
@@ -22,7 +23,8 @@ concurrency:
 
 jobs:
   security:
-    name: Security (Claude)
+    # Queue pushes get a different check name, so pushing a PR's head to queue/train can't satisfy the PR's check.
+    name: ${{ github.event_name == 'push' && 'Security (Claude) queue pass-through' || 'Security (Claude)' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -49,19 +51,26 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
+          # First install only when the base has none of the files; a partial set on the base fails closed.
+          if git cat-file -e "$BASE_SHA:.github/security" 2>/dev/null; then src=base; else src=pr
+            echo "::warning::.github/security is not on the base branch yet; using this PR's copy (first install)"; fi
           for f in review.md repo-rules.md findings.schema.json; do
-            if ! git show "$BASE_SHA:.github/security/$f" > "$RUNNER_TEMP/$f" 2>/dev/null; then
-              echo "::warning::.github/security/$f is not on the base branch yet; using this PR's copy (first install)"
-              cp ".github/security/$f" "$RUNNER_TEMP/$f"
-            fi
+            if [ "$src" = base ]; then
+              git show "$BASE_SHA:.github/security/$f" > "$RUNNER_TEMP/$f" 2>/dev/null \
+                || { echo "::error::.github/security/$f is missing on the base branch"; exit 1; }
+            else cp ".github/security/$f" "$RUNNER_TEMP/$f"; fi
           done
+          schema=$(jq -c . "$RUNNER_TEMP/findings.schema.json")
+          # The schema is pasted into a single-quoted CLI argument below; a quote would break out of it.
+          case "$schema" in *"'"*) echo "::error::findings.schema.json must not contain a single quote"; exit 1;; esac
+          eof="SR_EOF_$(openssl rand -hex 16)"   # random delimiter: prompt text can't end the block early
           {
-            echo "prompt<<__SR_EOF__"
+            echo "prompt<<$eof"
             cat "$RUNNER_TEMP/review.md" "$RUNNER_TEMP/repo-rules.md"
             echo
             echo "TASK: BASE=$BASE_SHA HEAD=$(git rev-parse HEAD). Review per the instructions above."
-            echo "__SR_EOF__"
-            echo "schema=$(jq -c . "$RUNNER_TEMP/findings.schema.json")"
+            echo "$eof"
+            echo "schema=$schema"
           } >> "$GITHUB_OUTPUT"
 
       - name: Review
