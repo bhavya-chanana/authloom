@@ -338,6 +338,13 @@ const kms = {
 
 The key id is stored with each value and passed back to `unwrapKey`, so rotate the KMS key by changing `keyId`; old values keep unwrapping through your provider. authloom encrypts only the secrets it stores, not your application's data.
 
+## Deploy with Docker
+
+The `Dockerfile` at the repo root packages the OIDC login service in `examples/auth-server` (non-root, read-only file system, `GET /healthz`). It reads `DATABASE_URL` (Postgres), `REDIS_URL` (shared rate limiter) and, in production, requires `AUTHLOOM_SECRET` and `AUTHLOOM_PRIVATE_KEY`.
+
+- Any VM or a laptop: [`deploy/docker-compose.yml`](deploy/docker-compose.yml) runs Caddy (automatic HTTPS), authloom, Postgres and Redis; copy [`deploy/.env.example`](deploy/.env.example) to `deploy/.env` and fill it in. Use `AUTH_DOMAIN=localhost` for a laptop.
+- Azure Container Apps: [`deploy/azure-container-apps.md`](deploy/azure-container-apps.md), with costs.
+
 ## Development
 
 ```bash
