@@ -1,7 +1,6 @@
 <!--
 ship-review security review prompt. The SAME file drives the local gate (security-local.sh, `claude -p`)
-and the CI job (.github/workflows/security-claude.yml, which reads it from the BASE branch so a PR
-cannot weaken its own review). Adapted from Anthropic's /security-review command
+(and an optional CI job, if a repo opts in). Adapted from Anthropic's /security-review command
 (github.com/anthropics/claude-code-security-review, MIT License, Copyright (c) 2025 Anthropic).
 Repo-specific rules live in repo-rules.md next to this file and are appended after it.
 -->

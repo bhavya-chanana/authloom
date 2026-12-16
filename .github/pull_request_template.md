@@ -28,6 +28,5 @@
 <!-- Filled by /ship-pr. Every thread must be resolved (fixed, or closed with a reason) before merge. -->
 - Review mode: codex / claude / kiro. Rounds used: _/3 (small-medium) or _/5 (large)
 - Local security (before push): claude pass / codex pass (or skipped: <reason>)
-- CI security: Security (Claude) pass / Security (Codex) pass or n/a
 - Unresolved threads: 0
 - Merge gate: `merge-gate.sh` PASS. Merged via `merge-queue.sh` / by hand
