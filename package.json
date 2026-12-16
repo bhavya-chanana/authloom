@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "Framework-agnostic authentication and authorization for Node.js: local auth, sessions, JWT, RBAC, OAuth/OIDC and pluggable database adapters.",
-  "license": "Apache-2.0",
+  "license": "PolyForm-Noncommercial-1.0.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/bhavya-chanana/authloom.git"

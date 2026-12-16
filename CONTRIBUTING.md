@@ -2,7 +2,13 @@
 
 Thanks for helping. authloom handles people's credentials, so we review carefully and favour small, well-tested changes.
 
-By contributing you agree that your contribution is licensed under the [Apache License 2.0](LICENSE), the same as the project, and that you follow our [Code of Conduct](CODE_OF_CONDUCT.md).
+authloom is source-available under the [PolyForm Noncommercial License](LICENSE) and is also sold under commercial licenses. So that this stays possible, **by opening a pull request you agree that:**
+
+- you wrote the contribution, or have the right to submit it;
+- you grant the maintainer a perpetual, worldwide, royalty-free, irrevocable license to use, change and relicense your contribution under any terms, including commercial licenses;
+- you keep the copyright in your contribution.
+
+You also agree to follow our [Code of Conduct](CODE_OF_CONDUCT.md).
 
 **Found a security issue? Do not open an issue. Follow [SECURITY.md](SECURITY.md).**
 

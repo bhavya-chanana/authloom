@@ -1,0 +1,27 @@
+name: Commercial license request
+description: Ask about using authloom in a business or money-making project
+labels: [licensing]
+body:
+  - type: markdown
+    attributes:
+      value: "Keep it short and public-safe. The maintainer will reach out privately for details (company, scale, pricing). Do not post contracts or personal data here."
+  - type: input
+    id: org
+    attributes:
+      label: Organisation or project name
+    validations:
+      required: true
+  - type: textarea
+    id: use
+    attributes:
+      label: How you plan to use authloom
+      description: Product type and rough number of users. One or two sentences is enough.
+    validations:
+      required: true
+  - type: input
+    id: contact
+    attributes:
+      label: How should we contact you privately?
+      description: For example "email on my GitHub profile".
+    validations:
+      required: true
