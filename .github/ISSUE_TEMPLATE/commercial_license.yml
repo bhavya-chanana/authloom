@@ -4,7 +4,7 @@ labels: [licensing]
 body:
   - type: markdown
     attributes:
-      value: "Keep it short and public-safe. The maintainer will reach out privately for details (company, scale, pricing). Do not post contracts or personal data here."
+      value: "**This issue is public.** Share only what anyone may see. User counts, pricing and contract details go in the private conversation that follows."
   - type: input
     id: org
     attributes:
@@ -15,7 +15,7 @@ body:
     id: use
     attributes:
       label: How you plan to use authloom
-      description: Product type and rough number of users. One or two sentences is enough.
+      description: One public-safe line, for example, internal login for our SaaS product. No user counts or confidential details.
     validations:
       required: true
   - type: input

@@ -17,6 +17,6 @@ authloom is free for noncommercial use under the [PolyForm Noncommercial License
 
 ## How to get one
 
-Open a [licensing request](https://github.com/bhavya-chanana/authloom/issues/new?template=commercial_license.yml) with your company, how you plan to use authloom, and roughly how many users. The details stay between you and the maintainer: the form only asks you to say you want to talk, and the conversation moves to private contact.
+Open a [licensing request](https://github.com/bhavya-chanana/authloom/issues/new?template=commercial_license.yml). **The issue is public**, so share only what you are happy for anyone to see: your organisation or project name, one line on how you will use authloom, and how to reach you privately. Keep user counts, pricing and anything confidential for the private conversation that follows.
 
 Using authloom commercially without a license is a breach of the license and of copyright.
