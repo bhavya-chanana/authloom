@@ -35,7 +35,8 @@ export interface JwtService {
   verifyJwt(token: string, opts: { issuer: string; audience?: string | string[]; typ?: string; ignoreExpiration?: boolean }): Promise<JWTPayload>;
 }
 
-const RESERVED = new Set(["iss", "aud", "sub", "iat", "exp", "jti", "nbf", "tid", "amr"]);
+// azp, nonce and at_hash mark OIDC ID tokens (see authloom/resource), so first-party access tokens never carry them.
+const RESERVED = new Set(["iss", "aud", "sub", "iat", "exp", "jti", "nbf", "tid", "amr", "azp", "nonce", "at_hash"]);
 
 export function generateKeyPairPem(alg: "ES256" | "EdDSA" | "ML-DSA-44" | "ML-DSA-65" | "ML-DSA-87" = "ES256"): { privateKeyPem: string; publicKeyPem: string } {
   const opts = { privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } } as const;

@@ -180,6 +180,7 @@ describe("resource server: hardening", () => {
     expect(await code(rs.verify(await mk({ scope: "x" }, "oauth-state+jwt", "u")))).toBe("invalid_token/401"); // other typ
     expect(await code(rs.verify(await mk({ scope: "x" }, "at+jwt", "u")))).toBe("ok");
     expect(await code(rs.verify(await mk({ scope: "x", nonce: "n" }, "JWT", "u")))).toBe("invalid_token/401"); // id-token shaped
+    expect(await code(rs.verify(await mk({ scope: "x", azp: "c" }, "JWT", "u")))).toBe("invalid_token/401"); // id-token shaped, no nonce
     expect(await code(rs.verify(await mk({ scope: "x" }, "application/at+jwt", "u")))).toBe("ok");
   });
 

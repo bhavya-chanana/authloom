@@ -519,6 +519,7 @@ export interface AuthloomTenant {
   /** Create a session directly, skipping the MFA gate. For trusted server-side flows only. */
   createSession(userId: string, ctx?: RequestContext, opts?: { amr?: AuthMethod[] }): Promise<SessionResult>;
 
+  /** Issue an access + refresh token pair. extraClaims cannot set iss, aud, sub, iat, exp, jti, nbf, tid, amr, azp, nonce or at_hash. */
   issueTokens(userId: string, extraClaims?: Record<string, unknown>, opts?: { amr?: AuthMethod[]; authTime?: Date | null }): Promise<TokenPair>;
   /** Rotates the refresh token. Reuse of a used token revokes the family and throws TOKEN_REUSED. */
   refresh(refreshToken: string): Promise<TokenPair>;

@@ -216,7 +216,8 @@ export function createResourceServer(options: ResourceServerOptions): ResourceSe
     }
     if (typeof payload.sub !== "string" || payload.sub === "") throw invalid();
     // First-party `JWT` tokens share a header typ with OIDC ID tokens; never let an ID token act as an access token.
-    if (isFirstParty && ("nonce" in payload || "at_hash" in payload)) throw invalid();
+    // `azp` is on every authloom ID token and reserved out of first-party tokens; nonce and at_hash are optional.
+    if (isFirstParty && ("azp" in payload || "nonce" in payload || "at_hash" in payload)) throw invalid();
 
     const scopes = parseScopes(payload.scope);
     checkScopes(scopes, opts);
