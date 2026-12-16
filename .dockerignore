@@ -1,0 +1,12 @@
+**/node_modules
+.git
+.github
+**/data
+**/.env*
+dist
+coverage
+**/.next
+docs
+test
+deploy
+**/*.log
