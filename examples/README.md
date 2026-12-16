@@ -62,11 +62,15 @@ Auth server (`examples/auth-server`):
 | `ISSUER` | `http://localhost:4000` | Public origin; it is the OIDC issuer. Use https in production (cookies then become `Secure`). |
 | `PORT` | port of `ISSUER` | |
 | `DATABASE` | `./data/auth.db` | SQLite file path, or `memory`. |
+| `DATABASE_URL` | unset | `postgres://...` (add `?sslmode=require` for TLS). Takes precedence over `DATABASE`; migrations run at start-up. |
+| `REDIS_URL` | unset | `redis://` or `rediss://`. Shared rate limiter for several instances; without it the limiter is in memory. |
 | `AUTHLOOM_SECRET` | generated in `data/` | Required when `NODE_ENV=production`. |
 | `AUTHLOOM_PRIVATE_KEY` | generated in `data/` | PEM signing key; required in production. |
 | `AUDIENCE` | `sample-api` | Audience of access tokens. |
 | `COMPANY_NAME` | `Acme Accounts` | Shown on the pages. |
 | `TRUST_PROXY` | unset | Passed to Express `trust proxy`. |
+
+`GET /healthz` answers 200 when the database does, 503 otherwise. To run it as a container with HTTPS, see `deploy/`.
 
 Also: `OUTBOX_DIR` (default `<data dir>/outbox`; where invitation and confirmation links are written) and `DEV_DNS_FILE` (development only, see above).
 
