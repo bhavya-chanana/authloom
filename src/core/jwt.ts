@@ -209,6 +209,8 @@ export async function createJwtService(cfg: JwtConfig, now: () => Date): Promise
         if (!payload.sub || !payload.jti || payload.exp === undefined || payload.iat === undefined) {
           throw new AuthloomError("INVALID_TOKEN", "Missing required claims");
         }
+        // An OIDC ID token is never an access token, even if a client id equals the API audience (see RESERVED).
+        if ("azp" in payload || "nonce" in payload || "at_hash" in payload) throw new AuthloomError("INVALID_TOKEN", "Invalid access token");
         return payload as unknown as AccessTokenClaims;
       } catch (e) {
         if (e instanceof AuthloomError) throw e;

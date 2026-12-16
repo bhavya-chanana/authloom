@@ -60,6 +60,18 @@ describe("jwt misc", () => {
     const other = await createJwtService({ ...base, privateKeyPem: generateKeyPairPem("ES256").privateKeyPem }, c.now);
     await expect(other.verify(token)).rejects.toMatchObject({ code: "INVALID_TOKEN" });
   });
+
+  it("never accepts an ID-token-shaped token as an access token", async () => {
+    const svc = await createJwtService({ ...base, privateKeyPem: generateKeyPairPem("ES256").privateKeyPem }, clock().now);
+    const mk = (claims: Record<string, unknown>) => svc.signJwt(claims, { ...base, expiresInSeconds: 600, subject: "u" });
+    for (const claims of [{ azp: "client" }, { nonce: "n" }, { at_hash: "h" }]) {
+      await expect(svc.verify(await mk(claims))).rejects.toMatchObject({ code: "INVALID_TOKEN" });
+    }
+    await expect(svc.verify(await mk({ scope: "x" }))).resolves.toMatchObject({ sub: "u" });
+    // issueTokens extraClaims cannot smuggle these claims into a first-party token either
+    const { token } = await svc.sign("u", { azp: "client", nonce: "n", at_hash: "h", role: "r" });
+    await expect(svc.verify(token)).resolves.toMatchObject({ sub: "u", role: "r" });
+  });
   it("custom kid", async () => {
     const svc = await createJwtService({ ...base, privateKeyPem, kid: "my-key" }, () => new Date());
     expect((await svc.getJwks()).keys[0]).toMatchObject({ kid: "my-key" });
