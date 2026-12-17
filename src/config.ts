@@ -160,6 +160,13 @@ export interface AuthloomConfig {
   refreshToken?: {
     /** Default 30 days. */
     ttlSeconds?: number;
+    /**
+     * Grace window (seconds) after a refresh token is first rotated during which presenting it again is not treated as
+     * reuse: the repeat gets a fresh rotation from the same parent instead of revoking the family. Lets multi-tab clients
+     * refresh concurrently. Anyone holding the old token can also refresh inside the window, so keep it short (a few
+     * seconds). Default 0: strict, any reuse revokes the family (RFC 9700).
+     */
+    reuseIntervalSeconds?: number;
   };
   password?: {
     /** Default 8. */
@@ -521,7 +528,7 @@ export interface AuthloomTenant {
 
   /** Issue an access + refresh token pair. extraClaims cannot set iss, aud, sub, iat, exp, jti, nbf, tid, amr, azp, nonce or at_hash. */
   issueTokens(userId: string, extraClaims?: Record<string, unknown>, opts?: { amr?: AuthMethod[]; authTime?: Date | null }): Promise<TokenPair>;
-  /** Rotates the refresh token. Reuse of a used token revokes the family and throws TOKEN_REUSED. */
+  /** Rotates the refresh token. Reuse of a used token (outside refreshToken.reuseIntervalSeconds) revokes the family and throws TOKEN_REUSED. */
   refresh(refreshToken: string): Promise<TokenPair>;
   revokeRefreshToken(refreshToken: string): Promise<void>;
   /** Rejects tokens from other tenants (tid and iss must match). */

@@ -193,6 +193,58 @@ describe("token mode", () => {
     // Whatever was issued during the race must be dead afterwards.
     for (const r of ok) expect(await code(s.auth.refresh(r.value.refreshToken))).toBe("INVALID_TOKEN");
   });
+  describe("reuse interval (P1.5a)", () => {
+    const graced = () => setup({ refreshToken: { reuseIntervalSeconds: 5 } });
+    it("a repeat within the interval gets a fresh sibling rotation and revokes nothing", async () => {
+      const g = graced();
+      const uid = (await g.auth.signUp({ email: "g@b.co", password: PW })).user.id;
+      const t1 = await g.auth.issueTokens(uid);
+      const t2 = await g.auth.refresh(t1.refreshToken);
+      g.clock.advance(4_000);
+      const t3 = await g.auth.refresh(t1.refreshToken);
+      expect(t3.refreshToken).not.toBe(t2.refreshToken);
+      const { sha256Hex } = await import("../../src/core/crypto.js");
+      const [r1, r2, r3] = await Promise.all([t1, t2, t3].map((t) => g.adapter.getRefreshTokenByHash(sha256Hex(t.refreshToken))));
+      expect(r3).toMatchObject({ familyId: r1!.familyId, parentId: r1!.id });
+      expect(r2!.parentId).toBe(r1!.id);
+      expect(g.events.some((e) => e.type === "token.reuse_detected")).toBe(false);
+      // Both siblings stay live and keep rotating.
+      await g.auth.refresh(t2.refreshToken);
+      await g.auth.refresh(t3.refreshToken);
+    });
+    it("concurrent refreshes within the interval all succeed and leave live tokens", async () => {
+      const g = graced();
+      const uid = (await g.auth.signUp({ email: "g@b.co", password: PW })).user.id;
+      const t1 = await g.auth.issueTokens(uid);
+      const results = await Promise.all(Array.from({ length: 5 }, () => g.auth.refresh(t1.refreshToken)));
+      expect(new Set(results.map((r) => r.refreshToken)).size).toBe(5);
+      for (const r of results) await g.auth.refresh(r.refreshToken);
+      expect(g.events.some((e) => e.type === "token.reuse_detected")).toBe(false);
+    });
+    it("a repeat after the interval is reuse and revokes the family", async () => {
+      const g = graced();
+      const uid = (await g.auth.signUp({ email: "g@b.co", password: PW })).user.id;
+      const t1 = await g.auth.issueTokens(uid);
+      const t2 = await g.auth.refresh(t1.refreshToken);
+      g.clock.advance(5_000);
+      expect(await code(g.auth.refresh(t1.refreshToken))).toBe("TOKEN_REUSED");
+      expect(await code(g.auth.refresh(t2.refreshToken))).toBe("INVALID_TOKEN");
+      expect(g.events.some((e) => e.type === "token.reuse_detected")).toBe(true);
+    });
+    it("a revoked family is not revived inside the interval", async () => {
+      const g = graced();
+      const uid = (await g.auth.signUp({ email: "g@b.co", password: PW })).user.id;
+      const t1 = await g.auth.issueTokens(uid);
+      await g.auth.refresh(t1.refreshToken);
+      await g.auth.revokeRefreshToken(t1.refreshToken);
+      expect(await code(g.auth.refresh(t1.refreshToken))).toBe("INVALID_TOKEN");
+    });
+    it("default (no interval) stays strict even for an immediate repeat", async () => {
+      const t1 = await s.auth.issueTokens(userId);
+      await s.auth.refresh(t1.refreshToken);
+      expect(await code(s.auth.refresh(t1.refreshToken))).toBe("TOKEN_REUSED");
+    });
+  });
   it("handles unknown, expired and revoked refresh tokens", async () => {
     expect(await code(s.auth.refresh("nope"))).toBe("INVALID_TOKEN");
     const t = await s.auth.issueTokens(userId);

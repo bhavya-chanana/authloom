@@ -240,6 +240,20 @@ describe("token: refresh_token", () => {
     expect(err(await refresh(c, r1.body!.refresh_token as string))).toBe("invalid_grant");
     expect(h.events).toContainEqual(expect.objectContaining({ type: "token.reuse_detected", userId: user.id }));
   });
+  it("honours refreshToken.reuseIntervalSeconds: repeat inside the window rotates, outside revokes", async () => {
+    h = setup({ refreshToken: { reuseIntervalSeconds: 5 } }, { extraScopes: ["api:read", "api:write"] });
+    const c = await confidential();
+    const { body } = await flow(c);
+    const r1 = await refresh(c, body.refresh_token);
+    h.clock.advance(4_000);
+    const r2 = await refresh(c, body.refresh_token);
+    expect(r2.status).toBe(200);
+    expect(r2.body!.refresh_token).not.toBe(r1.body!.refresh_token);
+    expect(h.events.some((e) => e.type === "token.reuse_detected")).toBe(false);
+    h.clock.advance(2_000);
+    expect(err(await refresh(c, body.refresh_token))).toBe("invalid_grant");
+    expect(err(await refresh(c, r2.body!.refresh_token as string))).toBe("invalid_grant");
+  });
   it("supports scope narrowing but never widening", async () => {
     const c = await confidential();
     const { body } = await flow(c, "openid profile email offline_access api:read");

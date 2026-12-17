@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { JWTPayload } from "jose";
 import type { Authloom } from "../config.js";
-import { getInternals, addSeconds, type AuthloomInternals } from "../core/context.js";
+import { getInternals, addSeconds, claimRefreshToken, type AuthloomInternals } from "../core/context.js";
 import type { JwtService } from "../core/jwt.js";
 import { isAuthloomError, AuthloomError } from "../errors.js";
 import type { AuthMethod, Json, OAuthClient, User } from "../types.js";
@@ -521,9 +521,7 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
       scopes = parseScope(p.scope);
       if (scopes.length === 0 || scopes.some((s) => !original.includes(s))) return oauthError(400, "invalid_scope", "Requested scope exceeds the original grant");
     }
-    if (row.usedAt) return reuse();
-    const marked = await adapter.markRefreshTokenUsed(row.id, now());
-    if (!marked) return reuse();
+    if (!(await claimRefreshToken(internals, row))) return reuse();
     const user = await loadUser(row.userId);
     if (!user) return invalid("User is no longer valid");
     const body = await issueForUser({

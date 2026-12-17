@@ -237,6 +237,7 @@ What each option does and when it is required:
 
 - `secret` or `kms`: required for MFA, `storeTokens` OAuth, and SSO client secrets. Without them those features throw `CONFIG_ERROR`.
 - `jwt`: required for `issueTokens`, `refresh`, `verifyAccessToken`, the JWKS route and the OIDC provider. Calls that need it throw `CONFIG_ERROR` ("Token mode requires the `jwt` config option").
+- `refreshToken.reuseIntervalSeconds` (default `0`): grace window for multi-tab clients. Presenting an already-rotated refresh token again within this many seconds of its first rotation returns a fresh rotation (a sibling token from the same parent) instead of revoking the family. Applies to `auth.refresh` and the OIDC provider's `refresh_token` grant. Anyone holding the old token can also refresh inside the window, so keep it to a few seconds. `0` is strict RFC 9700: any reuse revokes the family.
 - `webauthn`: required for passkeys.
 - Each `hooks.send*` is required by the feature that uses it. Calling `magicLinks.request` without `sendMagicLink` throws `CONFIG_ERROR`. A failing `sendVerificationEmail` during sign-up is logged and swallowed so sign-up still succeeds.
 - `kms` (envelope encryption) replaces `secret` for new values. See [section 4](#4-security-checklist-for-production).
@@ -489,7 +490,7 @@ tokenRoutes.post("/login/mfa", async (req, res) => {
 });
 
 tokenRoutes.post("/refresh", async (req, res) => {
-  res.json(await auth.refresh(String(req.body.refreshToken))); // TOKEN_REUSED if the token was already used
+  res.json(await auth.refresh(String(req.body.refreshToken))); // TOKEN_REUSED if the token was already used (outside refreshToken.reuseIntervalSeconds)
 });
 
 tokenRoutes.post("/logout", async (req, res) => {
