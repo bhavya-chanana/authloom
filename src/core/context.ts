@@ -16,7 +16,7 @@ import type {
   SignInResult,
 } from "../config.js";
 import { AuthloomError } from "../errors.js";
-import type { AuthMethod, PublicUser, RequestContext, User } from "../types.js";
+import type { AuthMethod, PublicUser, RefreshToken, RequestContext, User } from "../types.js";
 import { defaultTenantSettings } from "../settings.js";
 import { generateId, randomToken, sha256Hex } from "./crypto.js";
 import { createJwtService, type JwtService } from "./jwt.js";
@@ -28,6 +28,21 @@ const TENANT_ID = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 export const isValidTenantId = (id: unknown): id is string => typeof id === "string" && TENANT_ID.test(id);
 
 export const addSeconds = (d: Date, s: number): Date => new Date(d.getTime() + s * 1000);
+
+/**
+ * Claim a refresh token for rotation. Returns false when the presentation is reuse and the family must be revoked.
+ * The first presentation wins the adapter's atomic markRefreshTokenUsed. A later one (a sequential repeat, or the loser
+ * of a concurrent race) is allowed only within `refreshToken.reuseIntervalSeconds` of that first use (P1.5a); it then
+ * gets a fresh sibling rotation from the same parent. Default interval 0 keeps strict RFC 9700 behaviour.
+ */
+export async function claimRefreshToken(internals: AuthloomInternals, row: RefreshToken): Promise<boolean> {
+  const { adapter, config, now } = internals;
+  const used = row.usedAt ? row : (await adapter.markRefreshTokenUsed(row.id, now())) ? null : ((await adapter.getRefreshTokenByHash(row.tokenHash)) ?? row);
+  if (!used) return true;
+  const intervalMs = (config.refreshToken?.reuseIntervalSeconds ?? 0) * 1000;
+  // abs(): a clock behind the server that rotated the token (skew, NTP step) must not widen the window or bypass strict mode.
+  return intervalMs > 0 && !!used.usedAt && !used.revokedAt && Math.abs(now().getTime() - used.usedAt.getTime()) < intervalMs;
+}
 
 export function toPublicUser(user: User): PublicUser {
   const { passwordHash: _passwordHash, ...rest } = user;
