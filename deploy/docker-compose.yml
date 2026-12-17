@@ -23,6 +23,7 @@ services:
         condition: service_healthy
 
   authloom:
+    image: authloom # the tag "docker build -t authloom ." makes; compose builds it when missing
     build:
       context: ..
       dockerfile: Dockerfile
