@@ -1,0 +1,48 @@
+name: Bug report
+description: Something does not work as documented
+labels: [bug, needs-triage]
+body:
+  - type: markdown
+    attributes:
+      value: "**Security vulnerability?** Do not file it here. Use the [private advisory form](https://github.com/bhavya-chanana/authloom/security/advisories/new)."
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction
+      description: Config and code (redact secrets and keys), or a link to a repo.
+      render: ts
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: authloom version or commit
+    validations:
+      required: true
+  - type: dropdown
+    id: adapter
+    attributes:
+      label: Database adapter
+      options: [Postgres, MongoDB, SQLite, Memory, Other]
+    validations:
+      required: true
+  - type: input
+    id: runtime
+    attributes:
+      label: Node.js version and framework
+      placeholder: Node 22.11, Express 5
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or error output
+      description: Redact tokens, passwords and emails.
+      render: text

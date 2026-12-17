@@ -1,5 +1,8 @@
 # authloom
 
+[![CI](https://github.com/bhavya-chanana/authloom/actions/workflows/ci.yml/badge.svg)](https://github.com/bhavya-chanana/authloom/actions/workflows/ci.yml)
+[![License: PolyForm Noncommercial](https://img.shields.io/badge/license-PolyForm%20Noncommercial-blue.svg)](LICENSE)
+
 Self-hosted authentication and authorization for Node.js. Use it for in-house auth inside one app, or run it as the OAuth 2.1 / OpenID Connect provider your other apps sign in through.
 
 - Email + password (argon2id), database sessions and/or JWT access tokens with rotating refresh tokens and reuse detection
@@ -345,3 +348,20 @@ npm install
 DATABASE_URL=postgres://... MONGODB_URL=mongodb://... npm test   # each adapter's tests skip without its URL
 npm run lint && npm run typecheck && npm run build
 ```
+
+## Contributing
+
+Bug reports, fixes and docs improvements are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) for setup, commit style and how pull requests are reviewed. Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
+
+## Security
+
+Please report vulnerabilities privately as described in [SECURITY.md](SECURITY.md), never in a public issue.
+
+## License
+
+authloom is **source-available**, not open source. It is free for noncommercial use under the [PolyForm Noncommercial License 1.0.0](LICENSE):
+
+- **Free:** personal projects, hobby projects, learning, research, hackathon projects with no commercial plans, and use by charities, schools, public research and government bodies.
+- **Needs a commercial license:** any use by or for a business, any product or service that makes money (directly, through ads, subscriptions or sales), and hosting authloom for paying customers. See [COMMERCIAL.md](COMMERCIAL.md).
+
+If you are unsure whether your use counts as commercial, ask before you ship.
