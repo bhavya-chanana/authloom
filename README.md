@@ -343,7 +343,7 @@ The key id is stored with each value and passed back to `unwrapKey`, so rotate t
 
 ## Deploy with Docker
 
-The `Dockerfile` at the repo root packages the OIDC login service in `examples/auth-server` (non-root, read-only file system, `GET /healthz`). It reads `DATABASE_URL` (Postgres), `REDIS_URL` (shared rate limiter) and, in production, requires `AUTHLOOM_SECRET` and `AUTHLOOM_PRIVATE_KEY`.
+The `Dockerfile` at the repo root packages the OIDC login service in `examples/auth-server` (non-root, read-only file system, `GET /healthz`). It reads `DATABASE_URL` (Postgres), `REDIS_URL` (shared rate limiter) and, in production, requires `AUTHLOOM_SECRET`, `AUTHLOOM_PRIVATE_KEY` and a mail transport for invitation and verification emails: `MAIL_FROM` plus `SMTP_URL` (any SMTP server; Amazon SES through its SMTP interface) or `RESEND_API_KEY`. Outside production, mail falls back to an outbox directory.
 
 - Any VM or a laptop: [`deploy/docker-compose.yml`](deploy/docker-compose.yml) runs Caddy (automatic HTTPS), authloom, Postgres and Redis; copy [`deploy/.env.example`](deploy/.env.example) to `deploy/.env` and fill it in. Use `AUTH_DOMAIN=localhost` for a laptop.
 - Azure Container Apps: [`deploy/azure-container-apps.md`](deploy/azure-container-apps.md), with costs.
