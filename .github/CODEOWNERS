@@ -1,0 +1,17 @@
+# ship-review: paths that always need the owner's eyes, whoever (or whatever agent) wrote the change.
+# GitHub enforces this only with branch protection and "Require review from Code Owners". On a solo repo it
+# acts as a reminder, and review-loop reviewers treat these paths as high risk.
+.github/                       @bhavya-chanana
+.github/security/              @bhavya-chanana
+migrations/                    @bhavya-chanana
+src/adapters/*/migrations.ts   @bhavya-chanana
+src/core/crypto.ts             @bhavya-chanana
+src/core/secret-box.ts         @bhavya-chanana
+src/core/jwt.ts                @bhavya-chanana
+src/core/password.ts           @bhavya-chanana
+src/core/auth.ts               @bhavya-chanana
+src/core/mfa.ts                @bhavya-chanana
+src/core/tenants.ts            @bhavya-chanana
+src/http/                      @bhavya-chanana
+src/oauth/                     @bhavya-chanana
+src/provider/                  @bhavya-chanana
