@@ -41,3 +41,46 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+
+  # Builds the Dockerfile and smoke-tests deploy/docker-compose.yml over HTTPS (Caddy's local CA for "localhost").
+  docker:
+    runs-on: ubuntu-latest
+    env:
+      COMPOSE: docker compose --env-file deploy/.env -f deploy/docker-compose.yml
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          tags: authloom
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Image runs as non-root
+        run: test "$(docker run --rm authloom id -u)" != 0
+      - name: Write deploy/.env
+        run: |
+          key=$(docker run --rm authloom node -e "import('authloom').then(m=>console.log(m.generateKeyPairPem('ES256').privateKeyPem.replace(/\n/g,'\\\\n')))")
+          {
+            echo "AUTH_DOMAIN=localhost"
+            echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)"
+            echo "REDIS_PASSWORD=$(openssl rand -hex 24)"
+            echo "AUTHLOOM_SECRET=$(openssl rand -hex 32)"
+            echo "AUTHLOOM_PRIVATE_KEY=$key"
+          } > deploy/.env
+      - name: Start the stack
+        # No --build: compose reuses the "authloom" image built above.
+        run: $COMPOSE up -d --wait --wait-timeout 120
+      - name: Smoke test over HTTPS
+        run: |
+          # -k: the certificate comes from Caddy's local CA; CI never asks Let's Encrypt.
+          curl -kfsS --retry 10 --retry-all-errors --retry-delay 2 https://localhost/healthz
+          curl -kfsS https://localhost/.well-known/openid-configuration | jq -e '.issuer == "https://localhost"'
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost/healthz)" = 308
+      - name: Logs
+        if: failure()
+        run: $COMPOSE ps -a; $COMPOSE logs --no-color
+      - name: Tear down
+        if: always()
+        run: $COMPOSE down -v
