@@ -39,7 +39,7 @@ The same seed also registers Acme Projects in each organization and writes `../b
 cd examples/b2b-express && npm start     # http://localhost:3100 (restart the auth server after seeding)
 ```
 
-Open http://localhost:3100 and enter `admin@acme.example` or `admin@globex.example` (password `admin-password-123`, or `ADMIN_PASSWORD`). The admin console is at http://localhost:4000/t/acme/admin. There is no mail server: invitation and confirmation links are written to `data/outbox/` (JSON files, mode 0600, gitignored). To verify a domain without DNS, set `DEV_DNS_FILE` to a JSON file of TXT records (`{"_authloom.example.com": ["authloom-verification=..."]}`); it is refused when `NODE_ENV=production`.
+Open http://localhost:3100 and enter `admin@acme.example` or `admin@globex.example` (password `admin-password-123`, or `ADMIN_PASSWORD`). The admin console is at http://localhost:4000/t/acme/admin. Without a mail transport (`SMTP_URL` or `RESEND_API_KEY`, see Configuration), invitation and confirmation links are written to `data/outbox/` (JSON files, mode 0600, gitignored). To verify a domain without DNS, set `DEV_DNS_FILE` to a JSON file of TXT records (`{"_authloom.example.com": ["authloom-verification=..."]}`); it is refused when `NODE_ENV=production`.
 
 Discovery only knows verified domains, so an invited guest at another domain uses the second form on the home page ("Sign in to a specific organization", an organization ID their admin gives them). The organizations are never listed.
 
@@ -69,10 +69,13 @@ Auth server (`examples/auth-server`):
 | `AUDIENCE` | `sample-api` | Audience of access tokens. |
 | `COMPANY_NAME` | `Acme Accounts` | Shown on the pages. |
 | `TRUST_PROXY` | unset | Passed to Express `trust proxy`. |
+| `MAIL_FROM` | unset | Sender of invitation and confirmation emails; required with a transport. |
+| `SMTP_URL` | unset | `smtp://user:pass@host:587` (STARTTLS) or `smtps://...:465`. Amazon SES: its SMTP interface, `email-smtp.<region>.amazonaws.com:587` with SES SMTP credentials. |
+| `RESEND_API_KEY` | unset | Sends through Resend's HTTP API instead. Set this or `SMTP_URL`, not both. Without either, links go to the outbox (below); `NODE_ENV=production` refuses to start without one. |
 
 `GET /healthz` answers 200 when the database does, 503 otherwise. To run it as a container with HTTPS, see `deploy/`.
 
-Also: `OUTBOX_DIR` (default `<data dir>/outbox`; where invitation and confirmation links are written) and `DEV_DNS_FILE` (development only, see above).
+Also: `OUTBOX_DIR` (default `<data dir>/outbox`; where invitation and confirmation links are written when no mail transport is set) and `DEV_DNS_FILE` (development only, see above).
 
 Seed script: `B2C_URL`, `ENV_FILE`, `DEMO_EMAIL`, `DEMO_PASSWORD`, `B2B_URL` (default `http://localhost:3100`), `B2B_ENV_FILE` (default `../b2b-express/.env.local`), `ADMIN_PASSWORD`.
 

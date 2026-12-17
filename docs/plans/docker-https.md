@@ -44,6 +44,7 @@ The image wraps `examples/auth-server` for now. When the real server ships, only
 - HTTPS only in every path; cookies `Secure`; HSTS.
 - TLS on every hop that leaves the host: app → Postgres (`sslmode=require` minimum on Azure), app → Redis when Redis is managed.
 - No secret baked into the image or committed. `AUTHLOOM_SECRET` and `AUTHLOOM_PRIVATE_KEY` are required when `NODE_ENV=production` (the server already warns; make it refuse to start in production without them).
+- Mail (issue #18): production also refuses to start without a transport, `MAIL_FROM` plus `SMTP_URL` (Amazon SES through its SMTP interface) or `RESEND_API_KEY`; the outbox file is a development fallback only. Credentials never appear in logs, and neither do links.
 - Postgres and Redis never reachable from the internet.
 
 ## Acceptance checks

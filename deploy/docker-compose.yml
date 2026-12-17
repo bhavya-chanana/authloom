@@ -37,6 +37,9 @@ services:
       REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD}@redis:6379
       AUTHLOOM_SECRET: ${AUTHLOOM_SECRET:?set AUTHLOOM_SECRET}
       AUTHLOOM_PRIVATE_KEY: ${AUTHLOOM_PRIVATE_KEY:?set AUTHLOOM_PRIVATE_KEY}
+      MAIL_FROM: ${MAIL_FROM:?set MAIL_FROM}
+      SMTP_URL: ${SMTP_URL:-} # set this or RESEND_API_KEY
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
       AUDIENCE: ${AUDIENCE:-sample-api}
       COMPANY_NAME: ${COMPANY_NAME:-Acme Accounts}
     networks: [edge, backend]
