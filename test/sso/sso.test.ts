@@ -1,8 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { AuthloomEvent, PublicSsoConnection, SsoCallbackResult } from "../../src/index.js";
+import { sha256Hex } from "../../src/core/crypto.js";
 import { createSecretBox } from "../../src/core/secret-box.js";
 import { startFakeProvider, type CodeOptions, type FakeProvider } from "../oauth/fake-provider.js";
 import { code, PW, setup as baseSetup } from "../core/helpers.js";
+import { base32Decode, hotp, totpStep } from "../../src/core/totp.js";
+import { SoftAuthenticator, userHandleFor } from "../core/webauthn-fixtures.js";
 
 const REDIRECT = "https://app.test/auth/sso/callback";
 
@@ -582,14 +585,121 @@ describe("enforceSso", () => {
     expect((await sso(acme.changePassword(u.user.id, PW, "a different password 2"))).code).toBe("SSO_REQUIRED");
   });
 
-  it("an invitation can still be accepted, but not with a password", async () => {
-    const { acme, invites, c } = await enforced();
-    await acme.invitations.create({ email: "invitee@acme.com" });
+  it("an invitation is accepted (membership kept) but cannot sign in; a password is refused up front", async () => {
+    const { acme, invites, c, adapter } = await enforced();
+    await acme.invitations.create({ email: "invitee@acme.com", roles: ["member"] });
     const token = invites.at(-1)!.token;
     expect(await sso(acme.invitations.accept(token, { password: PW }))).toEqual({ code: "SSO_REQUIRED", details: { connectionId: c.id } });
-    const ok = await acme.invitations.accept(token); // the token survived the refusal
-    expect(ok.user.email).toBe("invitee@acme.com");
+    // Without a password the token is consumed and the user joins, but no session is minted.
+    expect(await sso(acme.invitations.accept(token))).toEqual({ code: "SSO_REQUIRED", details: { connectionId: c.id } });
+    const user = await adapter.getUserByEmail("acme", "invitee@acme.com");
+    expect(user?.emailVerifiedAt).not.toBeNull();
+    expect(await acme.rbac.getUserRoles(user!.id)).toEqual(["member"]);
+    expect(await adapter.listSessionsByUser(user!.id)).toEqual([]);
     expect((await acme.invitations.accept(token).catch((e) => e.code))).toBe("INVALID_TOKEN");
+  });
+
+  it("an existing verified user accepting an invitation is not signed in", async () => {
+    const { acme, invites, c, adapter, u } = await enforced();
+    const before = (await adapter.listSessionsByUser(u.user.id)).length; // the pre-enforcement sign-up session
+    await acme.invitations.create({ email: "old@acme.com", roles: ["member"] });
+    expect(await sso(acme.invitations.accept(invites.at(-1)!.token))).toEqual({ code: "SSO_REQUIRED", details: { connectionId: c.id } });
+    expect(await adapter.listSessionsByUser(u.user.id)).toHaveLength(before);
+    expect(await acme.rbac.getUserRoles(u.user.id)).toEqual(["member"]);
+    // The pre-existing non-SSO session is not honoured under enforcement (it ends on next use).
+    expect(await acme.validateSession(u.sessionToken)).toBeNull();
+  });
+
+  it("existing non-SSO sessions end on next use and stay dead after enforcement is switched off", async () => {
+    const s = await setup();
+    await s.verifyDomain("acme", "acme.com");
+    await s.connect();
+    const u = await s.acme.signUp({ email: "old@acme.com", password: PW });
+    await s.adapter.updateUser(u.user.id, { emailVerifiedAt: new Date() });
+    expect(await s.acme.validateSession(u.sessionToken)).not.toBeNull();
+    await s.auth.tenants.updateSettings("acme", { enforceSso: true });
+    expect(await s.acme.validateSession(u.sessionToken)).toBeNull();
+    expect(await s.adapter.getSessionByTokenHash(sha256Hex(u.sessionToken))).toBeNull();
+    await s.auth.tenants.updateSettings("acme", { enforceSso: false });
+    expect(await s.acme.validateSession(u.sessionToken)).toBeNull();
+  });
+
+  it("refresh tokens: SSO_REQUIRED and the family is revoked", async () => {
+    const s = await setup();
+    await s.verifyDomain("acme", "acme.com");
+    const c = await s.connect();
+    const u = await s.acme.signUp({ email: "old@acme.com", password: PW });
+    await s.adapter.updateUser(u.user.id, { emailVerifiedAt: new Date() });
+    const pair = await s.acme.issueTokens(u.user.id, undefined, { amr: ["pwd"] });
+    await s.auth.tenants.updateSettings("acme", { enforceSso: true });
+    expect(await sso(s.acme.refresh(pair.refreshToken))).toEqual({ code: "SSO_REQUIRED", details: { connectionId: c.id } });
+    await s.auth.tenants.updateSettings("acme", { enforceSso: false });
+    expect((await sso(s.acme.refresh(pair.refreshToken))).code).toBe("INVALID_TOKEN"); // revoked for good
+  });
+
+  it("issueTokens and createSession without sso in amr are refused", async () => {
+    const { acme, c, u } = await enforced();
+    expect(await sso(acme.issueTokens(u.user.id, undefined, { amr: ["pwd"] }))).toEqual({ code: "SSO_REQUIRED", details: { connectionId: c.id } });
+    expect(await sso(acme.issueTokens(u.user.id))).toEqual({ code: "SSO_REQUIRED", details: { connectionId: c.id } });
+    expect(await sso(acme.createSession(u.user.id))).toEqual({ code: "SSO_REQUIRED", details: { connectionId: c.id } });
+    expect((await sso(acme.createSession(u.user.id, {}, { amr: ["sso"] }))).code).toBe("ok");
+  });
+
+  it("an MFA challenge issued before enforcement cannot be completed afterwards", async () => {
+    const s = await setup({ secret: "sso-test-secret-0123456789abcdef-xyz" });
+    await s.verifyDomain("acme", "acme.com");
+    await s.connect();
+    const u = await s.acme.signUp({ email: "old@acme.com", password: PW });
+    await s.adapter.updateUser(u.user.id, { emailVerifiedAt: new Date() });
+    const enr = await s.acme.mfa.enrollTotp(u.user.id);
+    await s.acme.mfa.confirmTotp(u.user.id, enr.factorId, hotp(base32Decode(enr.secret), totpStep(s.clock.now())));
+    s.clock.advance(31_000);
+    const ch = await s.acme.signIn({ email: "old@acme.com", password: PW });
+    if (!ch.mfaRequired) throw new Error("expected challenge");
+    await s.auth.tenants.updateSettings("acme", { enforceSso: true });
+    const c = (await s.acme.sso.list())[0]!;
+    expect(await sso(s.acme.mfa.verifySignIn(ch.mfaToken, { code: hotp(base32Decode(enr.secret), totpStep(s.clock.now())) }))).toEqual({ code: "SSO_REQUIRED", details: { connectionId: c.id } });
+  });
+
+  it("passkey sign-in is refused for verified enforced domains", async () => {
+    const s = await setup({ webauthn: { rpId: "example.com", rpName: "Example", origins: ["https://app.example.com"] } });
+    await s.verifyDomain("acme", "acme.com");
+    const c = await s.connect();
+    const u = await s.acme.signUp({ email: "old@acme.com", password: PW });
+    const dev = new SoftAuthenticator();
+    const reg = await s.acme.passkeys.startRegistration(u.user.id);
+    await s.acme.passkeys.finishRegistration(u.user.id, reg.challengeId, dev.register(reg.options) as never, {});
+    await s.adapter.updateUser(u.user.id, { emailVerifiedAt: new Date() });
+    await s.auth.tenants.updateSettings("acme", { enforceSso: true });
+    const a = await s.acme.passkeys.startAuthentication({});
+    expect(await sso(s.acme.passkeys.finishAuthentication(a.challengeId, dev.authenticate(a.options, userHandleFor(u.user.id)) as never))).toEqual({
+      code: "SSO_REQUIRED",
+      details: { connectionId: c.id },
+    });
+  });
+
+  it("regression: SSO-minted credentials (session, tokens, sso+otp) stay valid under enforcement", async () => {
+    const { acme, c, login, adapter } = await enforced();
+    const r = await login("acme", c.id, ident("fresh@acme.com", "f-1"));
+    expect((await acme.validateSession(r.sessionToken))?.session.amr).toEqual(["sso"]);
+    const pair = await acme.issueTokens(r.user.id, undefined, { amr: r.session.amr });
+    expect((await acme.refresh(pair.refreshToken)).refreshToken).toBeTruthy();
+    // an SSO session that also passed MFA is ["sso","otp"]
+    const mfa = await acme.createSession(r.user.id, {}, { amr: ["sso", "otp"] });
+    expect(await acme.validateSession(mfa.sessionToken)).not.toBeNull();
+    expect(await adapter.getUserById(r.user.id)).not.toBeNull();
+  });
+
+  it("existing sessions stay valid for other domains and while no connection is enabled", async () => {
+    const s = await setup();
+    await s.verifyDomain("acme", "acme.com");
+    const a = await s.acme.signUp({ email: "a@acme.com", password: PW });
+    const o = await s.acme.signUp({ email: "o@other.com", password: PW });
+    await s.auth.tenants.updateSettings("acme", { enforceSso: true });
+    expect(await s.acme.validateSession(a.sessionToken)).not.toBeNull(); // no connection: no lock-out
+    await s.connect();
+    expect(await s.acme.validateSession(o.sessionToken)).not.toBeNull();
+    expect(await s.acme.validateSession(a.sessionToken)).toBeNull();
   });
 
   it("is not enforced without an enabled connection, for unverified domains, or for another tenant's domain", async () => {

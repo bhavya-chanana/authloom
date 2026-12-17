@@ -803,3 +803,64 @@ describe("tenant sign-up policy", () => {
     expect(await acme.rbac.getUserRoles(r2.user.id)).toEqual([]);
   });
 });
+
+describe("enforceSso", () => {
+  async function enforcedSetup() {
+    const adapter = memoryAdapter();
+    const records: Record<string, string[][]> = {};
+    const auth: Authloom = createAuthloom({
+      adapter,
+      secret: SECRET,
+      rateLimit: { limiter: false },
+      sso: { fetch: fake.fetch, allowInsecureRequests: true },
+      dns: { resolveTxt: async (n) => records[n] ?? Promise.reject(new Error("ENOTFOUND")) },
+    });
+    await auth.tenants.create({ id: "acme", name: "Acme" });
+    const acme = auth.tenant("acme");
+    const { domain, txtRecord } = await acme.domains.add("acme.com");
+    records[txtRecord.name] = [[txtRecord.value]];
+    await acme.domains.verify(domain.id);
+    const conn = await acme.sso.create({ name: "Fake IdP", issuer: fake.issuer, clientId: fake.clientId, clientSecret: fake.clientSecret });
+    const oauth = createOAuth(acme, {
+      providers: [oidc({ id: "fake", name: "Fake", issuer: fake.issuer, clientId: fake.clientId, clientSecret: fake.clientSecret, redirectUri: REDIRECT })],
+      allowInsecureRequests: true,
+      fetch: fake.fetch,
+    });
+    const run = async (claims: Record<string, unknown>) => {
+      const req = await oauth.createAuthorizationRequest("fake");
+      const c = fake.issueCode(req.url, { claims });
+      return oauth.handleCallback("fake", { callbackUrl: `${REDIRECT}?code=${c}&state=${req.state}`, expectedState: req.state, codeVerifier: req.codeVerifier, nonce: req.nonce });
+    };
+    const enforce = () => auth.tenants.updateSettings("acme", { enforceSso: true });
+    return { adapter, auth, acme, conn, run, enforce };
+  }
+  const bob = { sub: "b-1", email: "bob@acme.com", email_verified: true, name: "Bob" };
+  const refused = async (p: Promise<unknown>) => p.then(() => ({ code: "ok" }), (e: { code?: string; details?: unknown }) => ({ code: e.code, details: e.details }));
+
+  it("a known linked identity is refused with SSO_REQUIRED", async () => {
+    const s = await enforcedSetup();
+    await s.run(bob); // open policy: creates and links before enforcement
+    await s.enforce();
+    expect(await refused(s.run(bob))).toEqual({ code: "SSO_REQUIRED", details: { connectionId: s.conn.id } });
+  });
+
+  it("a verified email matching an unverified user is refused without scrubbing or linking", async () => {
+    const s = await enforcedSetup();
+    const squatter = await s.acme.signUp({ email: "bob@acme.com", password: PW });
+    await s.enforce();
+    expect((await refused(s.run(bob))).code).toBe("SSO_REQUIRED");
+    const after = await s.adapter.getUserById(squatter.user.id);
+    expect(after?.passwordHash).not.toBeNull();
+    expect(after?.emailVerifiedAt).toBeNull();
+    expect(await s.acme.validateSession(squatter.sessionToken)).toBeNull(); // dead by enforcement, not by a scrub
+    expect(await s.adapter.getAccount("acme", "fake", "b-1")).toBeNull();
+  });
+
+  it("an unknown email under open sign-up creates no user", async () => {
+    const s = await enforcedSetup();
+    await s.enforce();
+    expect((await refused(s.run(bob))).code).toBe("SSO_REQUIRED");
+    expect(await s.acme.listUsers()).toEqual([]);
+    expect(await s.adapter.getAccount("acme", "fake", "b-1")).toBeNull();
+  });
+});

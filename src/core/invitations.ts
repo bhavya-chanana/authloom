@@ -158,8 +158,9 @@ export function createInvitations(internals: AuthloomInternals, tenantId: string
       if (password !== undefined && typeof password !== "string") throw bad("password must be a string");
       if (name !== undefined && (typeof name !== "string" || name.length > MAX_NAME_LENGTH)) throw bad("name must be a string of at most 200 characters");
 
-      // At an SSO-enforced domain accepting still works (the invitee proved their inbox), but it can never set a password.
-      // Refused up front, before the token is consumed, so the invitee can retry without one.
+      // At an SSO-enforced domain accepting joins the invitee (they proved their inbox) but cannot set a password or
+      // sign in: completeSignIn then throws SSO_REQUIRED (token consumed) and the client sends them to SSO, which links
+      // by verified email. A password is refused up front, before the token is consumed.
       if (password !== undefined) {
         const connectionId = await ssoConnectionRequiredFor(internals, tenantId, peek.email);
         if (connectionId) throw new AuthloomError("SSO_REQUIRED", "Single sign-on is required for this email address; accept without a password", { connectionId });

@@ -3,6 +3,7 @@ import type { JWTPayload } from "jose";
 import type { Authloom } from "../config.js";
 import { getInternals, addSeconds, claimRefreshToken, type AuthloomInternals } from "../core/context.js";
 import type { JwtService } from "../core/jwt.js";
+import { ssoConnectionRequiredFor } from "../core/org.js";
 import { isAuthloomError, AuthloomError } from "../errors.js";
 import type { AuthMethod, Json, OAuthClient, User } from "../types.js";
 import { createClientAdmin, supportedScopes } from "./clients.js";
@@ -86,6 +87,8 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
     const u = await adapter.getUserById(id);
     return u && u.tenantId === tenantId && !u.disabledAt ? u : null;
   };
+  // A tenant that enforces SSO honours only SSO-minted credentials for its verified-domain users.
+  const ssoBlocked = (user: User, amr: readonly AuthMethod[]) => ssoConnectionRequiredFor(internals, tenantId, user.email, amr).then(Boolean);
 
   // ── claims ──
   async function userClaims(user: User, clientId: string, scopes: string[]): Promise<Record<string, Json>> {
@@ -192,7 +195,7 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
     let user: User | null = null;
     if (session) {
       const u = await loadUser(session.userId);
-      if (u) user = u;
+      if (u && !(await ssoBlocked(u, session.amr))) user = u;
     }
     let needLogin = !user;
     if (user && session) {
@@ -495,6 +498,7 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
     }
     const user = await loadUser(row.userId);
     if (!user) return invalid("User is no longer valid");
+    if (await ssoBlocked(user, row.amr)) return invalid("Single sign-on is required");
     const scopes = parseScope(row.scope);
     const body = await issueForUser({
       user, client, scopes, refreshScope: row.scope, amr: row.amr, authTime: row.authTime, nonce: row.nonce, familyId, parentId: null, forceRefresh: false,
@@ -524,6 +528,10 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
     if (!(await claimRefreshToken(internals, row))) return reuse();
     const user = await loadUser(row.userId);
     if (!user) return invalid("User is no longer valid");
+    if (await ssoBlocked(user, row.amr)) {
+      await adapter.revokeRefreshTokenFamily(row.familyId, now());
+      return invalid("Single sign-on is required");
+    }
     const body = await issueForUser({
       user, client, scopes, refreshScope: row.scope ?? "", amr: row.amr, authTime: row.authTime, nonce: null, familyId: row.familyId, parentId: row.id, forceRefresh: true,
     });
@@ -637,7 +645,8 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
     }
     const row = await adapter.getRefreshTokenByHash(crypto.sha256Hex(tokenStr));
     if (!row || row.tenantId !== tenantId || row.clientId !== a.client.id || row.usedAt || row.revokedAt || row.expiresAt.getTime() <= now().getTime()) return inactive;
-    if (!(await loadUser(row.userId))) return inactive;
+    const owner = await loadUser(row.userId);
+    if (!owner || (await ssoBlocked(owner, row.amr))) return inactive;
     return jsonResponse(200, {
       active: true,
       scope: row.scope ?? "",

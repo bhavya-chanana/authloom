@@ -6,7 +6,7 @@
 import type { TenantSettingsPatch } from "../config.js";
 import { AuthloomError } from "../errors.js";
 import { defaultTenantSettings, resolveTenantSettings, SIGN_UP_POLICIES } from "../settings.js";
-import type { Tenant, TenantSettings, User } from "../types.js";
+import type { AuthMethod, Tenant, TenantSettings, User } from "../types.js";
 import type { AuthloomInternals } from "./context.js";
 import { isValidEmail } from "./email.js";
 
@@ -97,12 +97,19 @@ export async function assertSignUpAllowed(
 }
 
 /**
+ * The single gate for every path that mints or honours a user credential: `amr` containing `sso` always passes.
  * When the tenant enforces SSO for this email, the id of the connection to send the user to; otherwise null.
  * Enforcement needs all three: `enforceSso` on, the email's domain verified for this tenant, and at least one enabled
  * connection (so a tenant can never lock itself out by switching it on before it has an identity provider).
  * `email` must be normalized; anything that is not a valid email is never enforced.
  */
-export async function ssoConnectionRequiredFor(internals: AuthloomInternals, tenantId: string, email: string): Promise<string | null> {
+export async function ssoConnectionRequiredFor(
+  internals: AuthloomInternals,
+  tenantId: string,
+  email: string,
+  amr: readonly AuthMethod[] = [],
+): Promise<string | null> {
+  if (amr.includes("sso")) return null; // signed in through the tenant's SSO: always allowed
   if (typeof email !== "string" || !isValidEmail(email)) return null;
   const settings = await loadSettings(internals, tenantId);
   if (!settings.enforceSso) return null;
@@ -113,8 +120,13 @@ export async function ssoConnectionRequiredFor(internals: AuthloomInternals, ten
 }
 
 /** Throws SSO_REQUIRED (403, with `details.connectionId`) when the tenant enforces SSO for `email`. */
-export async function assertSsoNotRequired(internals: AuthloomInternals, tenantId: string, email: string): Promise<void> {
-  const connectionId = await ssoConnectionRequiredFor(internals, tenantId, email);
+export async function assertSsoNotRequired(
+  internals: AuthloomInternals,
+  tenantId: string,
+  email: string,
+  amr: readonly AuthMethod[] = [],
+): Promise<void> {
+  const connectionId = await ssoConnectionRequiredFor(internals, tenantId, email, amr);
   if (connectionId) throw new AuthloomError("SSO_REQUIRED", "Single sign-on is required for this email address", { connectionId });
 }
 

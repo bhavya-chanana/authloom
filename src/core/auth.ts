@@ -228,6 +228,10 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
       }
       const user = await findUser(session.userId);
       if (!user || user.disabledAt) return null;
+      if (await ssoConnectionRequiredFor(internals, tenantId, user.email, session.amr)) {
+        await adapter.deleteSession(session.id); // enforcement came on after this session was made: end it for good
+        return null;
+      }
       let current: Session = session;
       let extended = false;
       const lastExtended = session.expiresAt.getTime() - sessionTtl * 1000;
@@ -267,6 +271,7 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
       await internals.jwtService();
       const user = await requireUser(userId);
       if (user.disabledAt) throw new AuthloomError("USER_DISABLED", "Account disabled");
+      await assertSsoNotRequired(internals, tenantId, user.email, opts?.amr ?? []);
       return pair(userId, crypto.generateId(), null, opts?.amr ?? [], opts?.authTime ?? null, extraClaims);
     },
 
@@ -287,6 +292,11 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
       const user = await findUser(row.userId);
       if (!user) throw new AuthloomError("INVALID_TOKEN", "Invalid refresh token");
       if (user.disabledAt) throw new AuthloomError("USER_DISABLED", "Account disabled");
+      const connectionId = await ssoConnectionRequiredFor(internals, tenantId, user.email, row.amr);
+      if (connectionId) {
+        await adapter.revokeRefreshTokenFamily(row.familyId, now());
+        throw new AuthloomError("SSO_REQUIRED", "Single sign-on is required for this email address", { connectionId });
+      }
       const result = await pair(row.userId, row.familyId, row.id, row.amr, row.authTime);
       // Close the rotation race: if a concurrent reuse revoked the family while we were
       // issuing the child, the child must not survive.
