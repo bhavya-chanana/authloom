@@ -100,7 +100,7 @@ export function createApp(config: Config, { auth, provider }: Services): express
     });
 
   const recentlyAuthenticated = (session: Session) =>
-    session.amr.includes("otp") || session.amr.includes("hwk") || Date.now() - session.createdAt.getTime() < RECENT_SESSION_SECONDS * 1000;
+    Date.now() - session.createdAt.getTime() < RECENT_SESSION_SECONDS * 1000;
 
   type Current = { token: string; user: PublicUser; session: Session };
   async function currentSession(req: Request, res: Response): Promise<Current | null> {
@@ -378,7 +378,7 @@ export function createApp(config: Config, { auth, provider }: Services): express
     const s = await currentSession(req, res);
     if (!s) return res.redirect(303, `${sc.base}/sign-in`);
     // Like authloom's own /mfa/totp/enroll: a session cookie alone is not enough to add a factor. Ask for the
-    // password again unless the session is under ten minutes old or was made with a second factor.
+    // password again unless the session is under ten minutes old.
     if (!recentlyAuthenticated(s.session)) {
       return html(res, 403, v.signInPage({ ...formCtx(req, res, null), email: s.user.email, error: "For your security, sign in again to set up two-step verification." }));
     }

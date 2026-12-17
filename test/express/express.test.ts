@@ -675,8 +675,13 @@ describe("new routes (express)", () => {
     expect(denied.status).toBe(403);
     expect(denied.body.error.code).toBe("REAUTH_REQUIRED");
     expect((await request(s.app).delete("/auth/mfa/factors/f1").set("Cookie", cookie)).status).toBe(403);
-    old.session.amr = ["pwd", "otp"];
-    expect((await request(s.app).post("/auth/mfa/totp/enroll").set("Cookie", cookie)).status).toBe(200);
+    // a strong factor of any age no longer counts: sessions slide, only createdAt is recent-auth
+    for (const amr of [["pwd", "otp"], ["hwk"]] as const) {
+      old.session.amr = [...amr];
+      const r = await request(s.app).post("/auth/mfa/totp/enroll").set("Cookie", cookie);
+      expect(r.status).toBe(403);
+      expect(r.body.error.code).toBe("REAUTH_REQUIRED");
+    }
   });
 
   it("passkey routes", async () => {
@@ -706,6 +711,32 @@ describe("new routes (express)", () => {
     expect(rename).toHaveBeenCalledWith(id, "pk1", "N");
     expect((await request(s.app).delete("/auth/passkeys/pk1").set("Cookie", cookie)).status).toBe(204);
     expect(remove).toHaveBeenCalledWith(id, "pk1");
+  });
+
+  it("passkey register/remove need a session cookie (no Bearer) and a recent session", async () => {
+    const s = setup();
+    const { cookie, res } = await signedUp(s.app);
+    const id: string = res.body.user.id;
+    vi.spyOn(s.auth.passkeys, "startRegistration").mockResolvedValue({ challengeId: "ch1", options: {} });
+    vi.spyOn(s.auth.passkeys, "finishRegistration").mockResolvedValue({ id: "pk1" } as never);
+    vi.spyOn(s.auth.passkeys, "list").mockResolvedValue([{ id: "pk1" }] as never);
+    vi.spyOn(s.auth.passkeys, "rename").mockResolvedValue();
+    vi.spyOn(s.auth.passkeys, "remove").mockResolvedValue();
+    const bearer = `Bearer ${(await s.auth.issueTokens(id)).accessToken}`;
+    expect((await request(s.app).post("/auth/passkeys/register/options").set("Authorization", bearer)).status).toBe(401);
+    expect((await request(s.app).post("/auth/passkeys/register/verify").set("Authorization", bearer).send({ challengeId: "c", response: {} })).status).toBe(401);
+    expect((await request(s.app).delete("/auth/passkeys/pk1").set("Authorization", bearer)).status).toBe(401);
+    expect((await request(s.app).get("/auth/passkeys").set("Authorization", bearer)).status).toBe(200);
+
+    const old = await s.auth.createSession(id, {}, { amr: ["hwk"] });
+    old.session.createdAt = new Date(Date.now() - 3_600_000);
+    vi.spyOn(s.auth, "validateSession").mockResolvedValue({ user: old.user, session: old.session, extended: false });
+    const opt = await request(s.app).post("/auth/passkeys/register/options").set("Cookie", cookie);
+    expect(opt.status).toBe(403);
+    expect(opt.body.error.code).toBe("REAUTH_REQUIRED");
+    expect((await request(s.app).delete("/auth/passkeys/pk1").set("Cookie", cookie)).status).toBe(403);
+    expect((await request(s.app).post("/auth/passkeys/register/verify").set("Cookie", cookie).send({ challengeId: "ch1", response: { id: "r" } })).status).toBe(201);
+    expect((await request(s.app).patch("/auth/passkeys/pk1").set("Cookie", cookie).send({ name: "N" })).status).toBe(204);
   });
 
   it("password/set", async () => {

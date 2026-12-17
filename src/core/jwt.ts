@@ -36,7 +36,7 @@ export interface JwtService {
 }
 
 // azp, nonce and at_hash mark OIDC ID tokens (see authloom/resource), so first-party access tokens never carry them.
-const RESERVED = new Set(["iss", "aud", "sub", "iat", "exp", "jti", "nbf", "tid", "amr", "azp", "nonce", "at_hash"]);
+const RESERVED = new Set(["iss", "aud", "sub", "iat", "exp", "jti", "nbf", "tid", "amr", "azp", "nonce", "at_hash", "client_id"]);
 
 export function generateKeyPairPem(alg: "ES256" | "EdDSA" | "ML-DSA-44" | "ML-DSA-65" | "ML-DSA-87" = "ES256"): { privateKeyPem: string; publicKeyPem: string } {
   const opts = { privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } } as const;
@@ -203,14 +203,15 @@ export async function createJwtService(cfg: JwtConfig, now: () => Date): Promise
           issuer: opts?.issuer ?? cfg.issuer,
           audience: opts?.audience ?? cfg.audience,
           algorithms,
+          typ: "JWT",
           clockTolerance: tolerance,
           currentDate: now(),
         });
         if (!payload.sub || !payload.jti || payload.exp === undefined || payload.iat === undefined) {
           throw new AuthloomError("INVALID_TOKEN", "Missing required claims");
         }
-        // An OIDC ID token is never an access token, even if a client id equals the API audience (see RESERVED).
-        if ("azp" in payload || "nonce" in payload || "at_hash" in payload) throw new AuthloomError("INVALID_TOKEN", "Invalid access token");
+        // ID tokens (azp/nonce/at_hash) and OAuth-provider access tokens (client_id; also typ at+jwt) are never first-party access tokens.
+        if ("azp" in payload || "nonce" in payload || "at_hash" in payload || "client_id" in payload) throw new AuthloomError("INVALID_TOKEN", "Invalid access token");
         return payload as unknown as AccessTokenClaims;
       } catch (e) {
         if (e instanceof AuthloomError) throw e;

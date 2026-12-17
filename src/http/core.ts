@@ -317,12 +317,10 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
   }
   const needAuth = async (c: Ctx): Promise<Identity> => (await authenticate(c.req, c.urlTenant ?? c.tenantId, true, c.cookies))!;
 
-  /** Step-up: a strong factor in the session's amr, or a session younger than 10 minutes. */
+  /** Step-up: a session cookie created (i.e. fully authenticated) less than RECENT_SESSION_SECONDS ago. A strong amr alone is not enough: sessions slide. */
   async function stepUp(c: Ctx): Promise<Identity & { user: PublicUser; session: Session }> {
     const k = await needSession(c);
-    const strong = k.session.amr.includes("otp") || k.session.amr.includes("hwk");
-    const recent = Date.now() - k.session.createdAt.getTime() < RECENT_SESSION_SECONDS * 1000;
-    if (!strong && !recent) throw new HttpError(403, "REAUTH_REQUIRED", "Recent authentication required");
+    if (Date.now() - k.session.createdAt.getTime() >= RECENT_SESSION_SECONDS * 1000) throw new HttpError(403, "REAUTH_REQUIRED", "Recent authentication required");
     return k;
   }
 
@@ -470,10 +468,10 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
     return json(200, { recoveryCodes: await c.auth.mfa.regenerateRecoveryCodes(k.userId) });
   });
 
-  // ---- passkeys ----
-  post("/passkeys/register/options", async (c) => json(200, await c.auth.passkeys.startRegistration((await needAuth(c)).userId)));
+  // ---- passkeys (register/remove: session + step-up; list/rename: session or bearer) ----
+  post("/passkeys/register/options", async (c) => json(200, await c.auth.passkeys.startRegistration((await stepUp(c)).userId)));
   post("/passkeys/register/verify", async (c) => {
-    const id = await needAuth(c);
+    const id = await needSession(c); // options needed step-up; the challenge is bound to this user
     const response = bodyOf(c).response;
     if (!isObj(response)) throw new HttpError(400, "BAD_REQUEST", "Missing or invalid field: response");
     const name = optStr(c, "name");
@@ -497,7 +495,7 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
     return empty();
   });
   on("DELETE", "/passkeys/:id", async (c) => {
-    await c.auth.passkeys.remove((await needAuth(c)).userId, c.params.id!);
+    await c.auth.passkeys.remove((await stepUp(c)).userId, c.params.id!);
     return empty();
   });
 

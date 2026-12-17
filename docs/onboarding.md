@@ -305,7 +305,7 @@ The router `a.router` mounts these routes (paths are relative to where you mount
 | `POST /password/reset-request`, `/password/reset`, `/password/change`, `/password/set` | mixed | [1.6](#16-email-verification-and-password-reset) |
 | `POST /magic-link/request`, `POST /magic-link/verify` | none | [1.7](#17-magic-links) |
 | `POST /mfa/totp/enroll`, `/mfa/totp/confirm`, `GET /mfa/factors`, `DELETE /mfa/factors/:id`, `POST /mfa/recovery-codes` | cookie | [1.8](#18-mfa-totp-and-recovery-codes) |
-| `POST /passkeys/register/options`, `/passkeys/register/verify`, `/passkeys/authenticate/options`, `/passkeys/authenticate/verify`, `GET /passkeys`, `PATCH`/`DELETE /passkeys/:id` | cookie / none | [1.9](#19-passkeys) |
+| `POST /passkeys/register/options`, `/passkeys/register/verify`, `/passkeys/authenticate/options`, `/passkeys/authenticate/verify`, `GET /passkeys`, `PATCH`/`DELETE /passkeys/:id` | cookie / none (register options/delete: cookie + step-up) | [1.9](#19-passkeys) |
 | `GET /oauth/:provider`, `GET /oauth/:provider/callback` | none | [1.10](#110-social-login-oauth) |
 | `GET /sso/:connectionId`, `GET /sso/:connectionId/callback` | none | [section 3](#3-b2b-and-multi-tenant) |
 | `POST /invitations/accept`, `POST /discover` | none | [section 3](#3-b2b-and-multi-tenant) |
@@ -594,7 +594,7 @@ Details worth knowing:
 
 - Every sign-in method (password, magic link, OAuth, SSO, invitation) returns the MFA challenge for a user with MFA on. Passkey sign-in does not: it counts as multi-factor by itself (`amr: ["hwk"]`).
 - The `mfaToken` is valid for 5 minutes (`mfa.pendingTtlSeconds`). OAuth and SSO callbacks redirect to `oauthRedirect.success` with `?mfa=<token>` and no cookie; your page collects the code and calls `POST /mfa/verify`.
-- Step-up: enrolling, removing a factor, regenerating recovery codes and `POST /password/set` need a session that was created less than 10 minutes ago or used a second factor. Otherwise they answer 403 `REAUTH_REQUIRED`: ask the user to sign in again and retry.
+- Step-up: enrolling, removing a factor, regenerating recovery codes and `POST /password/set` need a session cookie that was created less than 10 minutes ago (a second factor of any age no longer counts), as do passkey register (`/passkeys/register/options`) and `DELETE /passkeys/:id`, which no longer accept Bearer tokens. Otherwise they answer 403 `REAUTH_REQUIRED`: ask the user to sign in again and retry.
 - Removing the last confirmed factor turns MFA off and deletes the recovery codes.
 - For your own sensitive actions: `auth.mfa.verifyCode(userId, code)` is a step-up check that consumes the TOTP step.
 
@@ -869,6 +869,8 @@ export const provider = createProvider(auth, {
   // Optional lifetimes: authorizationCodeTtlSeconds (60), idTokenTtlSeconds (3600), accessTokenTtlSeconds (900), refreshTokenTtlSeconds (30 days).
 });
 ```
+
+Provider access tokens share this audience but are typed `at+jwt`; `auth.verifyAccessToken`/`requireAuth` reject them. Use `authloom/resource` (`requireToken`) for APIs that accept OAuth-client tokens.
 
 How a sign-in flows: an app sends the browser to `{issuer}/oauth2/authorize`. authorize is stateless: it checks the session cookie, and if the user must sign in or consent it redirects to **your** `loginUrl` or `consentUrl` with a `returnTo` URL. After your page signs the user in (the session cookie is set) it sends the browser back to `returnTo`, and authorize runs again and redirects to the app with a code.
 
@@ -1831,7 +1833,7 @@ Errors are `AuthloomError`s with a `code` (see `src/errors.ts`) and an HTTP stat
 | --- | --- | --- |
 | `UNAUTHENTICATED` (401) | No valid session or token. | Cookie not sent: a `Secure` cookie over plain http (`NODE_ENV=production` locally?), `fetch` without `credentials`, a different host or port (cookies ignore ports, but not hosts). |
 | `FORBIDDEN` (403) "Cross-origin request rejected" | The CSRF origin check failed. | The browser's `Origin` is not your origin or in `allowedOrigins`. Behind a TLS-terminating proxy without `trust proxy`, authloom sees `http://`. |
-| `REAUTH_REQUIRED` (403) | A sensitive action needs a session younger than 10 minutes or one that used MFA or a passkey. | Ask the user to sign in again, then retry. |
+| `REAUTH_REQUIRED` (403) | A sensitive action (factor or passkey changes, `/password/set`) needs a session created less than 10 minutes ago. | Ask the user to sign in again, then retry. |
 | `BAD_REQUEST` (400) | Missing or invalid body field, bad JSON, or a body over 100 KB. | Send JSON (`content-type: application/json`) with the documented fields. |
 | `NOT_FOUND` (404), `INTERNAL` (500) | Unknown route or provider, or an unexpected error (message hidden on purpose). | Mount path versus `basePath`; check your server log. |
 
