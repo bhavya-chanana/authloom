@@ -1,30 +1,31 @@
 import { describe, expect, it } from "vitest";
 import { redisRateLimiter, type RedisLike } from "../../examples/auth-server/src/rate-limit.js";
 
-/** In-memory stand-in for the four Redis commands the limiter uses. */
+/** In-memory stand-in for the Redis commands the limiter uses; `eval` mirrors the consume Lua script. ttl is in ms. */
 function fakeRedis() {
   const data = new Map<string, { n: number; ttl: number }>();
+  const evals: { script: string; args: (string | number)[] }[] = [];
   const redis: RedisLike = {
-    async incr(k) {
+    async eval(script, numKeys, ...args) {
+      evals.push({ script, args });
+      expect(numKeys).toBe(1);
+      const [k, px] = [String(args[0]), Number(args[1])];
       const e = data.get(k) ?? { n: 0, ttl: -1 };
       e.n++;
       data.set(k, e);
-      return e.n;
-    },
-    async expire(k, s) {
-      const e = data.get(k);
-      if (e) e.ttl = s;
-      return 1;
+      if (e.n === 1 || e.ttl < 0) e.ttl = px;
+      return [e.n, e.ttl];
     },
     async ttl(k) {
-      return data.get(k)?.ttl ?? -2;
+      const e = data.get(k);
+      return e ? (e.ttl < 0 ? e.ttl : Math.ceil(e.ttl / 1000)) : -2;
     },
     async get(k) {
       const e = data.get(k);
       return e ? String(e.n) : null;
     },
   };
-  return { redis, data };
+  return { redis, data, evals };
 }
 
 const opts = { limit: 2, windowSeconds: 60 };
@@ -48,10 +49,27 @@ describe("redisRateLimiter", () => {
     const rl = redisRateLimiter(redis);
     await rl.consume("k", opts);
     const entry = [...data.values()][0]!;
-    expect(entry.ttl).toBe(60);
+    expect(entry.ttl).toBe(60_000);
     entry.ttl = -1;
     await rl.consume("k", opts);
-    expect(entry.ttl).toBe(60);
+    expect(entry.ttl).toBe(60_000);
+  });
+
+  it("increments and sets expiry in one atomic EVAL", async () => {
+    const { redis, evals } = fakeRedis();
+    const rl = redisRateLimiter(redis);
+    await rl.consume("k", opts);
+    expect(evals).toHaveLength(1);
+    expect(evals[0]!.args).toEqual(["authloom:rl:60:k", 60_000]);
+    expect(evals[0]!.script).toMatch(/INCR[\s\S]*PEXPIRE/);
+  });
+
+  it("rounds a sub-second remaining window up to 1s", async () => {
+    const { redis, data } = fakeRedis();
+    const rl = redisRateLimiter(redis);
+    await rl.consume("k", { limit: 1, windowSeconds: 60 });
+    [...data.values()][0]!.ttl = 400;
+    expect(await rl.consume("k", { limit: 1, windowSeconds: 60 })).toEqual({ allowed: false, retryAfterSeconds: 1 });
   });
 
   it("peek does not count an attempt", async () => {
