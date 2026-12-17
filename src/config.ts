@@ -30,7 +30,7 @@ export interface RateLimiter {
   peek?(key: string, opts: { limit: number; windowSeconds: number }): Promise<{ allowed: boolean; retryAfterSeconds: number }>;
 }
 
-export type RateLimitAction = "signIn" | "signUp" | "passwordReset" | "emailVerification" | "magicLink" | "mfa" | "passkey" | "clientAuth" | "apiKey" | "invitation";
+export type RateLimitAction = "signIn" | "signUp" | "passwordReset" | "emailVerification" | "magicLink" | "mfa" | "mfaFailure" | "passkey" | "clientAuth" | "apiKey" | "invitation";
 
 /** Every event carries the tenant it happened in. */
 export type AuthloomEvent = { tenantId: string } & (
@@ -211,7 +211,7 @@ export interface AuthloomConfig {
   rateLimit?: {
     /** Default: in-memory limiter. Pass false to disable. */
     limiter?: RateLimiter | false;
-    /** Per-action limits. Defaults: signIn 10/15min, signUp 5/hour, passwordReset 5/hour, emailVerification 5/hour, magicLink 5/hour, mfa 10/15min, clientAuth 300/min (per IP on every attempt, per client on failures only), apiKey 60/min (per IP, failed verifications only), invitation 10/15min (per IP, every accept attempt). */
+    /** Per-action limits. Defaults: signIn 10/15min, signUp 5/hour, passwordReset 5/hour, emailVerification 5/hour, magicLink 5/hour, mfa 10/15min, mfaFailure 20/day (per user, failed MFA codes only; needs a limiter with peek), clientAuth 300/min (per IP on every attempt, per client on failures only), apiKey 60/min (per IP, failed verifications only), invitation 10/15min (per IP, every accept attempt). */
     limits?: Partial<Record<RateLimitAction, { limit: number; windowSeconds: number }>>;
   };
   hooks?: {
@@ -313,7 +313,7 @@ export interface Mfa {
   regenerateRecoveryCodes(userId: string): Promise<string[]>;
   /** Finishes a sign-in that returned an MfaChallenge. */
   verifySignIn(mfaToken: string, proof: { code: string } | { recoveryCode: string }, ctx?: RequestContext): Promise<SessionResult>;
-  /** Step-up check for sensitive actions. Consumes the TOTP step on success. */
+  /** Step-up check for sensitive actions. Consumes the TOTP step on success. Throws RATE_LIMITED after too many wrong codes for this user (rateLimit.limits.mfaFailure). */
   verifyCode(userId: string, code: string): Promise<boolean>;
 }
 

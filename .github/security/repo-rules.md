@@ -18,6 +18,7 @@ Invariants that must hold (a break is HIGH unless stated):
   nonce checked, issuer/audience checked on every token verification, `alg` pinned (no `none`, no
   algorithm confusion), consent not skippable for third-party clients.
 - Account linking from an external IdP never takes over an existing account on an unverified email.
+- Every path that sets emailVerifiedAt on an existing unverified user (reset, magic link, invite, OAuth/SSO/SCIM link) calls scrubUnverifiedCredentials first; verifyEmail is the documented exception (the registrant is the clicker).
 - MFA and passkey checks cannot be skipped by calling a later step directly; RBAC/permission checks run
   server-side on every protected operation, including SCIM.
 - Cookies: HttpOnly, Secure (in production), SameSite set; CSRF checked on state-changing cookie routes

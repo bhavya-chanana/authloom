@@ -17,6 +17,15 @@ const newRecoveryCode = () => {
 
 export function createMfa(internals: AuthloomInternals, tenantId: string): Mfa {
   const { adapter } = internals;
+  const failKey = (userId: string) => `${tenantId}:mfa:user:${userId}`;
+  /** Counts a wrong code against the user; the request that exhausts the budget still gets INVALID_MFA_CODE. */
+  async function countFailure(userId: string): Promise<void> {
+    try {
+      await internals.rateLimit("mfaFailure", [failKey(userId)], tenantId);
+    } catch (e) {
+      if (!(e instanceof AuthloomError && e.code === "RATE_LIMITED")) throw e;
+    }
+  }
   let box: SecretBox | null = null;
   const getBox = () => (box ??= createSecretBox(internals.config.secret, "totp", internals.config.kms));
 
@@ -139,12 +148,18 @@ export function createMfa(internals: AuthloomInternals, tenantId: string): Mfa {
       if (!user || user.tenantId !== tenantId) throw new AuthloomError("INVALID_TOKEN", "Invalid token");
       if (user.disabledAt) throw new AuthloomError("USER_DISABLED", "Account disabled");
 
+      await internals.rateLimitPeek("mfaFailure", [failKey(user.id)], tenantId);
+
       if ("recoveryCode" in proof) {
         const hash = internals.crypto.sha256Hex(normalizeRecovery(String(proof.recoveryCode ?? "")));
-        if (!(await adapter.useRecoveryCode(user.id, hash, now))) throw new AuthloomError("INVALID_MFA_CODE", "Invalid code");
+        if (!(await adapter.useRecoveryCode(user.id, hash, now))) {
+          await countFailure(user.id);
+          throw new AuthloomError("INVALID_MFA_CODE", "Invalid code");
+        }
         const remaining = (await adapter.listRecoveryCodes(user.id)).filter((c) => !c.usedAt).length;
         await internals.emit({ type: "mfa.recovery_code_used", tenantId, userId: user.id, remaining });
       } else if (!(await matchTotp(user.id, String(proof.code ?? ""), now))) {
+        await countFailure(user.id);
         throw new AuthloomError("INVALID_MFA_CODE", "Invalid code");
       }
 
@@ -160,7 +175,10 @@ export function createMfa(internals: AuthloomInternals, tenantId: string): Mfa {
 
     async verifyCode(userId, code) {
       await getUser(userId);
-      return (await matchTotp(userId, code, internals.now())) !== null;
+      await internals.rateLimitPeek("mfaFailure", [failKey(userId)], tenantId);
+      const ok = (await matchTotp(userId, code, internals.now())) !== null;
+      if (!ok) await countFailure(userId);
+      return ok;
     },
   };
 }
