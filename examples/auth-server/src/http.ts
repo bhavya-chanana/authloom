@@ -18,12 +18,21 @@ export function parseCookies(header: string | undefined): Record<string, string>
 }
 
 /** Headers for every response. The CSP has no form-action because browsers apply it to the redirect after a POST. */
-export function securityHeaders(_req: Request, res: Response, next: NextFunction): void {
-  res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'");
-  res.setHeader("X-Content-Type-Options", "nosniff");
-  res.setHeader("Referrer-Policy", "no-referrer");
-  res.setHeader("Cache-Control", "no-store");
-  next();
+export function securityHeaders(secure: boolean) {
+  return (_req: Request, res: Response, next: NextFunction): void => {
+    res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader("Cache-Control", "no-store");
+    // Only when served over https: the Azure ingress adds no HSTS of its own.
+    if (secure) res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+    next();
+  };
+}
+
+/** Clears a cookie with the attributes it was set with: browsers ignore a __Host- Set-Cookie that lacks Secure. */
+export function clearCookie(res: Response, name: string, secure: boolean): void {
+  res.clearCookie(name, { path: "/", secure, httpOnly: true, sameSite: "lax" });
 }
 
 /** Rejects cross-origin POSTs. Browsers always send Origin on them. */

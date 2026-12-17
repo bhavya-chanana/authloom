@@ -3,9 +3,10 @@
 #   docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d --build
 # Only Caddy publishes ports. Postgres and Redis sit on an internal network with no route to the outside.
 
+# Images are pinned by digest. Bump by hand: docker buildx imagetools inspect <image>:<tag> (automation: issue #40).
 services:
   caddy:
-    image: public.ecr.aws/docker/library/caddy:2
+    image: public.ecr.aws/docker/library/caddy:2@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
     restart: unless-stopped
     ports:
       - "80:80"
@@ -51,7 +52,7 @@ services:
         condition: service_healthy
 
   postgres:
-    image: public.ecr.aws/docker/library/postgres:17
+    image: public.ecr.aws/docker/library/postgres:17@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
     restart: unless-stopped
     environment:
       POSTGRES_USER: authloom
@@ -67,7 +68,7 @@ services:
     networks: [backend]
 
   redis:
-    image: public.ecr.aws/docker/library/redis:7
+    image: public.ecr.aws/docker/library/redis:7@sha256:6b645a37f49b0546582468706b32e71a8b7fbb5ba4583d0f9e27a8004716b738
     restart: unless-stopped
     command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\" --appendonly yes"]
     environment:
