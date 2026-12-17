@@ -68,6 +68,9 @@ jobs:
             echo "REDIS_PASSWORD=$(openssl rand -hex 24)"
             echo "AUTHLOOM_SECRET=$(openssl rand -hex 32)"
             echo "AUTHLOOM_PRIVATE_KEY=$key"
+            # Production refuses to start without mail (#18); nothing is sent during the smoke test.
+            echo "MAIL_FROM=ci@localhost"
+            echo "SMTP_URL=smtp://localhost:25"
           } > deploy/.env
       - name: Start the stack
         # No --build: compose reuses the "authloom" image built above.
