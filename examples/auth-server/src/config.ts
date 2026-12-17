@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { generateKeyPairPem } from "authloom";
+import { mailConfig, type MailConfig } from "./outbox.js";
 
 export interface Config {
   /** Public origin of this server. It is the OIDC issuer, so it must be exactly what clients and browsers use. */
@@ -24,9 +25,13 @@ export interface Config {
   /** Passed to express "trust proxy" when set (e.g. "1" behind one reverse proxy). */
   trustProxy: string | undefined;
   /**
-   * Where the "emails" go (invitation and verification links): this sample has no mail transport, so it writes one
-   * JSON file per message here. null for an in-memory database, where messages are only logged (without the link).
-   * Replace `sendInvitation` and `sendVerificationEmail` in services.ts with your mail provider.
+   * How invitation and verification emails are sent: SMTP_URL (any SMTP server, Amazon SES included) or RESEND_API_KEY,
+   * from MAIL_FROM. null falls back to the outbox below, which is refused when NODE_ENV=production.
+   */
+  mail: MailConfig | null;
+  /**
+   * Development fallback when `mail` is null: one JSON file per message here. null for an in-memory or Postgres
+   * database, where messages are only logged (without the link).
    */
   outboxDir: string | null;
   /** Development and tests only: a JSON file of TXT records that replaces DNS when an admin verifies a domain. Refused in production. */
@@ -81,6 +86,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 
   return {
     issuer,
+    mail: mailConfig(env, production),
     outboxDir: env.OUTBOX_DIR ? resolve(env.OUTBOX_DIR) : memory || databaseUrl ? null : resolve(dataDir, "outbox"),
     devDnsFile,
     port: Number(env.PORT ?? (url.port || 4000)),

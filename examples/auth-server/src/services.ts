@@ -10,7 +10,8 @@ import { postgresAdapter } from "authloom/adapters/postgres";
 import { sqliteAdapter } from "authloom/adapters/sqlite";
 import { createProvider } from "authloom/provider";
 import { DEFAULT_TENANT, EXTRA_SCOPES, type Config } from "./config.js";
-import { createOutbox } from "./outbox.js";
+import { createOutbox, resendSender } from "./outbox.js";
+import { smtpSender } from "./smtp.js";
 import { redisRateLimiter } from "./rate-limit.js";
 
 /** URL prefix of a tenant's pages and endpoints: "" for the default tenant (B2C), "/t/<id>" for an organization. */
@@ -54,7 +55,9 @@ export async function createServices(config: Config, overrides: ServiceOverrides
   await adapter.migrate?.();
 
   const dns = overrides.dns ?? (config.devDnsFile ? fileDns(config.devDnsFile) : undefined);
-  const outbox = createOutbox(config.outboxDir);
+  const { mail } = config;
+  const outbox =
+    mail?.transport === "smtp" ? smtpSender(mail.url, mail.from) : mail?.transport === "resend" ? resendSender(mail.apiKey, mail.from) : createOutbox(config.outboxDir);
   const link = (tenantId: string, path: string, token: string) => `${config.issuer}${basePath(tenantId)}${path}?${new URLSearchParams({ token })}`;
   const orgName = async (tenantId: string) => (await auth.tenants.get(tenantId))?.name ?? tenantId;
 

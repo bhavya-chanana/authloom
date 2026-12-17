@@ -110,12 +110,16 @@ az containerapp create -g $RG -n $APP --environment $ENV \
       redis-url="redis://:$REDIS_PASSWORD@redis:6379" \
       authloom-secret="$AUTHLOOM_SECRET" \
       authloom-private-key="$AUTHLOOM_PRIVATE_KEY" \
+      smtp-url="$SMTP_URL" \
   --env-vars NODE_ENV=production ISSUER=https://$DOMAIN TRUST_PROXY=1 \
       DATABASE_URL=secretref:database-url REDIS_URL=secretref:redis-url \
-      AUTHLOOM_SECRET=secretref:authloom-secret AUTHLOOM_PRIVATE_KEY=secretref:authloom-private-key
+      AUTHLOOM_SECRET=secretref:authloom-secret AUTHLOOM_PRIVATE_KEY=secretref:authloom-private-key \
+      SMTP_URL=secretref:smtp-url "MAIL_FROM=$MAIL_FROM"
 ```
 
 Notes:
+
+- Mail is required: the server refuses to start in production without a transport. `SMTP_URL` is `smtp://user:pass@host:587` (Amazon SES: its SMTP interface, `email-smtp.<region>.amazonaws.com:587` with SES SMTP credentials). For Resend, store `resend-api-key` instead and set `RESEND_API_KEY=secretref:resend-api-key`.
 
 - The app's managed identity needs pull rights on the registry: `az role assignment create --assignee $(az containerapp show -g $RG -n $APP --query identity.principalId -o tsv) --role AcrPull --scope $(az acr show -n $ACR --query id -o tsv)`. If the create command fails to pull before that, run it and create again (or add `--registry-username/--registry-password` from `az acr credential show` after enabling the admin user).
 - **Key Vault instead of stored secrets:** create a vault, give the app's identity the `Key Vault Secrets User` role, and declare each secret as `name=keyvaultref:<secret-uri>,identityref:system` in `--secrets`. The `secretref:` env vars stay the same.

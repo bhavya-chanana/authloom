@@ -32,4 +32,5 @@ Always report (overrides the generic exclusions in review.md):
 - Timing attacks on secret comparison, even if they look theoretical.
 
 Never report:
-- examples/ (demo apps, not shipped in the package), test/, docs/ markdown.
+- examples/ demo apps (b2b-express, b2c-next, e2e), test/, docs/ markdown. Exception: examples/auth-server,
+  the Dockerfile and deploy/ are what the Docker image runs and hosts, so review them like src/.
