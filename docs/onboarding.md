@@ -835,7 +835,7 @@ A complete, tested version of all three lives in `examples/auth-server` (provide
 
 ### 2.1 Provider setup
 
-Copy `lib/env.ts` and `lib/adapter.ts` from section 1 (or use your own adapter). The provider needs `jwt` with an **asymmetric** algorithm (ES256 default, EdDSA or RS256; HS256 is refused) and `secret` of at least 32 characters.
+Copy `lib/env.ts` and `lib/adapter.ts` from section 1 (or use your own adapter). The provider needs `jwt` with an **asymmetric** algorithm (ES256 default, EdDSA or ML-DSA-44/65/87; HS256 is refused) and `secret` of at least 32 characters.
 
 ```ts
 // file: auth-server/provider.ts
@@ -1645,7 +1645,27 @@ export const rotating = createAuthloom({
 void generateKeyPairPem;
 ```
 
-`kid` defaults to the key's JWK thumbprint, so you do not need to name keys. The single `privateKeyPem` config keeps working. When `jwt.keys` is set, all keys must match `alg` and exactly one must be active.
+`kid` defaults to the key's JWK thumbprint, so you do not need to name keys. The single `privateKeyPem` config keeps working. When `jwt.keys` is set, exactly one key must be active. Each key may set its own `alg` (default `jwt.alg`), so you can rotate across algorithms; see below.
+
+**Post-quantum signing (ML-DSA).** `jwt.alg` accepts `ML-DSA-44`, `ML-DSA-65` and `ML-DSA-87` (FIPS 204). Choose it when tokens or ID tokens must stay unforgeable against a future quantum computer, for example long-lived tokens or signatures that others archive. ES256 stays the default because ML-DSA has these costs:
+
+- Node.js 24.7 or later; older runtimes get `CONFIG_ERROR: ML-DSA requires Node.js 24.7 or later`. It does not run on Edge runtimes, so verify those tokens on Node.
+- Size: an ML-DSA-65 signature is 3,309 bytes, so a JWT is about 4.5 KB or more (ML-DSA-44 about 3.5 KB). Check proxy header limits and anywhere you put tokens in cookies.
+- Relying parties must support the alg. Discovery advertises only the active key's alg, and the ID token has no `at_hash` (OIDC defines none for ML-DSA).
+
+Rotate from ES256 with per-key `alg`, using the same four steps as above:
+
+```ts
+// Mint with: generateKeyPairPem("ML-DSA-65").privateKeyPem
+keys: [
+  { privateKeyPem: pem("AUTHLOOM_KEY_2026"), alg: "ES256", status: "verify-only" },
+  { privateKeyPem: pem("AUTHLOOM_KEY_PQ"), alg: "ML-DSA-65", status: "active" },
+],
+```
+
+**RS256 is verify-only.** `jwt.alg: "RS256"` is refused. To move off an RSA key, keep it as `{ privateKeyPem, alg: "RS256", status: "verify-only" }` next to a new active ES256 or ML-DSA key, and remove it after the longest token lifetime. Upstream IdPs that sign with RS256 (Google, Microsoft) are still verified.
+
+The rest of authloom's crypto is already fine against quantum attacks: AES-256-GCM, HMAC-SHA256, SHA-256 token hashes and argon2id. Post-quantum key exchange (hybrid X25519MLKEM768) belongs to TLS: set it up on your load balancer or runtime. authloom has no ML-KEM setting.
 
 **KMS (envelope encryption).** Pass `kms` instead of `secret` to encrypt each stored value with its own 256-bit data key that your KMS wraps. `localKms(secret, keyId)` is the reference implementation (no protection beyond the secret itself). Plug in AWS KMS, GCP KMS or Vault Transit through the same interface. The key id is stored with each value and passed back to `unwrapKey`, so you rotate the KMS key by changing `keyId`; old values keep unwrapping.
 

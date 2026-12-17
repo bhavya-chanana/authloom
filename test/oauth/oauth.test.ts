@@ -1,3 +1,4 @@
+import { generateKeyPair } from "jose";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { memoryAdapter } from "../../src/adapters/memory/index.js";
 import { createSecretBox } from "../../src/core/secret-box.js";
@@ -211,6 +212,31 @@ describe("account linking by email", () => {
     const u = await s.auth.signUp({ email: "alice@example.com", password: PW });
     await s.adapter.updateUser(u.user.id, { disabledAt: new Date() });
     expect(await code(s.login({ claims: alice }))).toBe("USER_DISABLED");
+  });
+});
+
+const mldsa = await generateKeyPair("ML-DSA-65").then(() => true, () => false);
+describe.skipIf(!mldsa)("ML-DSA upstream ID tokens", () => {
+  let pq: FakeProvider;
+  beforeAll(async () => void (pq = await startFakeProvider("ML-DSA-65")));
+  afterAll(async () => pq.close());
+  const login = (mode?: "wrong-key") => {
+    const oauth = createOAuth(createAuthloom({ adapter: memoryAdapter(), secret: SECRET, rateLimit: { limiter: false } }), {
+      providers: [oidc({ id: "pq", name: "PQ", issuer: pq.issuer, clientId: pq.clientId, clientSecret: pq.clientSecret, redirectUri: REDIRECT, scopes: ["offline"] })],
+      allowInsecureRequests: true,
+      fetch: pq.fetch,
+    });
+    return (async () => {
+      const req = await oauth.createAuthorizationRequest("pq");
+      const c = pq.issueCode(req.url, { claims: alice, ...(mode ? { mode } : {}) });
+      return oauth.handleCallback("pq", { callbackUrl: `${REDIRECT}?code=${c}&state=${req.state}`, expectedState: req.state, codeVerifier: req.codeVerifier, nonce: req.nonce });
+    })();
+  };
+  it("accepts a valid ML-DSA-65 ID token", async () => {
+    expect((await done(login())).profile.email).toBe("Alice@Example.com");
+  });
+  it("rejects an ID token signed by the wrong ML-DSA key", async () => {
+    expect(await message(login("wrong-key"))).toMatch(/ID token validation failed/);
   });
 });
 

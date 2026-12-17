@@ -108,7 +108,9 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
 
   // ── discovery ──
   function discovery() {
-    const alg = config.jwt!.alg ?? "ES256";
+    // discovery() is sync, so derive svc.alg from config: the active key's alg signs.
+    const jc = config.jwt!;
+    const alg = jc.keys?.find((k) => (k.status ?? "active") === "active")?.alg ?? jc.alg ?? "ES256";
     return {
       issuer,
       ...endpoints,
@@ -412,7 +414,7 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
         tid: tenantId,
         amr,
         acr: acrFor(amr),
-        at_hash: atHash(access, svc.alg),
+        ...(svc.alg.startsWith("ML-DSA") ? {} : { at_hash: atHash(access, svc.alg) }), // OIDC defines no at_hash for ML-DSA
         ...(authTime ? { auth_time: sec(authTime) } : {}),
         ...(nonce ? { nonce } : {}),
       },

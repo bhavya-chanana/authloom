@@ -196,7 +196,7 @@ References: OWASP ASVS 4.0.3 (V2 Authentication, V3 Session Management, V4 Acces
 - All secret tokens: 256-bit CSPRNG, base64url, only SHA-256 hashes persisted, compared via hash lookup.
 - Single-use verification and reset tokens deleted atomically on consumption.
 - Refresh token rotation with reuse detection (RFC 9700 §4.14): reusing a used token revokes the family.
-- JWT: asymmetric by default (ES256; EdDSA allowed), `kid` header, JWKS export, `iss`/`aud`/`exp`/`iat`/`jti` claims, small clock-skew tolerance. HS256 allowed for single-app setups. **[default]**
+- JWT: asymmetric by default (ES256; EdDSA and post-quantum ML-DSA-44/65/87 allowed; RS256 only as a verify-only key for migration), `kid` header, JWKS export, `iss`/`aud`/`exp`/`iat`/`jti` claims, small clock-skew tolerance. HS256 allowed for single-app setups. **[default]**
 - Cookies (Express adapter): `HttpOnly`, `Secure` (in production), `SameSite=Lax`, `__Host-` prefix when possible.
 - CSRF: SameSite=Lax cookies plus Origin header check on state-changing routes in the Express adapter; docs cover double-submit tokens for other setups.
 - OAuth: PKCE S256 always, `state` and `nonce` validated, exact redirect URI match, issuer validation (via oauth4webapi).
