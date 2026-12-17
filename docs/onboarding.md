@@ -1740,7 +1740,7 @@ export function redisRateLimiter(redis: RedisLike): RateLimiter {
 }
 ```
 
-Use it with `createAuthloom({ ..., rateLimit: { limiter: redisRateLimiter(redis) } })`.
+Use it with `createAuthloom({ ..., rateLimit: { limiter: redisRateLimiter(redis) } })`. A working copy is `examples/auth-server/src/rate-limit.ts`, and `deploy/` has a Docker Compose and an Azure Container Apps setup that use it (see "Deploy with Docker" in the README).
 
 - [ ] **Trusted proxies.** authloom never reads `X-Forwarded-*` itself. Behind a proxy:
   - Express: `app.set("trust proxy", N)` with the exact number of proxies in front of you (not `true`). authloom reads `req.ip` (rate limits, audit), and `req.protocol` and `Host` for the CSRF own-origin check, the `Secure` cookie and the derived SSO callback. Without it behind TLS termination, every browser POST is rejected with 403 `FORBIDDEN` because the origin it computes is `http://...`.

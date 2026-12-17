@@ -22,10 +22,11 @@ if (config.database === "memory") throw new Error("Seeding needs a database file
 // for the two demo domains (a real admin publishes the TXT record instead).
 const invitationTokens: string[] = [];
 const dnsRecords = new Map<string, string[][]>();
-const { auth, provider } = await createServices(config, {
+const services = await createServices(config, {
   hooks: { sendInvitation: ({ token }) => void invitationTokens.push(token) },
   dns: { resolveTxt: async (name) => dnsRecords.get(name) ?? [] },
 });
+const { auth, provider } = services;
 
 /** Writes KEY=value lines. Other keys already in the file are kept, and so are `keep` keys that have a value. */
 function writeEnvFile(path: string, values: Record<string, string>, keep: string[] = []): void {
@@ -157,3 +158,5 @@ writeEnvFile(b2bEnvFile, {
   SESSION_SECRET: randomBytes(32).toString("base64url"),
 }, ["SESSION_SECRET"]);
 console.log(`[seed] wrote ${b2bEnvFile}`);
+// Postgres and Redis connections keep the event loop alive; close them so the script exits. (A throw above exits anyway.)
+await services.close();

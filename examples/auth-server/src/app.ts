@@ -61,6 +61,16 @@ export function createApp(config: Config, { auth, provider }: Services): express
   if (config.trustProxy) app.set("trust proxy", /^\d+$/.test(config.trustProxy) ? Number(config.trustProxy) : config.trustProxy);
   app.use(securityHeaders);
 
+  // Liveness for load balancers and Docker: 200 when the database answers. Nothing else in the body.
+  app.get("/healthz", async (_req, res) => {
+    try {
+      await auth.tenants.get(DEFAULT_TENANT);
+      res.status(200).type("text/plain").send("ok");
+    } catch {
+      res.status(503).type("text/plain").send("unavailable");
+    }
+  });
+
   // SCIM 2.0 for every organization: /t/<id>/scim/v2/... with that organization's API key (scope "scim"). Mounted before
   // any body parser: the handler reads the raw body itself and caps it.
   app.use(authloomScimExpress(auth, { origin: config.issuer, ip: (req) => req.ip }));

@@ -7,8 +7,12 @@ export interface Config {
   /** Public origin of this server. It is the OIDC issuer, so it must be exactly what clients and browsers use. */
   issuer: string;
   port: number;
-  /** A sqlite file path, or "memory". */
+  /** A sqlite file path, or "memory". Ignored when `databaseUrl` is set. */
   database: string;
+  /** postgres:// URL (DATABASE_URL). Add sslmode=require (or verify-full) for TLS. Takes precedence over `database`. */
+  databaseUrl: string | null;
+  /** redis:// or rediss:// URL (REDIS_URL): a shared rate limiter for several instances. null keeps the in-memory limiter. */
+  redisUrl: string | null;
   /** Audience of access tokens: the identifier your APIs check with authloom/resource. */
   audience: string;
   /** Shown on the pages. */
@@ -53,8 +57,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (url.pathname !== "/") throw new Error("ISSUER must be an origin without a path, e.g. https://auth.example.com");
   const production = env.NODE_ENV === "production";
   const database = env.DATABASE ?? "./data/auth.db";
-  const memory = database === "memory";
-  const dataDir = resolve(env.DATA_DIR ?? (memory ? "./data" : dirname(database)));
+  const databaseUrl = env.DATABASE_URL || null;
+  if (databaseUrl && !/^postgres(ql)?:\/\//.test(databaseUrl)) throw new Error("DATABASE_URL must be a postgres:// URL");
+  const memory = database === "memory" && !databaseUrl;
+  const dataDir = resolve(env.DATA_DIR ?? (memory || databaseUrl ? "./data" : dirname(database)));
 
   let secret = env.AUTHLOOM_SECRET;
   let privateKeyPem = env.AUTHLOOM_PRIVATE_KEY?.replace(/\\n/g, "\n");
@@ -75,10 +81,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 
   return {
     issuer,
-    outboxDir: env.OUTBOX_DIR ? resolve(env.OUTBOX_DIR) : memory ? null : resolve(dataDir, "outbox"),
+    outboxDir: env.OUTBOX_DIR ? resolve(env.OUTBOX_DIR) : memory || databaseUrl ? null : resolve(dataDir, "outbox"),
     devDnsFile,
     port: Number(env.PORT ?? (url.port || 4000)),
     database,
+    databaseUrl,
+    redisUrl: env.REDIS_URL || null,
     audience: env.AUDIENCE ?? "sample-api",
     company: env.COMPANY_NAME ?? "Acme Accounts",
     secret,

@@ -3,7 +3,8 @@ import { loadConfig } from "./config.js";
 import { createServices } from "./services.js";
 
 const config = loadConfig();
-const app = createApp(config, await createServices(config));
+const services = await createServices(config);
+const app = createApp(config, services);
 
 const server = app.listen(config.port, () => {
   console.log(`[auth-server] ${config.company} listening on port ${config.port}`);
@@ -11,5 +12,5 @@ const server = app.listen(config.port, () => {
 });
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
-  process.on(signal, () => server.close(() => process.exit(0)));
+  process.on(signal, () => server.close(() => void services.close().finally(() => process.exit(0))));
 }

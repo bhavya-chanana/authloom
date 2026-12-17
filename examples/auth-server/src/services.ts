@@ -2,12 +2,16 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createAuthloom } from "authloom";
+import pg from "pg";
+import { Redis } from "ioredis";
 import type { Authloom, AuthloomConfig, DatabaseAdapter, Json } from "authloom";
 import { memoryAdapter } from "authloom/adapters/memory";
+import { postgresAdapter } from "authloom/adapters/postgres";
 import { sqliteAdapter } from "authloom/adapters/sqlite";
 import { createProvider } from "authloom/provider";
 import { DEFAULT_TENANT, EXTRA_SCOPES, type Config } from "./config.js";
 import { createOutbox } from "./outbox.js";
+import { redisRateLimiter } from "./rate-limit.js";
 
 /** URL prefix of a tenant's pages and endpoints: "" for the default tenant (B2C), "/t/<id>" for an organization. */
 export const basePath = (tenantId: string): string => (tenantId === DEFAULT_TENANT ? "" : `/t/${encodeURIComponent(tenantId)}`);
@@ -36,7 +40,12 @@ export interface ServiceOverrides {
 /** The authloom instance and the OIDC provider on top of it. Shared by the server and the seed script. */
 export async function createServices(config: Config, overrides: ServiceOverrides = {}) {
   let adapter: DatabaseAdapter;
-  if (config.database === "memory") {
+  if (config.databaseUrl) {
+    const pool = new pg.Pool({ connectionString: config.databaseUrl });
+    // An idle connection dropped by the server (restart, failover) emits "error"; unhandled it would crash the process.
+    pool.on("error", (err) => console.error("[auth-server] postgres connection error:", err.message));
+    adapter = postgresAdapter({ pool });
+  } else if (config.database === "memory") {
     adapter = memoryAdapter();
   } else {
     mkdirSync(dirname(config.database), { recursive: true });
@@ -49,8 +58,10 @@ export async function createServices(config: Config, overrides: ServiceOverrides
   const link = (tenantId: string, path: string, token: string) => `${config.issuer}${basePath(tenantId)}${path}?${new URLSearchParams({ token })}`;
   const orgName = async (tenantId: string) => (await auth.tenants.get(tenantId))?.name ?? tenantId;
 
+  const redis = config.redisUrl ? new Redis(config.redisUrl) : null;
   const auth: Authloom = createAuthloom({
     adapter,
+    ...(redis ? { rateLimit: { limiter: redisRateLimiter(redis) } } : {}),
     secret: config.secret,
     jwt: { issuer: config.issuer, audience: config.audience, privateKeyPem: config.privateKeyPem },
     // Local development may use an http:// identity provider (the issuer itself is http then); production never does.
@@ -92,7 +103,7 @@ export async function createServices(config: Config, overrides: ServiceOverrides
     },
   });
 
-  return { auth, provider };
+  return { auth, provider, close: async () => void (await Promise.all([adapter.close?.(), redis?.quit()])) };
 }
 
 export type Services = Awaited<ReturnType<typeof createServices>>;

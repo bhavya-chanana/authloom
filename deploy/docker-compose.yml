@@ -1,0 +1,90 @@
+# authloom behind Caddy (automatic HTTPS), with Postgres and Redis. Run from the repo root:
+#   cp deploy/.env.example deploy/.env   (then fill it in)
+#   docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d --build
+# Only Caddy publishes ports. Postgres and Redis sit on an internal network with no route to the outside.
+
+services:
+  caddy:
+    image: public.ecr.aws/docker/library/caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp" # HTTP/3
+    environment:
+      AUTH_DOMAIN: ${AUTH_DOMAIN:?set AUTH_DOMAIN in deploy/.env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data # certificates and the local CA: keep it, or Let's Encrypt limits will bite
+      - caddy_config:/config
+    networks: [edge]
+    depends_on:
+      authloom:
+        condition: service_healthy
+
+  authloom:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    environment:
+      NODE_ENV: production
+      ISSUER: https://${AUTH_DOMAIN:?set AUTH_DOMAIN in deploy/.env}
+      TRUST_PROXY: "1" # exactly one proxy (Caddy) in front
+      DATABASE_URL: postgres://authloom:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/authloom
+      REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD}@redis:6379
+      AUTHLOOM_SECRET: ${AUTHLOOM_SECRET:?set AUTHLOOM_SECRET}
+      AUTHLOOM_PRIVATE_KEY: ${AUTHLOOM_PRIVATE_KEY:?set AUTHLOOM_PRIVATE_KEY}
+      AUDIENCE: ${AUDIENCE:-sample-api}
+      COMPANY_NAME: ${COMPANY_NAME:-Acme Accounts}
+    networks: [edge, backend]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  postgres:
+    image: public.ecr.aws/docker/library/postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: authloom
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: authloom
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U authloom -d authloom"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks: [backend]
+
+  redis:
+    image: public.ecr.aws/docker/library/redis:7
+    restart: unless-stopped
+    command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\" --appendonly yes"]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD}
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks: [backend]
+
+networks:
+  edge:
+  backend:
+    internal: true
+
+volumes:
+  caddy_data:
+  caddy_config:
+  postgres_data:
+  redis_data:
