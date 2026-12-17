@@ -40,7 +40,8 @@ export async function claimRefreshToken(internals: AuthloomInternals, row: Refre
   const used = row.usedAt ? row : (await adapter.markRefreshTokenUsed(row.id, now())) ? null : ((await adapter.getRefreshTokenByHash(row.tokenHash)) ?? row);
   if (!used) return true;
   const intervalMs = (config.refreshToken?.reuseIntervalSeconds ?? 0) * 1000;
-  return !!used.usedAt && !used.revokedAt && now().getTime() - used.usedAt.getTime() < intervalMs;
+  // abs(): a clock behind the server that rotated the token (skew, NTP step) must not widen the window or bypass strict mode.
+  return intervalMs > 0 && !!used.usedAt && !used.revokedAt && Math.abs(now().getTime() - used.usedAt.getTime()) < intervalMs;
 }
 
 export function toPublicUser(user: User): PublicUser {

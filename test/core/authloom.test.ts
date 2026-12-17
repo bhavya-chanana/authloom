@@ -244,6 +244,18 @@ describe("token mode", () => {
       await s.auth.refresh(t1.refreshToken);
       expect(await code(s.auth.refresh(t1.refreshToken))).toBe("TOKEN_REUSED");
     });
+    it("a clock behind the rotating server neither bypasses strict mode nor widens the window", async () => {
+      const t1 = await s.auth.issueTokens(userId);
+      await s.auth.refresh(t1.refreshToken);
+      s.clock.advance(-100);
+      expect(await code(s.auth.refresh(t1.refreshToken))).toBe("TOKEN_REUSED");
+      const g = graced();
+      const uid = (await g.auth.signUp({ email: "g@b.co", password: PW })).user.id;
+      const g1 = await g.auth.issueTokens(uid);
+      await g.auth.refresh(g1.refreshToken);
+      g.clock.advance(-6_000);
+      expect(await code(g.auth.refresh(g1.refreshToken))).toBe("TOKEN_REUSED");
+    });
   });
   it("handles unknown, expired and revoked refresh tokens", async () => {
     expect(await code(s.auth.refresh("nope"))).toBe("INVALID_TOKEN");
