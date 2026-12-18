@@ -129,7 +129,7 @@ describe("jwt.keys with per-key alg", () => {
   const rsaToken = async (kid: string, c: ReturnType<typeof clock>) => {
     const iat = Math.floor(c.now().getTime() / 1000);
     return new SignJWT({})
-      .setProtectedHeader({ alg: "RS256", kid })
+      .setProtectedHeader({ alg: "RS256", kid, typ: "JWT" })
       .setIssuer(base.issuer).setAudience("api").setSubject("old").setJti("j").setIssuedAt(iat).setExpirationTime(iat + 60)
       .sign(createPrivateKey(rsa));
   };

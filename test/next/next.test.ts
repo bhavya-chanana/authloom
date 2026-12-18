@@ -426,13 +426,15 @@ describe("MFA management and step-up", () => {
     expect(await j(await s.kw.handler(post("/mfa/recovery-codes", cookie)))).toEqual({ recoveryCodes: ["n1", "n2"] });
     expect(regen).toHaveBeenCalledWith(id);
   });
-  it("step-up: old sessions without a strong factor get 403 REAUTH_REQUIRED; otp/hwk sessions pass", async () => {
+  it("step-up: old sessions get 403 REAUTH_REQUIRED whatever their amr; fresh ones pass", async () => {
     let t = Date.now();
     const s = setup({}, { now: () => new Date(t) });
     const { id } = await user(s);
     vi.spyOn(s.auth.mfa, "enrollTotp").mockResolvedValue({ factorId: "f1", secret: "S", otpauthUrl: "u" });
     vi.spyOn(s.auth.mfa, "removeFactor").mockResolvedValue();
     vi.spyOn(s.auth.mfa, "regenerateRecoveryCodes").mockResolvedValue([]);
+    vi.spyOn(s.auth.passkeys, "startRegistration").mockResolvedValue({ challengeId: "c", options: {} });
+    vi.spyOn(s.auth.passkeys, "remove").mockResolvedValue();
     // session created "an hour ago" per the injected clock; the adapter compares against real time
     const old = await s.auth.createSession(id, {}, { amr: ["pwd"] });
     old.session.createdAt = new Date(Date.now() - 3_600_000);
@@ -444,10 +446,20 @@ describe("MFA management and step-up", () => {
       expect(r.status).toBe(403);
       expect((await j(r)).error.code).toBe("REAUTH_REQUIRED");
     }
+    for (const [path, m] of [["/passkeys/register/options", "POST"], ["/passkeys/pk1", "DELETE"]] as const) {
+      spy.mockResolvedValueOnce({ user: old.user, session: old.session, extended: false });
+      expect((await s.kw.handler(post(path, oldCookie, {}, m))).status).toBe(403);
+    }
+    // a second factor of any age no longer counts
     for (const amr of [["pwd", "otp"], ["hwk"]] as const) {
       spy.mockResolvedValueOnce({ user: old.user, session: { ...old.session, amr: [...amr] }, extended: false });
-      expect((await s.kw.handler(post("/mfa/totp/enroll", oldCookie))).status).toBe(200);
+      const r = await s.kw.handler(post("/mfa/totp/enroll", oldCookie));
+      expect(r.status).toBe(403);
+      expect((await j(r)).error.code).toBe("REAUTH_REQUIRED");
     }
+    // a fresh session passes whatever its amr
+    spy.mockResolvedValueOnce({ user: old.user, session: { ...old.session, createdAt: new Date() }, extended: false });
+    expect((await s.kw.handler(post("/mfa/totp/enroll", oldCookie))).status).toBe(200);
     // confirm and list do not need step-up
     vi.spyOn(s.auth.mfa, "listFactors").mockResolvedValue([]);
     spy.mockResolvedValueOnce({ user: old.user, session: old.session, extended: false });
@@ -502,6 +514,15 @@ describe("passkey routes", () => {
     expect((await s.kw.handler(req("/passkeys/pk1", { method: "DELETE", cookie }))).status).toBe(204);
     expect(remove).toHaveBeenCalledWith(id, "pk1");
     expect((await s.kw.handler(req("/passkeys/pk1", { method: "DELETE", cookie, headers: { origin: "https://evil.test" } }))).status).toBe(403);
+  });
+  it("register/remove reject Bearer tokens", async () => {
+    const s = setup();
+    const { id } = await signUp(s.kw);
+    vi.spyOn(s.auth.passkeys, "startRegistration").mockResolvedValue({ challengeId: "c", options: {} });
+    vi.spyOn(s.auth.passkeys, "remove").mockResolvedValue();
+    const headers = { authorization: `Bearer ${(await s.auth.issueTokens(id)).accessToken}` };
+    expect((await s.kw.handler(req("/passkeys/register/options", { method: "POST", headers }))).status).toBe(401);
+    expect((await s.kw.handler(req("/passkeys/pk1", { method: "DELETE", headers }))).status).toBe(401);
   });
 });
 

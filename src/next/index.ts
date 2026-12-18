@@ -26,8 +26,9 @@
  *   platform's trusted header) so rate limiting sees it. authloom never reads X-Forwarded-* itself.
  * - CSRF: same rule as the Express adapter (Origin must be same-origin or in allowedOrigins; no Origin or a
  *   Bearer token passes). The own origin comes from `req.url`.
- * - Step-up: MFA enroll/remove/regenerate and /password/set need a session whose amr has "otp"/"hwk" or one
- *   younger than 10 minutes, else 403 REAUTH_REQUIRED.
+ * - Step-up: MFA enroll/remove/regenerate and /password/set need a session cookie created less than 10 minutes
+ *   ago (a second factor of any age no longer counts), else 403 REAUTH_REQUIRED; so do passkey register and
+ *   DELETE /passkeys/:id, which no longer accept Bearer tokens.
  * - Enterprise SSO: `GET {basePath}/sso/:connectionId` and `.../callback` (set `sso.baseUrl` to your public origin plus
  *   basePath, or the callback is derived from the request URL). Results go to `oauthRedirect` like OAuth logins.
  * - OIDC provider: with `provider`, the endpoints live under basePath at `/` (default tenant) and

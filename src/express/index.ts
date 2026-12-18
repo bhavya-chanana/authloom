@@ -23,7 +23,8 @@
  *
  * Step-up (MFA management, POST /password/set)
  * - /mfa/totp/enroll, DELETE /mfa/factors/:id (or POST /mfa/factors/:id/delete), /mfa/recovery-codes and
- *   /password/set need a session cookie whose amr contains "otp" or "hwk", or a session younger than 10 minutes.
+ *   /password/set need a session cookie created less than 10 minutes ago (a second factor of any age no longer
+ *   counts). So do passkey register and DELETE /passkeys/:id, which no longer accept Bearer tokens.
  *   Otherwise they answer 403 `{ error: { code: "REAUTH_REQUIRED" } }`; re-authenticate and retry.
  *
  * OIDC provider (`provider` option)

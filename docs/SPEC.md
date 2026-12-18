@@ -231,6 +231,8 @@ await auth.rbac.assignRole(user.id, "editor", { tenantId });
 await auth.rbac.can(user.id, "posts:publish", { tenantId });
 ```
 
+`verifyAccessToken` accepts only first-party access tokens: header `typ: JWT`, no `client_id`, no ID-token claims. OIDC-provider access tokens (`typ: at+jwt`) are verified with `authloom/resource`.
+
 ### 3.6 Testing
 
 - Unit tests for every core service against the memory adapter.

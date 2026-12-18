@@ -72,6 +72,15 @@ describe("jwt misc", () => {
     const { token } = await svc.sign("u", { azp: "client", nonce: "n", at_hash: "h", role: "r" });
     await expect(svc.verify(token)).resolves.toMatchObject({ sub: "u", role: "r" });
   });
+  it("rejects provider access tokens (typ at+jwt or client_id) but not first-party ones", async () => {
+    const svc = await createJwtService({ ...base, privateKeyPem: generateKeyPairPem("ES256").privateKeyPem }, clock().now);
+    const o = { ...base, expiresInSeconds: 600, subject: "u1" };
+    await expect(svc.verify(await svc.signJwt({}, { ...o, typ: "at+jwt" }))).rejects.toMatchObject({ code: "INVALID_TOKEN" });
+    await expect(svc.verify(await svc.signJwt({ client_id: "c" }, o))).rejects.toMatchObject({ code: "INVALID_TOKEN" });
+    const { token } = await svc.sign("u1", { client_id: "x" });
+    const claims = await svc.verify(token);
+    expect(claims).not.toHaveProperty("client_id");
+  });
   it("custom kid", async () => {
     const svc = await createJwtService({ ...base, privateKeyPem, kid: "my-key" }, () => new Date());
     expect((await svc.getJwks()).keys[0]).toMatchObject({ kid: "my-key" });
