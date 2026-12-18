@@ -83,11 +83,12 @@ export function createSafeFetch(opts: { allowPrivate: boolean }): typeof fetch {
     const signal = init?.signal ?? req?.signal;
     const bounded = <T>(p: Promise<T>) =>
       new Promise<T>((resolve, reject) => {
-        if (signal?.aborted) return reject(new AuthloomError("OAUTH_ERROR", "Request aborted"));
+        // Handlers go on `p` first, so its later rejection is never unhandled whichever way this settles.
         const onAbort = () => reject(new AuthloomError("OAUTH_ERROR", "Request aborted"));
         const t = setTimeout(() => reject(new AuthloomError("OAUTH_ERROR", "Request timed out")), deadline - Date.now());
-        signal?.addEventListener("abort", onAbort, { once: true });
         p.then(resolve, reject).finally(() => (clearTimeout(t), signal?.removeEventListener("abort", onAbort)));
+        if (signal?.aborted) onAbort();
+        else signal?.addEventListener("abort", onAbort, { once: true });
       });
     const url = new URL(req ? req.url : String(input));
     if (url.protocol !== "https:" && url.protocol !== "http:") throw new AuthloomError("OAUTH_ERROR", "Unsupported URL scheme");

@@ -96,6 +96,20 @@ describe("createSafeFetch", () => {
     expect(hits).toBe(before);
   });
 
+  it("an aborted fetch to a name that does not resolve leaves no unhandled rejection", async () => {
+    const seen: unknown[] = [];
+    const on = (e: unknown) => seen.push(e);
+    process.on("unhandledRejection", on);
+    try {
+      const f = createSafeFetch({ allowPrivate: true });
+      await expect(f("http://no-such-host.invalid/", { signal: AbortSignal.abort() })).rejects.toThrow(/aborted/);
+      await new Promise((r) => setTimeout(r, 300));
+      expect(seen).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", on);
+    }
+  });
+
   it("rejects a response it cannot represent instead of throwing outside the promise", async () => {
     const f = createSafeFetch({ allowPrivate: true });
     await expect(f(`http://127.0.0.1:${port}/status600`)).rejects.toThrow(/Invalid response/);
