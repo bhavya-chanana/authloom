@@ -20,6 +20,8 @@ export interface Config {
   company: string;
   secret: string;
   privateKeyPem: string;
+  /** Signing algorithm (JWT_ALG). ML-DSA (post-quantum) needs Node.js 24.7+; the image ships Node 24. */
+  jwtAlg: JwtAlg;
   /** Cookies are Secure (and __Host- prefixed) whenever the issuer is https. */
   secureCookies: boolean;
   /** Passed to express "trust proxy" when set (e.g. "1" behind one reverse proxy). */
@@ -36,6 +38,15 @@ export interface Config {
   outboxDir: string | null;
   /** Development and tests only: a JSON file of TXT records that replaces DNS when an admin verifies a domain. Refused in production. */
   devDnsFile: string | null;
+}
+
+const JWT_ALGS = ["ES256", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"] as const;
+type JwtAlg = (typeof JWT_ALGS)[number];
+
+/** The seed creates accounts with fixed passwords: refuse production and any Postgres unless SEED_DEMO=1. */
+export function assertSeedAllowed(env: NodeJS.ProcessEnv = process.env): void {
+  if (env.NODE_ENV === "production") throw new Error("The seed script creates demo accounts with fixed passwords and must not run when NODE_ENV=production");
+  if (env.DATABASE_URL && env.SEED_DEMO !== "1") throw new Error("DATABASE_URL is set: set SEED_DEMO=1 to confirm demo accounts may be created in that database");
 }
 
 /** The tenant authloom calls the default one: the B2C accounts at the root of this server. Organizations live under /t/<id>. */
@@ -61,6 +72,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const url = new URL(issuer);
   if (url.pathname !== "/") throw new Error("ISSUER must be an origin without a path, e.g. https://auth.example.com");
   const production = env.NODE_ENV === "production";
+  if (production && url.protocol !== "https:") throw new Error("ISSUER must be https:// when NODE_ENV=production");
+  const jwtAlg = (env.JWT_ALG ?? "ES256") as JwtAlg;
+  if (!JWT_ALGS.includes(jwtAlg)) throw new Error(`JWT_ALG must be one of ${JWT_ALGS.join(", ")}`);
   const database = env.DATABASE ?? "./data/auth.db";
   const databaseUrl = env.DATABASE_URL || null;
   if (databaseUrl && !/^postgres(ql)?:\/\//.test(databaseUrl)) throw new Error("DATABASE_URL must be a postgres:// URL");
@@ -79,7 +93,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     );
   }
   secret ??= persisted(dataDir, "dev-secret", () => randomBytes(48).toString("base64url"), memory);
-  privateKeyPem ??= persisted(dataDir, "dev-signing-key.pem", () => generateKeyPairPem("ES256").privateKeyPem, memory);
+  privateKeyPem ??= persisted(dataDir, "dev-signing-key.pem", () => generateKeyPairPem(jwtAlg).privateKeyPem, memory);
 
   const devDnsFile = env.DEV_DNS_FILE ? resolve(env.DEV_DNS_FILE) : null;
   if (production && devDnsFile) throw new Error("DEV_DNS_FILE replaces DNS domain verification and must not be set when NODE_ENV=production");
@@ -97,6 +111,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     company: env.COMPANY_NAME ?? "Acme Accounts",
     secret,
     privateKeyPem,
+    jwtAlg,
     secureCookies: url.protocol === "https:",
     trustProxy: env.TRUST_PROXY,
   };

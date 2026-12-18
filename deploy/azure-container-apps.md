@@ -23,7 +23,8 @@ APP=authloom
 DOMAIN=auth.example.com           # a domain you control
 PG=authloom-pg-$RANDOM
 
-PG_PASSWORD=$(openssl rand -hex 24)
+PG_PASSWORD=$(openssl rand -hex 24)        # Flexible Server admin
+APP_DB_PASSWORD=$(openssl rand -hex 24)    # the "authloom" database role
 REDIS_PASSWORD=$(openssl rand -hex 24)
 AUTHLOOM_SECRET=$(openssl rand -base64 48 | tr -d '\n')
 # ES256 signing key on one line with literal \n (build the image first, step 2, then run this):
@@ -63,22 +64,38 @@ SUBNET_PG=$(az network vnet subnet show -g $RG --vnet-name authloom-vnet -n post
 
 az postgres flexible-server create -g $RG -n $PG -l $LOC \
   --tier Burstable --sku-name Standard_B1ms --storage-size 32 --version 17 \
-  --admin-user authloom --admin-password "$PG_PASSWORD" \
+  --admin-user pgadmin --admin-password "$PG_PASSWORD" \
   --subnet $SUBNET_PG --yes          # private access: a private DNS zone is created and linked for you
 
 az postgres flexible-server parameter set -g $RG -s $PG --name require_secure_transport --value on
 az postgres flexible-server db create -g $RG -s $PG -d authloom
 ```
 
-`require_secure_transport` is on by default; setting it explicitly documents the intent. The app connects with `sslmode=require` (below), and authloom creates its tables on first start.
+The Flexible Server admin is for administration only. Connect as it from a host inside the VNet and create a role for the app that owns the `authloom` database and does not hold `azure_pg_admin`:
+
+```sh
+psql "host=$PG.postgres.database.azure.com dbname=postgres user=pgadmin sslmode=verify-full" \
+  -v pw="$APP_DB_PASSWORD" <<'SQL'
+CREATE ROLE authloom LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD :'pw';
+GRANT authloom TO pgadmin;
+ALTER DATABASE authloom OWNER TO authloom;
+SQL
+```
+
+Generate `APP_DB_PASSWORD` like the other passwords (`openssl rand -hex 24`); it replaces `PG_PASSWORD` in `DATABASE_URL` below.
+
+`require_secure_transport` is on by default; setting it explicitly documents the intent. The app connects with `sslmode=verify-full` (below; the image's Node trusts the public CAs Azure uses, so no extra certificate file is needed, but check it against the current Azure docs), and authloom creates its tables on first start.
 
 ## 4. Container Apps environment and Redis
 
 ```sh
 SUBNET_APPS=$(az network vnet subnet show -g $RG --vnet-name authloom-vnet -n apps --query id -o tsv)
 
-az containerapp env create -g $RG -n $ENV -l $LOC --infrastructure-subnet-resource-id $SUBNET_APPS
+az containerapp env create -g $RG -n $ENV -l $LOC --infrastructure-subnet-resource-id $SUBNET_APPS \
+  --enable-peer-to-peer-encryption
 ```
+
+Peer-to-peer encryption encrypts traffic between apps in the environment, including authloom to Redis.
 
 Redis runs as an internal container app. Only apps in the same environment can reach it, and it requires a password. It holds rate-limit counters only, so losing its data on a restart is harmless.
 
@@ -91,7 +108,7 @@ az containerapp create -g $RG -n redis --environment $ENV \
   --command sh --args -c 'exec redis-server --requirepass "$REDIS_PASSWORD" --save ""'
 ```
 
-Traffic from authloom to Redis stays inside the environment (the platform network), but it is plain Redis protocol. If you want it encrypted, turn on the environment's peer-to-peer encryption (`az containerapp env update --help` lists the option in recent CLI versions) or move to **Azure Managed Redis B0 (about $12/month)**: set `REDIS_URL` to its `rediss://:<access-key>@<host>:10000` address (TLS) and delete the `redis` app.
+Traffic from authloom to Redis stays inside the environment and is encrypted by the peer-to-peer option above. The fallback, if you create the environment without it, is plain Redis protocol inside the platform network. Alternatively move to **Azure Managed Redis B0 (about $12/month)**: set `REDIS_URL` to its `rediss://:<access-key>@<host>:10000` address (TLS) and delete the `redis` app.
 
 ## 5. The authloom app
 
@@ -106,7 +123,7 @@ az containerapp create -g $RG -n $APP --environment $ENV \
   --min-replicas 1 --max-replicas 5 --cpu 0.5 --memory 1Gi \
   --scale-rule-name http --scale-rule-type http --scale-rule-http-concurrency 50 \
   --secrets \
-      database-url="postgres://authloom:$PG_PASSWORD@$PG.postgres.database.azure.com:5432/authloom?sslmode=require" \
+      database-url="postgres://authloom:$APP_DB_PASSWORD@$PG.postgres.database.azure.com:5432/authloom?sslmode=verify-full" \
       redis-url="redis://:$REDIS_PASSWORD@redis:6379" \
       authloom-secret="$AUTHLOOM_SECRET" \
       authloom-private-key="$AUTHLOOM_PRIVATE_KEY" \
@@ -150,6 +167,8 @@ curl -si https://$DOMAIN/healthz | head -1                                   # H
 curl -s  https://$DOMAIN/.well-known/openid-configuration | head -c 120      # issuer is https://$DOMAIN
 curl -si http://$DOMAIN/ | head -1                                            # redirected: allowInsecure is false
 ```
+
+TLS on the ingress is managed by the platform. Hybrid post-quantum key exchange (X25519MLKEM768) is not documented by Azure for Container Apps (verify against current Azure docs). If post-quantum protection in transit is required, put Front Door or Application Gateway in front and check what it offers.
 
 `ISSUER` must equal the public origin exactly, so deploy with the final domain from the start (changing it later changes every token's `iss`).
 
