@@ -553,6 +553,11 @@ export interface AuthloomTenant {
 
   requestEmailVerification(userId: string): Promise<void>;
   /**
+   * Resends the verification email without a session (a user whose first email was lost). Resolves the same way for unknown,
+   * verified and unverified emails; mail goes only to an existing unverified user. Rate limited per email and per `ctx.ip`.
+   */
+  requestEmailVerificationByEmail(email: string, ctx?: RequestContext): Promise<void>;
+  /**
    * Marks the email verified. The first verification ends the user's sessions and refresh tokens, except
    * `keepSessionId` (the session of the browser or app that opened the link, when it is this user's).
    */

@@ -4,6 +4,7 @@ import type { AccessTokenClaims, AuthloomTenant, SignUpResult, TokenPair } from 
 import { AuthloomError } from "../errors.js";
 import type { AuthMethod, Json, Session, User, VerificationToken, VerificationTokenType } from "../types.js";
 import { addSeconds, claimRefreshToken, DAY, toPublicUser, type AuthloomInternals } from "./context.js";
+import { DEFAULT_LIMITS } from "./rate-limit.js";
 import { normalizeEmail, parseEmail } from "./email.js";
 import { applyAutoJoin, assertSignUpAllowed, assertSsoNotRequired, scrubUnverifiedCredentials, ssoConnectionRequiredFor, verificationRequired } from "./org.js";
 import { checkPasswordPolicy, hashPassword, needsRehash, verifyDummy, verifyPassword } from "./password.js";
@@ -55,12 +56,17 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
     return token;
   }
 
+  /** Reads a token without consuming it (null when unknown or of another tenant). */
+  async function peekVerification(token: string, type: VerificationTokenType): Promise<VerificationToken | null> {
+    if (typeof token !== "string" || !token) return null;
+    const peek = await adapter.getVerificationToken(crypto.sha256Hex(token), type);
+    return peek && peek.tenantId === tenantId ? peek : null;
+  }
+
   async function consumeVerification(token: string, type: VerificationTokenType): Promise<VerificationToken> {
-    if (typeof token !== "string" || !token) throw new AuthloomError("INVALID_TOKEN", "Invalid token");
-    const hash = crypto.sha256Hex(token);
     // Look first so a token of another tenant is not burned by a request that cannot use it.
-    const peek = await adapter.getVerificationToken(hash, type);
-    if (!peek || peek.tenantId !== tenantId) throw new AuthloomError("INVALID_TOKEN", "Invalid token");
+    if (!(await peekVerification(token, type))) throw new AuthloomError("INVALID_TOKEN", "Invalid token");
+    const hash = crypto.sha256Hex(token);
     const row = await adapter.consumeVerificationToken(hash, type);
     if (!row || row.tenantId !== tenantId) throw new AuthloomError("INVALID_TOKEN", "Invalid token");
     if (row.expiresAt.getTime() <= now().getTime()) throw new AuthloomError("TOKEN_EXPIRED", "Token expired");
@@ -182,8 +188,10 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
       await internals.rateLimit("signIn", [ipKey("signIn", ctx.ip), `signIn:${tenantId}:email:${email}:ip:${ctx.ip ?? "-"}`], tenantId);
       const failKey = emailKey("signInFailure", email);
       if (hooks.verifyCaptcha) {
+        // Never above the hard failure limit, which the limiter stops counting at: else CAPTCHA could never trigger.
+        const captchaThreshold = Math.min(config.rateLimit?.captchaAfter ?? 5, config.rateLimit?.limits?.signInFailure?.limit ?? DEFAULT_LIMITS.signInFailure.limit);
         // Same for unknown emails (failures are counted before the account lookup), so this reveals nothing about the account.
-        if (await internals.rateLimitReached("signInFailure", failKey, config.rateLimit?.captchaAfter ?? 5)) {
+        if (await internals.rateLimitReached("signInFailure", failKey, captchaThreshold)) {
           let valid = false;
           if (typeof ctx.captchaToken === "string" && ctx.captchaToken) {
             try {
@@ -362,6 +370,17 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
       await sendVerification(user);
     },
 
+    async requestEmailVerificationByEmail(email, ctx = {}) {
+      if (!hooks.sendVerificationEmail) throw new AuthloomError("CONFIG_ERROR", "hooks.sendVerificationEmail is not configured");
+      const normalized = normalizeEmail(typeof email === "string" ? email : "");
+      await internals.rateLimit("emailVerification", [ipKey("emailVerification", ctx.ip), emailKey("emailVerification", normalized)], tenantId);
+      const user = await adapter.getUserByEmail(tenantId, normalized);
+      // Silent for unknown, verified and disabled accounts: the answer reveals nothing about them.
+      if (!user || user.emailVerifiedAt || user.disabledAt) return;
+      const token = await createVerification(user.id, "email_verification", verifyTtl);
+      internals.sendDetached("sendVerificationEmail", () => hooks.sendVerificationEmail!({ tenantId, user: toPublicUser(user), token }));
+    },
+
     async verifyEmail(token, opts) {
       const row = await consumeVerification(token, "email_verification");
       const user = await findUser(row.identifier);
@@ -392,13 +411,15 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
     },
 
     async resetPassword(token, newPassword) {
-      // Policy first so a weak password does not burn the single-use token.
+      // Full policy before the token is consumed, so a rejected password does not burn the single-use link.
       await checkPasswordPolicy(newPassword, config.password);
-      const row = await consumeVerification(token, "password_reset");
+      const peek = await peekVerification(token, "password_reset");
+      const peekUser = peek && (await findUser(peek.identifier));
+      if (peekUser) await checkPasswordPolicy(newPassword, config.password, { email: peekUser.email }); // the email-context rule needs the user
+      const row = await consumeVerification(token, "password_reset"); // still atomic: fails if used concurrently
       const user = await findUser(row.identifier);
       if (!user) throw new AuthloomError("INVALID_TOKEN", "Invalid token");
       if (user.disabledAt) throw new AuthloomError("USER_DISABLED", "Account disabled");
-      await checkPasswordPolicy(newPassword, config.password, { email: user.email }); // the email-context rule needs the user
       // A reset token issued before SSO was enforced must not set a password afterwards.
       await assertSsoNotRequired(internals, tenantId, user.email);
       const passwordHash = await hashPassword(newPassword);

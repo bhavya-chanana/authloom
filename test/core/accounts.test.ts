@@ -178,6 +178,13 @@ describe("sign-in CAPTCHA step-up", () => {
     expect(await code(s.auth.signIn({ email: "nobody@b.co", password: PW }, { ip: "7.7.7.7", captchaToken: "good" }))).toBe("INVALID_CREDENTIALS");
   });
 
+  it("a failure limit below captchaAfter still triggers CAPTCHA (no unlimited guessing)", async () => {
+    const s = capSetup(undefined, { rateLimit: { limits: { signInFailure: { limit: 3, windowSeconds: 3600 } } } });
+    await s.auth.signUp({ email: "v@b.co", password: PW });
+    await fails(s, "v@b.co", 3);
+    expect(await code(s.auth.signIn({ email: "v@b.co", password: PW }, { ip: "7.7.7.7" }))).toBe("CAPTCHA_REQUIRED");
+  });
+
   it("without the hook the hard per-email cap still applies", async () => {
     const s = setup({ rateLimit: { limits: { signInFailure: { limit: 3, windowSeconds: 3600 } } } });
     await s.auth.signUp({ email: "v@b.co", password: PW });
@@ -206,5 +213,34 @@ describe("verification is enforced on every sign-in path", () => {
     expect(await code(acme.signIn({ email: "nobody@acme.com", password: PW }))).toBe("EMAIL_NOT_VERIFIED");
     await acme.verifyEmail(s.mails.find((m) => m.kind === "verify")!.token);
     expect(await code(acme.signIn({ email: "nobody@acme.com", password: PW }))).toBe("ok");
+  });
+});
+
+describe("password reset policy before consume", () => {
+  it("a rejected password (email in it) does not burn the link", async () => {
+    const s = setup();
+    await s.auth.signUp({ email: "alice.smith@b.co", password: PW });
+    await s.auth.requestPasswordReset("alice.smith@b.co");
+    const token = s.mails.find((m) => m.kind === "reset")!.token;
+    expect(await code(s.auth.resetPassword(token, "alice.smith-is-great"))).toBe("WEAK_PASSWORD");
+    expect(await code(s.auth.resetPassword(token, "brand new password"))).toBe("ok");
+    expect(await code(s.auth.resetPassword(token, "another password!"))).toBe("INVALID_TOKEN");
+  });
+});
+
+describe("unauthenticated verification resend", () => {
+  it("answers the same for unknown, verified and unverified emails; sends only for the unverified; rate limited", async () => {
+    const s = setup({ rateLimit: { limits: { emailVerification: { limit: 4, windowSeconds: 60 } } } });
+    await s.auth.signUp({ email: "un@b.co", password: PW });
+    await s.auth.signUp({ email: "ok@b.co", password: PW });
+    await s.adapter.updateUser((await s.adapter.getUserByEmail("default", "ok@b.co"))!.id, { emailVerifiedAt: new Date() });
+    s.mails.length = 0;
+    for (const e of ["nobody@b.co", "ok@b.co", "un@b.co"]) expect(await s.auth.requestEmailVerificationByEmail(e, { ip: "1.1.1.1" })).toBeUndefined();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(s.mails.map((m) => m.email)).toEqual(["un@b.co"]);
+    await s.auth.requestEmailVerificationByEmail("x@b.co", { ip: "1.1.1.1" });
+    expect(await code(s.auth.requestEmailVerificationByEmail("y@b.co", { ip: "1.1.1.1" }))).toBe("RATE_LIMITED"); // per IP
+    for (const ip of ["2.2.2.2", "3.3.3.3", "4.4.4.4"]) await s.auth.requestEmailVerificationByEmail("un@b.co", { ip });
+    expect(await code(s.auth.requestEmailVerificationByEmail("un@b.co", { ip: "5.5.5.5" }))).toBe("RATE_LIMITED"); // per email
   });
 });

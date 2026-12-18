@@ -301,7 +301,7 @@ The router `a.router` mounts these routes (paths are relative to where you mount
 | `POST /sign-out`, `POST /sign-out-everywhere` | cookie | clears the cookie; the second revokes every session and refresh token |
 | `GET /session` | cookie | `{ user, session: { id, expiresAt } }` |
 | `POST /token`, `POST /token/refresh`, `POST /token/revoke`, `GET /.well-known/jwks.json` | cookie / refresh token | JWT mode, see [1.5](#15-sessions-or-jwt) |
-| `POST /email/verify-request`, `POST /email/verify` | cookie / token | [1.6](#16-email-verification-and-password-reset) |
+| `POST /email/verify-request`, `POST /email/verify` | cookie (or `{ email }` signed out) / token | [1.6](#16-email-verification-and-password-reset) |
 | `POST /password/reset-request`, `/password/reset`, `/password/change`, `/password/set` | mixed | [1.6](#16-email-verification-and-password-reset) |
 | `POST /magic-link/request`, `POST /magic-link/verify` | none | [1.7](#17-magic-links) |
 | `POST /mfa/totp/enroll`, `/mfa/totp/confirm`, `GET /mfa/factors`, `DELETE /mfa/factors/:id`, `POST /mfa/recovery-codes` | cookie | [1.8](#18-mfa-totp-and-recovery-codes) |
@@ -510,7 +510,7 @@ Verify a token in the same process with `auth.verifyAccessToken(token)`: it reje
 
 The hooks are already configured in `lib/authloom.ts`. The flow:
 
-1. Sign-up calls `hooks.sendVerificationEmail` automatically (disable with `emailVerification: { sendOnSignUp: false }`). Resend with `POST /auth/email/verify-request` (signed in, rate limited). Word the email so that someone who did not sign up knows to ignore it.
+1. Sign-up calls `hooks.sendVerificationEmail` automatically (disable with `emailVerification: { sendOnSignUp: false }`). Resend with `POST /auth/email/verify-request` (rate limited): signed in it needs no body; without a session send `{ "email": "…" }` (always 204, mail goes only to an existing unverified user; this is how a user whose first email was lost finishes sign-up when verification is required). Word the email so that someone who did not sign up knows to ignore it.
 2. The email links to your page `/verify-email?token=...`. That page POSTs the token to `POST /auth/email/verify` and shows the result. Tokens are single use and expire after 24 hours.
 3. Password reset: `POST /auth/password/reset-request` with `{ email }` always answers 204, whether or not the address exists. The link goes to `/reset-password?token=...`, whose form POSTs `{ token, password }` to `POST /auth/password/reset`. The reset revokes every session and refresh token. Tokens last 1 hour.
 
@@ -1838,7 +1838,7 @@ Errors are `AuthloomError`s with a `code` (see `src/errors.ts`) and an HTTP stat
 | --- | --- | --- |
 | `INVALID_CREDENTIALS` (401) | Wrong email or password. Deliberately the same for unknown users, accounts with no password, and bad input. | Is the account social-only or passkey-only (no password)? Use the right flow or `POST /password/reset-request`. |
 | `EMAIL_TAKEN` (409), `INVALID_EMAIL` (400), `WEAK_PASSWORD` (400) | Sign-up validation. | Password length is 15 to 256 characters by default (Unicode code points after NFKC; `password.minLength` can go down to 8), `password.validate` may add rules. |
-| `EMAIL_NOT_VERIFIED` (403) | `requireVerifiedEmail` is on, the tenant uses the `domain` sign-up policy, or the user tried to register a passkey, enrol TOTP or create an API key before verifying. | Resend with `POST /email/verify-request`; check the hook sends mail. |
+| `EMAIL_NOT_VERIFIED` (403) | `requireVerifiedEmail` is on, the tenant uses the `domain` sign-up policy, or the user tried to register a passkey, enrol TOTP or create an API key before verifying. | Resend with `POST /email/verify-request` (`{ "email" }` when signed out); check the hook sends mail. |
 | `USER_DISABLED` (403) | The user was disabled (`disableUser` or SCIM `active: false`). | `enableUser`, or re-activate through SCIM. |
 | `USER_NOT_FOUND` (404) | An id that is not in this tenant. | Tenant mismatch: ids are tenant-scoped. |
 | `INVALID_TOKEN` (401) | A verification, reset, magic-link, invitation, refresh or access token is unknown, used, revoked or from another tenant. | Single use: a mail scanner or a double click may have used it. Request a new one. Link pages must POST the token, not GET. |

@@ -424,7 +424,11 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
   }
 
   post("/email/verify-request", async (c) => {
-    await c.auth.requestEmailVerification((await needAuth(c)).userId);
+    // Signed in: resend to that user. Otherwise `{ email }` resends by address, with the same answer whatever the account.
+    const id = await authenticate(c.req, c.urlTenant ?? c.tenantId, false, c.cookies);
+    if (id) await c.auth.requestEmailVerification(id.userId);
+    else if (typeof bodyOf(c).email === "string") await c.auth.requestEmailVerificationByEmail(str(c, "email"), rctx(c));
+    else await needAuth(c); // neither: the usual 401
     return empty();
   });
   post("/email/verify", async (c) => {

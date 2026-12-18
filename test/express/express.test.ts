@@ -138,6 +138,12 @@ describe("auth routes", () => {
     const { cookie } = await signedUp(s.app);
     s.mails.length = 0;
     expect((await request(s.app).post("/auth/email/verify-request")).status).toBe(401);
+    s.mails.length = 0;
+    expect((await request(s.app).post("/auth/email/verify-request").send({ email: "a@b.co" })).status).toBe(204);
+    expect((await request(s.app).post("/auth/email/verify-request").send({ email: "nobody@b.co" })).status).toBe(204);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(s.mails.filter((m) => m.kind === "verify")).toHaveLength(1);
+    s.mails.length = 0;
     expect((await request(s.app).post("/auth/email/verify-request").set("Cookie", cookie)).status).toBe(204);
     const token = s.mails[0]!.token;
     const v = await request(s.app).post("/auth/email/verify").send({ token });
