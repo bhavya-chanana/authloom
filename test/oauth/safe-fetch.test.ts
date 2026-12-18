@@ -11,6 +11,7 @@ beforeAll(async () => {
     hits++;
     if (req.url === "/redirect") return void res.writeHead(302, { location: "http://127.0.0.1/x" }).end();
     if (req.url === "/big") return void res.end("x".repeat(2 * 1024 * 1024));
+    if (req.url === "/status600") return void res.writeHead(600).end("{}");
     res.end(JSON.stringify({ host: req.headers.host }));
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
@@ -53,5 +54,10 @@ describe("createSafeFetch", () => {
   it("caps the body size", async () => {
     const f = createSafeFetch({ allowPrivate: true });
     await expect(f(`http://127.0.0.1:${port}/big`)).rejects.toThrow();
+  });
+
+  it("rejects a response it cannot represent instead of throwing outside the promise", async () => {
+    const f = createSafeFetch({ allowPrivate: true });
+    await expect(f(`http://127.0.0.1:${port}/status600`)).rejects.toThrow(/Invalid response/);
   });
 });

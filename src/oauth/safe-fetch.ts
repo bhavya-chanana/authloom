@@ -86,10 +86,15 @@ export function createSafeFetch(opts: { allowPrivate: boolean }): typeof fetch {
         res.on("error", (e) => (clearTimeout(timer), reject(e)));
         res.on("end", () => {
           clearTimeout(timer);
-          const h = new Headers();
-          for (const [k, v] of Object.entries(res.headers)) for (const x of Array.isArray(v) ? v : v === undefined ? [] : [v]) h.append(k, x);
-          const status = res.statusCode ?? 502;
-          resolve(new Response([204, 205, 304].includes(status) ? null : Buffer.concat(chunks), { status, headers: h }));
+          // An IdP can send a status or header fetch cannot represent; fail this request, never the process.
+          try {
+            const h = new Headers();
+            for (const [k, v] of Object.entries(res.headers)) for (const x of Array.isArray(v) ? v : v === undefined ? [] : [v]) h.append(k, x);
+            const status = res.statusCode ?? 502;
+            resolve(new Response([204, 205, 304].includes(status) ? null : Buffer.concat(chunks), { status, headers: h }));
+          } catch {
+            reject(new AuthloomError("OAUTH_ERROR", "Invalid response from identity provider"));
+          }
         });
       });
       r.end(body);
