@@ -87,11 +87,11 @@ describe("per-account attempt count", () => {
     expect(await code(s.auth.signIn({ email: "v@b.co", password: PW }))).toBe("ok");
   });
 
-  it('"none": never locks', async () => {
-    const s = await withUser({ maxFailedAttempts: 2, onMaxAttempts: "none" });
-    await wrongSeq(s, 15);
+  it('"none" with a CAPTCHA: never locks and never blocks the owner', async () => {
+    const s = await withUser({ maxFailedAttempts: 2, onMaxAttempts: "none" }, { hooks: { verifyCaptcha: (a: { token: string }) => a.token === "good" } });
+    await wrongSeq(s, 15, "v@b.co", { captchaToken: "good" });
     expect((await user(s)).signInLockedAt).toBeNull();
-    expect(await code(s.auth.signIn({ email: "v@b.co", password: PW }, { ip: "1.1.1.1" }))).toBe("ok");
+    expect(await code(s.auth.signIn({ email: "v@b.co", password: PW }, { ip: "1.1.1.1", captchaToken: "good" }))).toBe("ok");
   });
 
   it("passkey and magic-link sign-in still work while locked", async () => {
@@ -118,14 +118,23 @@ describe("per-account attempt count", () => {
     expect((await s.adapter.getUserByEmail("default", "v@b.co"))?.signInLockedAt ?? null).toBeNull();
     expect(await code(s.auth.signIn({ email: "v@b.co", password: PW }, { ip: "7.7.7.7" }))).toBe("ok");
   });
+
+  it("with neither a lock nor a CAPTCHA, guesses on one email from many IPs are still capped", async () => {
+    const s = setup({ hooks: {}, signIn: { onMaxAttempts: "none" } });
+    await s.auth.signUp({ email: "v@b.co", password: PW });
+    const seen = new Set<string>();
+    for (let i = 0; i < 15; i++) seen.add(await code(s.auth.signIn({ email: "v@b.co", password: "wrong-password-1" }, { ip: `8.8.${i}.1` })));
+    expect(seen.has("RATE_LIMITED")).toBe(true);
+    expect((await s.adapter.getUserByEmail("default", "v@b.co"))?.signInLockedAt ?? null).toBeNull();
+  });
 });
 
 describe("rate limits", () => {
   it("a consume-only limiter does not lock the owner out via per-email limits", async () => {
-    const s = setup({ signIn: { onMaxAttempts: "none" }, rateLimit: { limiter: { consume: memoryRateLimiter().consume } } });
+    const s = setup({ hooks: { verifyCaptcha: (a: { token: string }) => a.token === "good" }, signIn: { onMaxAttempts: "none" }, rateLimit: { limiter: { consume: memoryRateLimiter().consume } } });
     await s.auth.signUp({ email: "v@b.co", password: PW });
-    await wrongSeq(s, 12);
-    expect(await code(s.auth.signIn({ email: "v@b.co", password: PW }, { ip: "7.7.7.7" }))).toBe("ok");
+    await wrongSeq(s, 12, "v@b.co", { captchaToken: "good" });
+    expect(await code(s.auth.signIn({ email: "v@b.co", password: PW }, { ip: "7.7.7.7", captchaToken: "good" }))).toBe("ok");
   });
 
   it("several windows per action are all enforced", async () => {

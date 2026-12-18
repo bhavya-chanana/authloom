@@ -1753,7 +1753,7 @@ export const devKms = (secret: string): KeyManagementProvider => localKms(secret
   | --- | --- | --- |
   | `signIn.captchaAfter` | 5 | After this many counted attempts, `signIn` needs a CAPTCHA token (only with `hooks.verifyCaptcha`). May exceed `maxFailedAttempts`; the CAPTCHA then never shows. |
   | `signIn.maxFailedAttempts` | 10 | Counted attempts after which `onMaxAttempts` applies. |
-  | `signIn.onMaxAttempts` | `"reset"` (`"none"` without a reset-mail hook) | `"reset"`, `"support"` or `"none"`. `"reset"` needs `hooks.sendSignInLockedEmail` or `hooks.sendPasswordResetEmail` (else `CONFIG_ERROR`). |
+  | `signIn.onMaxAttempts` | `"reset"` (`"none"` without a reset-mail hook) | `"reset"`, `"support"` or `"none"`. `"reset"` needs `hooks.sendSignInLockedEmail` or `hooks.sendPasswordResetEmail` (else `CONFIG_ERROR`). With `"none"` and no `hooks.verifyCaptcha`, nothing else would stop guessing, so sign-in is also limited per email (the `signIn` limit): someone can slow the owner down for one window but cannot lock them out. Configure a CAPTCHA to avoid that. |
 
   - `"reset"`: password sign-in is locked and one email with a password-reset link goes out per lock (`hooks.sendSignInLockedEmail`, else `hooks.sendPasswordResetEmail`). Completing the reset unlocks. Without either hook the account stays locked until `unlockSignIn`.
   - `"support"`: locked until your support tooling calls `auth.unlockSignIn(userId)` (also clears the count).

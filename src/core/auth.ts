@@ -202,12 +202,14 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
     async signIn(input, ctx = {}) {
       const email = normalizeEmail(typeof input.email === "string" ? input.email : "");
       // Request speed only: per IP, and per (email, IP) so a stranger's guesses cannot lock the owner out. The per-account attempt count is below.
-      await internals.rateLimit("signIn", [ipKey("signIn", ctx.ip), `signIn:${tenantId}:email:${email}:ip:${ctx.ip ?? "-"}`], tenantId);
       const si = config.signIn ?? {};
       const captchaAfter = si.captchaAfter ?? 5;
       const maxFailed = si.maxFailedAttempts ?? 10;
       // Default "reset" only when a reset link can be sent; otherwise a stranger could cause a lock nothing lifts.
       const onMax = si.onMaxAttempts ?? (hooks.sendSignInLockedEmail || hooks.sendPasswordResetEmail ? "reset" : "none");
+      // With neither a lock nor a CAPTCHA the count stops nothing, so a per-email window caps guessing (a stranger can delay, not lock).
+      const perEmail = onMax === "none" && !hooks.verifyCaptcha ? emailKey("signIn", email) : null;
+      await internals.rateLimit("signIn", [ipKey("signIn", ctx.ip), `signIn:${tenantId}:email:${email}:ip:${ctx.ip ?? "-"}`, perEmail], tenantId);
       const fail = async (reason: string): Promise<never> => {
         await emit({ type: "user.sign_in_failed", tenantId, email, reason, ctx });
         throw new AuthloomError("INVALID_CREDENTIALS", "Invalid email or password");
