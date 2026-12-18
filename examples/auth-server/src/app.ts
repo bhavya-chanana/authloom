@@ -73,7 +73,8 @@ export function createApp(config: Config, { auth, provider }: Services): express
 
   // SCIM 2.0 for every organization: /t/<id>/scim/v2/... with that organization's API key (scope "scim"). Mounted before
   // any body parser: the handler reads the raw body itself and caps it.
-  app.use(authloomScimExpress(auth, { origin: config.issuer, ip: (req) => req.ip }));
+  // "admin" opens the admin pages, so an identity provider cannot grant or change it.
+  app.use(authloomScimExpress(auth, { origin: config.issuer, ip: (req) => req.ip, exposeRole: (name) => name !== "admin" }));
 
   // authloom's Express router: discovery, JWKS, authorize, token, userinfo, revoke, introspect, logout.
   const oidc = authloomExpress(auth, {
