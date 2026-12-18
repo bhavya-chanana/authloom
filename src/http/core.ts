@@ -427,7 +427,12 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
     await c.auth.requestEmailVerification((await needAuth(c)).userId);
     return empty();
   });
-  post("/email/verify", async (c) => json(200, { user: await c.auth.verifyEmail(str(c, "token")) }));
+  post("/email/verify", async (c) => {
+    // Same browser that is signed in: keep that session (verifyEmail ignores it unless it is this user's).
+    const id = await authenticate(c.req, c.urlTenant ?? c.tenantId, false, c.cookies);
+    const keep = id?.session?.id;
+    return json(200, { user: await c.auth.verifyEmail(str(c, "token"), keep ? { keepSessionId: keep } : {}) });
+  });
 
   post("/password/reset-request", async (c) => {
     await c.auth.requestPasswordReset(str(c, "email"), rctx(c));

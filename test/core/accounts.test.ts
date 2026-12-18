@@ -36,6 +36,28 @@ describe("unverified email cannot enrol factors or keys", () => {
   });
 });
 
+describe("verifyEmail keeps the session that opened the link", () => {
+  it("keeps the verifying session and ends the others", async () => {
+    const s = setup();
+    const { user, sessionToken } = await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }));
+    const other = await s.auth.createSession(user.id);
+    const mine = await s.auth.validateSession(sessionToken);
+    await s.auth.verifyEmail(s.mails.find((m) => m.kind === "verify")!.token, { keepSessionId: mine!.session.id });
+    expect(await s.auth.validateSession(sessionToken)).not.toBeNull();
+    expect(await s.auth.validateSession(other.sessionToken)).toBeNull();
+  });
+
+  it("a session of another user keeps nothing", async () => {
+    const s = setup();
+    const { sessionToken } = await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }));
+    const { sessionToken: stranger } = await signUpOk(s.auth.signUp({ email: "x@b.co", password: PW }));
+    const theirs = await s.auth.validateSession(stranger);
+    await s.auth.verifyEmail(s.mails.find((m) => m.kind === "verify" && m.email === "a@b.co")!.token, { keepSessionId: theirs!.session.id });
+    expect(await s.auth.validateSession(sessionToken)).toBeNull();
+    expect(await s.auth.validateSession(stranger)).not.toBeNull();
+  });
+});
+
 describe("changePassword is throttled", () => {
   it("blocks guessing the current password, even when the right one comes after the limit", async () => {
     const s = setup();

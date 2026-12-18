@@ -145,6 +145,18 @@ describe("auth routes", () => {
     expect(v.body.user.emailVerifiedAt).toBeTruthy();
     expect((await request(s.app).post("/auth/email/verify").send({ token: "nope" })).status).toBe(401);
   });
+  it("email verification in the signed-in browser keeps that session", async () => {
+    const { cookie } = await signedUp(s.app);
+    const token = s.mails.filter((m) => m.kind === "verify").at(-1)!.token;
+    expect((await request(s.app).post("/auth/email/verify").set("Cookie", cookie).send({ token })).status).toBe(200);
+    expect((await request(s.app).get("/auth/session").set("Cookie", cookie)).status).toBe(200);
+  });
+  it("email verification from another browser ends the signed-up session", async () => {
+    const { cookie } = await signedUp(s.app);
+    const token = s.mails.filter((m) => m.kind === "verify").at(-1)!.token;
+    expect((await request(s.app).post("/auth/email/verify").send({ token })).status).toBe(200);
+    expect((await request(s.app).get("/auth/session").set("Cookie", cookie)).status).toBe(401);
+  });
   it("password reset and change", async () => {
     const { cookie } = await signedUp(s.app);
     s.mails.length = 0;

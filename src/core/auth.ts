@@ -362,7 +362,7 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
       await sendVerification(user);
     },
 
-    async verifyEmail(token) {
+    async verifyEmail(token, opts) {
       const row = await consumeVerification(token, "email_verification");
       const user = await findUser(row.identifier);
       if (!user) throw new AuthloomError("INVALID_TOKEN", "Invalid token");
@@ -370,8 +370,9 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
       const updated = user.emailVerifiedAt ? user : ((await adapter.updateUser(user.id, { emailVerifiedAt: t, updatedAt: t })) ?? user);
       await emit({ type: "user.email_verified", tenantId, userId: user.id });
       if (!user.emailVerifiedAt) {
-        // Whatever signed in before the inbox was proven (a pre-registrant's session or tokens) ends here.
-        await revokeAllCredentials(user.id);
+        // Whatever signed in before the inbox was proven (a pre-registrant's session or tokens) ends here, except the
+        // session that opened the link: whoever proved the inbox holds it. Only this user's sessions are ever matched.
+        await revokeAllCredentials(user.id, opts?.keepSessionId);
         await applyAutoJoin(internals, tenantId, updated);
       }
       return toPublicUser(updated);
