@@ -421,11 +421,16 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
     },
 
     async updateUser(userId, patch) {
-      await requireUser(userId);
+      const current = await requireUser(userId);
       const next: Partial<Pick<User, "name" | "image" | "metadata">> = {};
       if (patch.name !== undefined) next.name = patch.name;
       if (patch.image !== undefined) next.image = patch.image;
-      if (patch.metadata !== undefined) next.metadata = patch.metadata as Record<string, Json>;
+      if (patch.metadata !== undefined) {
+        // `scim` is reserved for SCIM state; apps cannot set or clear it.
+        const { scim: _drop, ...rest } = patch.metadata as Record<string, Json>;
+        const kept = current.metadata?.["scim"];
+        next.metadata = kept === undefined ? rest : { ...rest, scim: kept };
+      }
       const updated = await adapter.updateUser(userId, { ...next, updatedAt: now() });
       if (!updated) throw notFound();
       return toPublicUser(updated);

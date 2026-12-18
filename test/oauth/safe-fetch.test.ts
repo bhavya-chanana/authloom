@@ -1,0 +1,57 @@
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createSafeFetch } from "../../src/oauth/safe-fetch.js";
+
+let server: Server;
+let port = 0;
+let hits = 0;
+beforeAll(async () => {
+  server = createServer((req, res) => {
+    hits++;
+    if (req.url === "/redirect") return void res.writeHead(302, { location: "http://127.0.0.1/x" }).end();
+    if (req.url === "/big") return void res.end("x".repeat(2 * 1024 * 1024));
+    res.end(JSON.stringify({ host: req.headers.host }));
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  port = (server.address() as AddressInfo).port;
+});
+afterAll(() => new Promise<void>((r) => server.close(() => r())));
+
+const BLOCKED = [
+  "https://127.0.0.1/",
+  "http://169.254.169.254/latest/meta-data/",
+  "https://localhost/",
+  "https://[::1]/",
+  "http://[::ffff:127.0.0.1]/",
+  "http://[::ffff:7f00:1]/",
+  "http://2130706433/",
+  "http://[::ffff:10.0.0.1]/",
+  "http://[fd00::1]/",
+  "http://[64:ff9b::a00:1]/",
+  "http://0.0.0.0/",
+];
+
+describe("createSafeFetch", () => {
+  it("refuses loopback, private, link-local and metadata destinations before connecting", async () => {
+    const f = createSafeFetch({ allowPrivate: false });
+    const before = hits;
+    for (const url of BLOCKED) await expect(f(url), url).rejects.toThrow(/allowPrivateNetwork/);
+    await expect(f(`http://127.0.0.1:${port}/`)).rejects.toThrow(/allowPrivateNetwork/);
+    expect(hits).toBe(before);
+  });
+
+  it("allows them with allowPrivate, pins Host, and does not follow redirects", async () => {
+    const f = createSafeFetch({ allowPrivate: true });
+    const r = await f(`http://127.0.0.1:${port}/`);
+    expect(r.status).toBe(200);
+    expect(((await r.json()) as { host: string }).host).toBe(`127.0.0.1:${port}`);
+    const red = await f(`http://127.0.0.1:${port}/redirect`);
+    expect(red.status).toBe(302);
+  });
+
+  it("caps the body size", async () => {
+    const f = createSafeFetch({ allowPrivate: true });
+    await expect(f(`http://127.0.0.1:${port}/big`)).rejects.toThrow();
+  });
+});

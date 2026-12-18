@@ -1377,7 +1377,7 @@ const app = express();
 app.set("trust proxy", 1);
 
 // SCIM identifies the tenant in the path (/api/t/<tenantId>/scim/v2), so it needs no host rule.
-app.use(authloomScimExpress(auth, { basePath: "/api", origin: APP_URL }));
+app.use(authloomScimExpress(auth, { basePath: "/api", origin: APP_URL, exposeRole: (name) => name !== "owner" }));
 
 app.use("/auth", a.router);
 app.get("/api/projects", a.requirePermission("projects:read"), (_req, res) => void res.json([]));
@@ -1450,7 +1450,17 @@ if (!verified) console.log("Not visible yet, try again later");
 await auth.tenants.updateSettings("acme", { autoJoin: { enabled: true, roles: ["member"] } });
 ```
 
-`auth.discover(email)` (and `POST /auth/discover`, which is not tenant scoped) tells a login page where to send an email address before the user has picked a tenant. It only knows verified domains.
+A claim is not permanent: DNS can change after verification. Run `acme.domains.recheck(domain.id)` from a daily job. A record that is definitively gone deletes the claim, which also turns off `enforceSso` and auto-join for that domain until it is verified again, so alert on the result. A timeout or other transient DNS error keeps the claim.
+
+```ts
+// file: jobs/recheck-domains.ts
+for (const d of await acme.domains.list()) {
+  const { verified } = await acme.domains.recheck(d.id);
+  if (!verified) console.warn(`domain ${d.domain} no longer verified`);
+}
+```
+
+`auth.discover(email, ctx?)` (and `POST /auth/discover`, which is not tenant scoped) tells a login page where to send an email address before the user has picked a tenant. It only knows verified domains. It is rate limited to 30 lookups per minute per client address; pass `ctx: { ip }` when calling it directly.
 
 ```ts
 // file: web/discover.ts
@@ -1504,8 +1514,9 @@ await acme.sso.update(conn.id, {
 
 - **Issuer.** Okta: your org URL (`https://acme.okta.com`) or a custom authorization server (`https://acme.okta.com/oauth2/default`). Entra ID: the tenant-specific v2 issuer. Entra's `common`, `organizations` and `consumers` endpoints are refused because their issuer differs per token; use the tenant GUID. Google Workspace: `https://accounts.google.com`. The issuer cannot be changed later (subject ids are only unique per issuer): create a new connection instead.
 - **`tokenEndpointAuthMethod`** is how the client secret reaches the IdP's token endpoint. The default is `client_secret_basic`, the OIDC default. If the IdP app is registered for `client_secret_post` (or the IdP answers `invalid_client`), change it with `sso.update` and retry. It is ignored for a public client (no secret).
-- **Email is required.** The IdP must return a usable email (`SSO_EMAIL_REQUIRED`, 400 otherwise). An existing user is linked only if the IdP says `email_verified` and either the user's email is verified or its domain is verified for this tenant; an unverified existing account is scrubbed first (password, second factors, passkeys, sessions, linked identities, API keys, authorization codes). New users are created after the sign-up policy check, and auto-join applies.
+- **Email is required.** The IdP must return a usable email (`SSO_EMAIL_REQUIRED`, 400 otherwise). An existing user is linked only if the IdP says `email_verified` and the email's domain is verified for this tenant, otherwise sign-in fails with `ACCOUNT_LINK_DENIED` (accounts linked earlier keep working); an unverified existing account is scrubbed first (password, second factors, passkeys, sessions, linked identities, API keys, authorization codes). New users are created after the sign-up policy check, and auto-join applies.
 - **The login** is `GET /auth/sso/<connectionId>` (state in a signed `authloom.sso` cookie for 10 minutes, bound to the tenant and connection). Results land on `oauthRedirect.success` (with `?mfa=<token>` for MFA users) or `oauthRedirect.failure?error=<CODE>`.
+- **Fetch guard.** Discovery and key (JWKS) requests refuse loopback, private, link-local and metadata addresses, follow no redirects, and time out. For an on-prem IdP at a private address set `sso: { allowPrivateNetwork: true }`. A custom `sso.fetch` replaces the guard entirely: it is then yours to restrict, and it is the way to reach an IdP through an egress proxy (the default fetch ignores proxy environment variables). The IdP's `jwks_uri` must be https (http only with `allowInsecureRequests`). A failed discovery is not retried for 30 seconds.
 - Behind a proxy set `trust proxy` so the derived callback is `https://...`. Plain-http IdPs and localhost issuers need `sso: { allowInsecureRequests: true }` in `createAuthloom`, for development only.
 
 Require SSO once it works. With `enforceSso` on, at least one enabled connection, and an email at one of the tenant's verified domains, password sign-in, password sign-up, password change or set, password reset, magic links, passkeys and social OAuth (including new accounts) answer `SSO_REQUIRED` (403, with `connectionId`). Existing non-SSO sessions and refresh tokens (including the provider's, which answer `invalid_grant`) stop working on next use, for everyone at those domains including the admin who switches it on; only credentials whose `amr` includes `"sso"` stay valid. Accepting an invitation joins the user and then answers `SSO_REQUIRED`. Not covered: API keys and access JWTs already issued (they expire within their TTL). Clients: on `SSO_REQUIRED` from `/invitations/accept`, `/token/refresh` and the passkey verify routes, the error body carries `connectionId`, so redirect to `/auth/sso/<connectionId>`. The social OAuth callback instead redirects to `oauthRedirect.failure` with `?error=SSO_REQUIRED` and no `connectionId`, so the login page should call `POST /discover` (or `auth.discover(email)`) to find the connection. A 401 on a previously valid cookie after enforcement means sign in again, which leads to SSO.
@@ -1535,7 +1546,7 @@ const { apiKey, key } = await auth.tenant("acme").apiKeys.create({ name: "okta-s
 console.log(`Give this to the admin once: ${key}  (id ${apiKey.id})`);
 ```
 
-2. Mount the handler (Express shown in 3.1, with `basePath: "/api"` and `exposeRole` if needed). On Next.js:
+2. Mount the handler (Express shown in 3.1, with `basePath: "/api"`; `exposeRole` is required). On Next.js:
 
 ```ts
 // file: app/api/t/[tenantId]/scim/v2/[[...path]]/route.ts
@@ -1577,6 +1588,9 @@ How it behaves:
 - **Auth.** The key must verify against exactly the tenant in the path and carry `scim`. Every failure (no key, unknown, wrong tenant, revoked, missing scope, unknown tenant) is the same 401; only rate limiting answers 429.
 - **Users.** Created users have a verified email and no password: they sign in through SSO, a magic link or by setting a password via reset. `active: false` disables the user and revokes sessions and refresh tokens; `true` re-enables. Weak ETags honour `If-Match` (412 on conflict).
 - **DELETE** deprovisions: disables, revokes sessions, refresh tokens and API keys, removes role assignments, and marks the user deleted. The user disappears from `/Users` and `/Groups`; provisioning the same email again re-activates the row after wiping its password, MFA, passkeys and linked accounts.
+- **Roles are protected.** `exposeRole` is required (`createScimHandler` throws `CONFIG_ERROR` without it; pass `() => true` to expose every role). A user who holds a role it hides cannot be changed, re-enabled or deleted through SCIM (403); reading is unaffected. Only a key whose scopes include exactly `scim` works: a `*` key gets the 401.
+- **Large tenants.** An unfiltered `/Users` list or a `displayName` filter over 10,000 users answers 400 `tooMany`; `userName eq` and `externalId eq` (what Okta and Entra use) are unaffected. A `/Groups` page stops after the group that takes it past 5,000 members, so it can hold fewer than `count` groups.
+- `metadata.scim` is reserved for SCIM state: `updateUser` ignores a `scim` key in the metadata it is given and keeps the stored one.
 - **Groups** are the tenant's roles: `displayName` is the role name, `members` are users holding it tenant-wide. A group created through SCIM starts with no permissions; grant them yourself with `acme.rbac.grant(role, ...permissions)`.
 - **Supported filters** are `eq` on `userName`, `externalId` and `displayName`. PATCH accepts `add`/`replace`/`remove` in any letter case, Okta's pathless value objects and Entra's `members[value eq "id"]` removal. Pages are capped at 200 and bodies at 1 MiB.
 - **Events** `scim.user.created`, `scim.user.updated`, `scim.user.deprovisioned`, `scim.group.created`, `scim.group.updated` and `scim.group.deleted` go to `hooks.onEvent` with the key's public id, never the key.

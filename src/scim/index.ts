@@ -52,8 +52,12 @@ export interface ScimOptions {
    * rewrites the host. Default: the origin of the request URL.
    */
   origin?: string;
-  /** Return false to hide a role from SCIM: it is not listed, cannot be read, changed or deleted, and no group can take its name. Default: every role is a group. */
-  exposeRole?: (roleName: string) => boolean;
+  /**
+   * Required. Return false to hide a role from SCIM: it is not listed, cannot be read, changed or deleted, no group
+   * can take its name, and a user who holds it cannot be changed, re-enabled or deleted through SCIM.
+   * Pass `() => true` to expose every role.
+   */
+  exposeRole: (roleName: string) => boolean;
 }
 
 /** The Fetch handler, plus `matches(url)` to let framework adapters pass non-SCIM requests on. */
@@ -157,11 +161,14 @@ function requireJson(req: Request): void {
   }
 }
 
-export function createScimHandler(auth: Authloom, options: ScimOptions = {}): ScimHandler {
+export function createScimHandler(auth: Authloom, options: ScimOptions): ScimHandler {
+  if (typeof options?.exposeRole !== "function") {
+    throw new AuthloomError("CONFIG_ERROR", "createScimHandler requires exposeRole: (roleName) => boolean; pass () => true to expose every role");
+  }
   const internals = getInternals(auth);
   const basePath = normalizeBase(options.basePath);
   const fixedOrigin = normalizeOrigin(options.origin);
-  const exposeRole = options.exposeRole ?? (() => true);
+  const exposeRole = options.exposeRole;
 
   function route(url: string): Route | null {
     let path: string;
@@ -204,6 +211,7 @@ export function createScimHandler(auth: Authloom, options: ScimOptions = {}): Sc
       throw e;
     }
     if (verified.tenantId !== tenantId) throw unauthorized();
+    if (!verified.scopes.includes(SCIM_SCOPE)) throw unauthorized(); // a "*" key matches the check above but is not a SCIM key
     return {
       tenantId,
       tenant,
