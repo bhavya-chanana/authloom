@@ -1,5 +1,5 @@
 import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import { createServer as createNetServer, type AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createSafeFetch } from "../../src/oauth/safe-fetch.js";
 
@@ -55,6 +55,17 @@ describe("createSafeFetch", () => {
     const f = createSafeFetch({ allowPrivate: true });
     await expect(f(`http://127.0.0.1:${port}/big`)).rejects.toThrow();
   });
+
+  it("rejects a protocol upgrade instead of hanging", async () => {
+    const raw = createNetServer((s) => s.end("HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\nConnection: Upgrade\r\n\r\n"));
+    await new Promise<void>((r) => raw.listen(0, "127.0.0.1", r));
+    try {
+      const f = createSafeFetch({ allowPrivate: true });
+      await expect(f(`http://127.0.0.1:${(raw.address() as AddressInfo).port}/`)).rejects.toThrow(/protocol upgrade/);
+    } finally {
+      raw.close(); // not awaited: the server-side socket of the upgraded connection lingers half-open
+    }
+  }, 5000);
 
   it("rejects a response it cannot represent instead of throwing outside the promise", async () => {
     const f = createSafeFetch({ allowPrivate: true });

@@ -71,10 +71,21 @@ export function createSafeFetch(opts: { allowPrivate: boolean }): typeof fetch {
         // Connect to the address that was checked; the URL host still drives Host and TLS server name.
         lookup: (_h, o, cb) => (o && (o as { all?: boolean }).all ? (cb as never as (e: null, a: unknown) => void)(null, [target]) : cb(null, target.address, target.family)),
       });
-      const timer = setTimeout(() => r.destroy(new AuthloomError("OAUTH_ERROR", "Request timed out")), TIMEOUT_MS);
+      // Settle the promise directly: after some outcomes (e.g. an upgrade) the request emits nothing more.
+      const fail = (e: unknown) => (clearTimeout(timer), reject(e));
+      const abort = (message: string) => {
+        const e = new AuthloomError("OAUTH_ERROR", message);
+        fail(e);
+        r.destroy(e);
+      };
+      const timer = setTimeout(() => abort("Request timed out"), TIMEOUT_MS);
       const signal = init?.signal ?? req?.signal;
-      signal?.addEventListener("abort", () => r.destroy(new AuthloomError("OAUTH_ERROR", "Request aborted")), { once: true });
-      r.on("error", (e) => (clearTimeout(timer), reject(e)));
+      signal?.addEventListener("abort", () => abort("Request aborted"), { once: true });
+      r.on("error", fail);
+      r.on("upgrade", (_res, socket) => {
+        socket.destroy();
+        fail(new AuthloomError("OAUTH_ERROR", "Unexpected protocol upgrade from identity provider"));
+      });
       r.on("response", (res) => {
         const chunks: Buffer[] = [];
         let size = 0;
@@ -83,7 +94,7 @@ export function createSafeFetch(opts: { allowPrivate: boolean }): typeof fetch {
           if (size > MAX_BODY) res.destroy(new AuthloomError("OAUTH_ERROR", "Response too large"));
           else chunks.push(c);
         });
-        res.on("error", (e) => (clearTimeout(timer), reject(e)));
+        res.on("error", fail);
         res.on("end", () => {
           clearTimeout(timer);
           // An IdP can send a status or header fetch cannot represent; fail this request, never the process.
