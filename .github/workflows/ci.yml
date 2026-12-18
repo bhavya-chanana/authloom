@@ -68,6 +68,7 @@ jobs:
           {
             echo "AUTH_DOMAIN=localhost"
             echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)"
+            echo "POSTGRES_ADMIN_PASSWORD=$(openssl rand -hex 24)"
             echo "REDIS_PASSWORD=$(openssl rand -hex 24)"
             echo "AUTHLOOM_SECRET=$(openssl rand -hex 32)"
             echo "AUTHLOOM_PRIVATE_KEY=$key"
