@@ -8,6 +8,7 @@ export const DEFAULT_LIMITS: Record<RateLimitAction, { limit: number; windowSeco
   magicLink: { limit: 5, windowSeconds: 3600 },
   mfa: { limit: 10, windowSeconds: 900 },
   mfaFailure: { limit: 20, windowSeconds: 86400 },
+  signInFailure: { limit: 100, windowSeconds: 3600 },
   passkey: { limit: 20, windowSeconds: 900 },
   clientAuth: { limit: 300, windowSeconds: 60 },
   apiKey: { limit: 60, windowSeconds: 60 },

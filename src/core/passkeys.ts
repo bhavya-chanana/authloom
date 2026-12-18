@@ -73,6 +73,11 @@ export function createPasskeys(internals: AuthloomInternals, tenantId: string): 
     return user && user.tenantId === tenantId ? user : null;
   }
 
+  // A pre-registrant could otherwise leave a passkey behind on an address they never proved.
+  const assertVerified = (user: { emailVerifiedAt: Date | null }) => {
+    if (!user.emailVerifiedAt) throw new AuthloomError("EMAIL_NOT_VERIFIED", "Email not verified");
+  };
+
   async function ownedPasskey(userId: string, passkeyId: string): Promise<Passkey> {
     const pk = await adapter.getPasskey(passkeyId);
     if (!pk || pk.userId !== userId || pk.tenantId !== tenantId) {
@@ -86,6 +91,7 @@ export function createPasskeys(internals: AuthloomInternals, tenantId: string): 
       const cfg = await rp();
       const user = await userInTenant(userId);
       if (!user) throw new AuthloomError("USER_NOT_FOUND", "User not found");
+      assertVerified(user);
       const existing = await adapter.listPasskeysByUser(user.id);
       const options = await generateRegistrationOptions({
         rpName: cfg.rpName,
@@ -110,6 +116,7 @@ export function createPasskeys(internals: AuthloomInternals, tenantId: string): 
       if (row.identifier !== userId) throw invalidToken();
       const user = await userInTenant(userId);
       if (!user) throw new AuthloomError("USER_NOT_FOUND", "User not found");
+      assertVerified(user);
 
       let info;
       try {
@@ -155,24 +162,12 @@ export function createPasskeys(internals: AuthloomInternals, tenantId: string): 
       if (ctx.ip) await internals.rateLimit("passkey", [`passkey:${tenantId}:ip:${ctx.ip}`], tenantId);
       const cfg = await rp();
       let userId = ANONYMOUS;
-      let allowCredentials: Array<{ id: string; transports?: AuthenticatorTransportFuture[] }> | undefined;
       if (opts.email !== undefined) {
-        // Unknown (or disabled) accounts get the same shape of answer: options with no credentials.
-        allowCredentials = [];
+        // Discoverable credentials only (residentKey "required"), so listing ids would only tell callers who has a passkey.
         const user = await adapter.getUserByEmail(tenantId, normalizeEmail(String(opts.email)));
-        if (user && !user.disabledAt) {
-          userId = user.id;
-          allowCredentials = (await adapter.listPasskeysByUser(user.id)).map((p) => ({
-            id: p.id,
-            transports: p.transports as AuthenticatorTransportFuture[],
-          }));
-        }
+        if (user && !user.disabledAt) userId = user.id;
       }
-      const options = await generateAuthenticationOptions({
-        rpID: cfg.rpId,
-        userVerification: "required",
-        ...(allowCredentials ? { allowCredentials } : {}),
-      });
+      const options = await generateAuthenticationOptions({ rpID: cfg.rpId, userVerification: "required" });
       const challengeId = await storeChallenge(userId, "authentication", options.challenge);
       return { challengeId, options: asJson(options) };
     },

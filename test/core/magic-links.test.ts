@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { sha256Hex } from "../../src/core/crypto.js";
-import { code, ok, PW, setup } from "./helpers.js";
+import { code, ok, PW, setup, signUpOk } from "./helpers.js";
 
 describe("magic links", () => {
   it("signs in an existing user, verifies the email, and is single-use", async () => {
     const s = setup();
-    const u = (await s.auth.signUp({ email: "a@b.co", password: PW })).user;
+    const u = (await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }))).user;
     expect(u.emailVerifiedAt).toBeNull();
     await s.auth.magicLinks.request(" A@B.co ", { ip: "1.1.1.1" });
     expect(s.magic).toHaveLength(1);
@@ -25,7 +25,7 @@ describe("magic links", () => {
   it("clears credentials set on an unverified account before its owner proved the inbox", async () => {
     const s = setup();
     // someone registers the address with their own password and keeps a session
-    const pre = await s.auth.signUp({ email: "a@b.co", password: PW });
+    const pre = await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }));
     await s.auth.magicLinks.request("a@b.co");
     await ok(s.auth.magicLinks.verify(s.magic[0]!.token));
     expect((await s.adapter.getUserById(pre.user.id))?.passwordHash).toBeNull();
@@ -35,7 +35,7 @@ describe("magic links", () => {
 
   it("a newer request invalidates the older link", async () => {
     const s = setup();
-    await s.auth.signUp({ email: "a@b.co", password: PW });
+    await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }));
     await s.auth.magicLinks.request("a@b.co");
     await s.auth.magicLinks.request("a@b.co");
     expect(await code(s.auth.magicLinks.verify(s.magic[0]!.token))).toBe("INVALID_TOKEN");
@@ -67,7 +67,7 @@ describe("magic links", () => {
   it("sign-up links use the user registered meanwhile", async () => {
     const s = setup({ magicLink: { allowSignUp: true } });
     await s.auth.magicLinks.request("new@b.co");
-    const other = (await s.auth.signUp({ email: "new@b.co", password: PW })).user;
+    const other = (await signUpOk(s.auth.signUp({ email: "new@b.co", password: PW }))).user;
     const r = await ok(s.auth.magicLinks.verify(s.magic[0]!.token));
     expect(r.user.id).toBe(other.id);
     expect(r.user.emailVerifiedAt).not.toBeNull();
@@ -75,13 +75,13 @@ describe("magic links", () => {
 
   it("expires", async () => {
     const s = setup();
-    await s.auth.signUp({ email: "a@b.co", password: PW });
+    await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }));
     await s.auth.magicLinks.request("a@b.co");
     s.clock.advance(901_000);
     expect(await code(s.auth.magicLinks.verify(s.magic[0]!.token))).toBe("TOKEN_EXPIRED");
     expect(await code(s.auth.magicLinks.verify(s.magic[0]!.token))).toBe("INVALID_TOKEN");
     const s2 = setup({ magicLink: { tokenTtlSeconds: 60 } });
-    await s2.auth.signUp({ email: "a@b.co", password: PW });
+    await signUpOk(s2.auth.signUp({ email: "a@b.co", password: PW }));
     await s2.auth.magicLinks.request("a@b.co");
     s2.clock.advance(61_000);
     expect(await code(s2.auth.magicLinks.verify(s2.magic[0]!.token))).toBe("TOKEN_EXPIRED");
@@ -91,7 +91,7 @@ describe("magic links", () => {
     const s = setup();
     await s.auth.tenants.create({ id: "acme", name: "Acme" });
     const acme = s.auth.tenant("acme");
-    const u = (await s.auth.signUp({ email: "a@b.co", password: PW })).user;
+    const u = (await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }))).user;
     expect(await code(s.auth.magicLinks.verify("nope"))).toBe("INVALID_TOKEN");
     expect(await code(s.auth.magicLinks.verify(""))).toBe("INVALID_TOKEN");
     await s.auth.magicLinks.request("a@b.co");
@@ -110,7 +110,7 @@ describe("magic links", () => {
 
   it("applies the MFA gate", async () => {
     const s = setup();
-    const u = (await s.auth.signUp({ email: "a@b.co", password: PW })).user;
+    const u = (await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }))).user;
     // a verified account keeps its factors (an unverified one is scrubbed, see above)
     await s.adapter.updateUser(u.id, { mfaEnabled: true, emailVerifiedAt: s.clock.now() });
     await s.auth.magicLinks.request("a@b.co");
@@ -124,7 +124,7 @@ describe("magic links", () => {
 
   it("is rate limited per ip and per email, and needs the hook", async () => {
     const s = setup({ rateLimit: { limits: { magicLink: { limit: 2, windowSeconds: 60 } } } });
-    await s.auth.signUp({ email: "a@b.co", password: PW });
+    await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }));
     await s.auth.magicLinks.request("a@b.co", { ip: "1.1.1.1" });
     await s.auth.magicLinks.request("a@b.co", { ip: "2.2.2.2" });
     expect(await code(s.auth.magicLinks.request("a@b.co", { ip: "3.3.3.3" }))).toBe("RATE_LIMITED");

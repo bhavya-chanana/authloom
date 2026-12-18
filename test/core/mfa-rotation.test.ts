@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { base32Decode, hotp, totpStep } from "../../src/core/totp.js";
 import { localKms } from "../../src/index.js";
-import { PW, setup } from "./helpers.js";
+import { PW, setup, signUpOk } from "./helpers.js";
 
 const S1 = "k".repeat(40);
 const S2 = "r".repeat(40);
@@ -10,7 +10,8 @@ type S = ReturnType<typeof setup>;
 const codeFor = (s: S, b32: string, delta = 0) => hotp(base32Decode(b32), totpStep(s.clock.now()) + delta);
 
 async function enroll(s: S) {
-  const u = (await s.auth.signUp({ email: "a@b.co", password: PW })).user;
+  const u = (await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }))).user;
+  await s.adapter.updateUser(u.id, { emailVerifiedAt: new Date() });
   const enr = await s.auth.mfa.enrollTotp(u.id);
   await s.auth.mfa.confirmTotp(u.id, enr.factorId, codeFor(s, enr.secret));
   s.clock.advance(31_000);

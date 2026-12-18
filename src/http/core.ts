@@ -353,6 +353,7 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
   post("/sign-up", async (c) => {
     const name = bodyOf(c).name;
     const r = await c.auth.signUp({ email: str(c, "email"), password: str(c, "password"), ...(typeof name === "string" ? { name } : {}) }, rctx(c));
+    if (r.verificationRequired) return json(202, { verificationRequired: true });
     setSession(c.cookies, r.sessionToken, r.session);
     return json(201, { user: r.user });
   });
@@ -373,6 +374,7 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
     const name = optStr(c, "name");
     const password = optStr(c, "password");
     const r = await c.auth.invitations.accept(str(c, "token"), { ...(password ? { password } : {}), ...(name ? { name } : {}) }, rctx(c));
+    if (r.signInRequired) return json(200, { created: false, signInRequired: true, user: r.user });
     if (r.mfaRequired) return json(200, { created: r.created, mfaRequired: true, mfaToken: r.mfaToken, methods: r.methods, expiresAt: r.expiresAt });
     setSession(c.cookies, r.sessionToken, r.session);
     return json(r.created ? 201 : 200, { created: r.created, mfaRequired: false, user: r.user });

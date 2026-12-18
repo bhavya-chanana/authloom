@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { code, PW, setup } from "./helpers.js";
+import { code, PW, setup, signUpOk } from "./helpers.js";
 
 /** A fake DNS whose answers the test edits. Records every name asked. */
 function fakeDns() {
@@ -195,7 +195,7 @@ describe("auth.discover", () => {
     const a = await acme.domains.add("acme.com");
     records[a.txtRecord.name] = [[a.txtRecord.value]];
     await acme.domains.verify(a.domain.id);
-    await acme.signUp({ email: "real@acme.com", password: PW });
+    await signUpOk(acme.signUp({ email: "real@acme.com", password: PW }));
     expect(await auth.discover("real@acme.com")).toEqual(await auth.discover("ghost@acme.com"));
   });
 });

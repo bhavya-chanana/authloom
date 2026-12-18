@@ -51,7 +51,7 @@ export function createMagicLinks(internals: AuthloomInternals, tenantId: string)
         expiresAt: addSeconds(t, ttl),
         createdAt: t,
       });
-      await hooks.sendMagicLink({ tenantId, email: normalized, user: user ? toPublicUser(user) : null, token });
+      internals.sendDetached("sendMagicLink", () => hooks.sendMagicLink!({ tenantId, email: normalized, user: user ? toPublicUser(user) : null, token }));
     },
 
     async verify(token, ctx = {}) {

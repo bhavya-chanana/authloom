@@ -5,6 +5,7 @@ import { memoryAdapter } from "../../src/adapters/memory/index.js";
 import { authloomExpress, type AuthloomExpressOptions } from "../../src/express/index.js";
 import { createAuthloom, generateKeyPairPem } from "../../src/index.js";
 import { startFakeProvider, type FakeProvider } from "../oauth/fake-provider.js";
+import { signUpOk } from "../core/helpers.js";
 
 const SECRET = "s".repeat(40);
 const PW = "correct horse battery";
@@ -130,7 +131,7 @@ describe("express: enterprise SSO routes", () => {
 
   it("MFA users get the mfaToken on the success redirect and no session cookie", async () => {
     const { app, conn, auth, adapter } = await setup();
-    const u = await auth.tenant("acme").signUp({ email: "mfa@acme.com", password: PW });
+    const u = await signUpOk(auth.tenant("acme").signUp({ email: "mfa@acme.com", password: PW }));
     await adapter.updateUser(u.user.id, { emailVerifiedAt: new Date(), mfaEnabled: true });
     await adapter.createMfaFactor({ id: "f1", userId: u.user.id, type: "totp", secret: "x", label: null, confirmedAt: new Date(), lastUsedStep: null, createdAt: new Date() });
     const start = await request(app).get(`/auth/sso/${conn.id}`).set("x-tenant", "acme");

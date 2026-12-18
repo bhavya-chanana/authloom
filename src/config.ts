@@ -30,7 +30,7 @@ export interface RateLimiter {
   peek?(key: string, opts: { limit: number; windowSeconds: number }): Promise<{ allowed: boolean; retryAfterSeconds: number }>;
 }
 
-export type RateLimitAction = "signIn" | "signUp" | "passwordReset" | "emailVerification" | "magicLink" | "mfa" | "mfaFailure" | "passkey" | "clientAuth" | "apiKey" | "invitation";
+export type RateLimitAction = "signIn" | "signUp" | "passwordReset" | "emailVerification" | "magicLink" | "mfa" | "mfaFailure" | "signInFailure" | "passkey" | "clientAuth" | "apiKey" | "invitation";
 
 /** Every event carries the tenant it happened in. */
 export type AuthloomEvent = { tenantId: string } & (
@@ -169,7 +169,7 @@ export interface AuthloomConfig {
     reuseIntervalSeconds?: number;
   };
   password?: {
-    /** Default 8. */
+    /** Default 15, counted in Unicode code points after NFKC. Values below 8 are raised to 8. */
     minLength?: number;
     /** Default 256. */
     maxLength?: number;
@@ -211,7 +211,7 @@ export interface AuthloomConfig {
   rateLimit?: {
     /** Default: in-memory limiter. Pass false to disable. */
     limiter?: RateLimiter | false;
-    /** Per-action limits. Defaults: signIn 10/15min, signUp 5/hour, passwordReset 5/hour, emailVerification 5/hour, magicLink 5/hour, mfa 10/15min, mfaFailure 20/day (per user, failed MFA codes only; needs a limiter with peek), clientAuth 300/min (per IP on every attempt, per client on failures only), apiKey 60/min (per IP, failed verifications only), invitation 10/15min (per IP, every accept attempt). */
+    /** Per-action limits. Defaults: signIn 10/15min (per IP, and per email and IP), signInFailure 100/hour (per email, failed sign-ins only; needs a limiter with peek), signUp 5/hour, passwordReset 5/hour, emailVerification 5/hour, magicLink 5/hour, mfa 10/15min, mfaFailure 20/day (per user, failed MFA codes only; needs a limiter with peek), clientAuth 300/min (per IP on every attempt, per client on failures only), apiKey 60/min (per IP, failed verifications only), invitation 10/15min (per IP, every accept attempt). */
     limits?: Partial<Record<RateLimitAction, { limit: number; windowSeconds: number }>>;
   };
   hooks?: {
@@ -249,6 +249,12 @@ export interface MfaChallenge {
   methods: Array<"totp" | "recovery_code" | "passkey">;
   expiresAt: Date;
 }
+
+/**
+ * Sign-up outcome. Where sign-in needs a verified email (`emailVerification.requireVerifiedEmail`, or a `domain` sign-up policy)
+ * there is no session and the answer is the same for new and registered addresses; otherwise a session, and EMAIL_TAKEN for a registered one.
+ */
+export type SignUpResult = (SessionResult & { verificationRequired?: false }) | { verificationRequired: true };
 
 export type SignInResult = (SessionResult & { mfaRequired: false }) | MfaChallenge;
 
@@ -386,7 +392,10 @@ export interface InvitationCreateInput {
 }
 
 /** What `invitations.accept` returns: the session (or an MFA challenge for an existing user with MFA on) plus whether the user was created. */
-export type AcceptInvitationResult = SignInResult & { user: PublicUser; created: boolean };
+/** An existing, already verified user who accepts joins the tenant but gets no session (`signInRequired`): an invitation link is not a sign-in link. */
+export type AcceptInvitationResult =
+  | (SignInResult & { user: PublicUser; created: boolean; signInRequired?: false })
+  | { signInRequired: true; mfaRequired: false; user: PublicUser; created: false };
 
 export interface Invitations {
   /** Throws CONFIG_ERROR without hooks.sendInvitation. The token goes to that hook only; it is not returned. Throws INVITATION_EXISTS while a pending invitation for the email exists. */
@@ -511,7 +520,7 @@ export interface AuthloomTenant {
   /** Issuer used for this tenant's tokens. */
   readonly issuer: string | null;
 
-  signUp(input: { email: string; password: string; name?: string }, ctx?: RequestContext): Promise<SessionResult>;
+  signUp(input: { email: string; password: string; name?: string }, ctx?: RequestContext): Promise<SignUpResult>;
   /** Returns an MfaChallenge instead of a session when the user has MFA on. */
   signIn(input: { email: string; password: string }, ctx?: RequestContext): Promise<SignInResult>;
   /** Validates and (if due) extends the session. `extended` tells adapters to re-set the cookie. */

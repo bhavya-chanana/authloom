@@ -229,7 +229,7 @@ export const auth = createAuthloom({
   },
 
   magicLink: { allowSignUp: false }, // true lets a magic link create the account for an unknown address
-  emailVerification: { requireVerifiedEmail: false }, // true blocks password sign-in until verified
+  emailVerification: { requireVerifiedEmail: false }, // true blocks every sign-in until verified; sign-up then gives no session
 });
 ```
 
@@ -295,7 +295,7 @@ The router `a.router` mounts these routes (paths are relative to where you mount
 
 | Route | Auth | Body or notes |
 | --- | --- | --- |
-| `POST /sign-up` | none | `{ email, password, name? }` → 201 `{ user }` and the session cookie |
+| `POST /sign-up` | none | `{ email, password, name? }` → 201 `{ user }` and the session cookie. When verification is required (below): 202 `{ verificationRequired: true }`, no cookie, the same for taken addresses |
 | `POST /sign-in` | none | `{ email, password }` → 200 `{ mfaRequired: false, user }` + cookie, or `{ mfaRequired: true, mfaToken, methods, expiresAt }` and no cookie |
 | `POST /mfa/verify` | `mfaToken` | `{ mfaToken, code }` or `{ mfaToken, recoveryCode }` → cookie |
 | `POST /sign-out`, `POST /sign-out-everywhere` | cookie | clears the cookie; the second revokes every session and refresh token |
@@ -354,8 +354,9 @@ import { api, ApiError } from "./auth-client.js";
 type User = { id: string; email: string; name: string | null };
 type SignIn = { mfaRequired: false; user: User } | { mfaRequired: true; mfaToken: string; methods: string[] };
 
-export async function signUp(email: string, password: string): Promise<User> {
-  return (await api<{ user: User }>("/sign-up", { body: { email, password } })).user;
+/** Resolves to the user, or null when the address must be confirmed first (HTTP 202, no session yet). */
+export async function signUp(email: string, password: string): Promise<User | null> {
+  return (await api<{ user?: User }>("/sign-up", { body: { email, password } })).user ?? null;
 }
 
 export async function signIn(email: string, password: string): Promise<SignIn> {
@@ -373,7 +374,7 @@ export async function signIn(email: string, password: string): Promise<SignIn> {
 }
 ```
 
-Passwords: argon2id, 8 to 256 characters by default. Tune with `password: { minLength, maxLength, validate }`. `validate` is where a breached-password lookup goes.
+Passwords: argon2id, 15 to 256 characters by default (Unicode code points after NFKC; `minLength` can be lowered to 8, never below). Tune with `password: { minLength, maxLength, validate }`. `validate` is where a breached-password lookup goes: `validate: await pwnedPasswords()` adds the check NIST asks for; it calls the Pwned Passwords range API and only a 5-character SHA-1 prefix leaves the server.
 
 Your own routes can be protected three ways: `a.requireAuth()` (cookie or Bearer access token, 401 otherwise), `a.optionalAuth()`, and `a.requirePermission("posts:publish")` (RBAC, see [1.11](#111-rbac)). `requireAuth` also applies the CSRF origin check to cookie-authenticated unsafe methods, so your own `POST` routes are covered.
 
@@ -509,7 +510,7 @@ Verify a token in the same process with `auth.verifyAccessToken(token)`: it reje
 
 The hooks are already configured in `lib/authloom.ts`. The flow:
 
-1. Sign-up calls `hooks.sendVerificationEmail` automatically (disable with `emailVerification: { sendOnSignUp: false }`). Resend with `POST /auth/email/verify-request` (signed in, rate limited).
+1. Sign-up calls `hooks.sendVerificationEmail` automatically (disable with `emailVerification: { sendOnSignUp: false }`). Resend with `POST /auth/email/verify-request` (signed in, rate limited). Word the email so that someone who did not sign up knows to ignore it.
 2. The email links to your page `/verify-email?token=...`. That page POSTs the token to `POST /auth/email/verify` and shows the result. Tokens are single use and expire after 24 hours.
 3. Password reset: `POST /auth/password/reset-request` with `{ email }` always answers 204, whether or not the address exists. The link goes to `/reset-password?token=...`, whose form POSTs `{ token, password }` to `POST /auth/password/reset`. The reset revokes every session and refresh token. Tokens last 1 hour.
 
@@ -539,7 +540,9 @@ export async function changePassword(currentPassword: string, newPassword: strin
 
 Accounts without a password (social, passkey, magic link) can add one with `POST /auth/password/set`, which needs a recent sign-in (see step-up in [1.8](#18-mfa-totp-and-recovery-codes)).
 
-`requireVerifiedEmail: true` blocks password sign-in with `EMAIL_NOT_VERIFIED` (403) until the address is verified. Magic links and verified social identities verify the address by themselves.
+`requireVerifiedEmail: true` blocks every sign-in path (password, passkey, OAuth with an unverified provider email) with `EMAIL_NOT_VERIFIED` (403) until the address is verified. A tenant with `signUpPolicy: "domain"` behaves the same, since its sign-up checks the address's domain, not the inbox. In that mode `signUp` creates no session and answers `{ verificationRequired: true }` (HTTP 202) for new and already registered addresses alike, so it does not reveal which addresses have accounts. Without it, sign-up signs the user in and a taken address answers `EMAIL_TAKEN`, which does reveal that the address is registered. Magic links and verified social identities verify the address by themselves. A user who requests a password reset also verifies the address when completing it.
+
+Whatever the setting, a user whose email is not verified cannot register a passkey, enrol TOTP or create an API key (`EMAIL_NOT_VERIFIED`, 403), and verifying the address ends every session and refresh token the user had before: someone who registered an address they do not own cannot leave a foothold behind.
 
 Completing a password reset on an unverified account first removes everything its registrant set up (second factors, passkeys, linked identities, API keys, sessions), as magic links do.
 
@@ -631,7 +634,7 @@ export async function signInWithPasskey(email?: string): Promise<void> {
 }
 ```
 
-List, rename and delete with `GET /passkeys`, `PATCH /passkeys/:id` (`{ name }`) and `DELETE /passkeys/:id`. Challenges are single use and expire after 5 minutes. User verification (PIN or biometric) is required, which is why a passkey sign-in satisfies MFA.
+Email-first options (`startAuthentication({ email })`) never list credential ids, so they do not reveal whether an address has a passkey; every passkey is discoverable. The user's email must be verified to register one. List, rename and delete with `GET /passkeys`, `PATCH /passkeys/:id` (`{ name }`) and `DELETE /passkeys/:id`. Challenges are single use and expire after 5 minutes. User verification (PIN or biometric) is required, which is why a passkey sign-in satisfies MFA.
 
 ### 1.10 Social login (OAuth)
 
@@ -1107,8 +1110,8 @@ console.log("WORKER client id:", worker.client.id, "secret (shown once):", worke
 
 // A demo user, so the flow can be tried end to end.
 try {
-  const { sessionToken } = await auth.signUp({ email: "demo@example.com", password: "demo-password-123" });
-  await auth.signOut(sessionToken);
+  const r = await auth.signUp({ email: "demo@example.com", password: "demo-password-123" });
+  if (!r.verificationRequired) await auth.signOut(r.sessionToken);
 } catch (e) {
   if (!isAuthloomError(e) || e.code !== "EMAIL_TAKEN") throw e;
 }
@@ -1335,6 +1338,7 @@ await acme.rbac.createRole("owner", { permissions: ["*"] });
 await acme.rbac.createRole("member", { permissions: ["projects:read"] });
 
 const owner = await acme.signUp({ email: "founder@acme.com", password: "a long passphrase" });
+if (owner.verificationRequired) throw new Error("confirm the address first"); // only where verification is required
 await acme.rbac.assignRole(owner.user.id, "owner");
 ```
 
@@ -1427,7 +1431,7 @@ export async function acceptInvite(token: string, password?: string, name?: stri
 }
 ```
 
-An invitation always works, whatever the sign-up policy, and it creates the user with a verified email. Under `invite-only` or `domain`, plain sign-up, magic links and social or SSO just-in-time provisioning for refused addresses answer `SIGNUP_NOT_ALLOWED` (403); a refused magic-link request stays silent. Existing users keep signing in.
+An invitation always works, whatever the sign-up policy, and it creates the user with a verified email. A user who already has a verified account joins and the answer is `signInRequired: true` (HTTP 200, no cookie): an invitation link is not a sign-in link, so the app sends them to its sign-in page. Under `invite-only` or `domain`, plain sign-up, magic links and social or SSO just-in-time provisioning for refused addresses answer `SIGNUP_NOT_ALLOWED` (403); a refused magic-link request stays silent. Existing users keep signing in.
 
 ### 3.3 Verified domains, auto-join and discovery
 
@@ -1508,7 +1512,7 @@ await acme.sso.update(conn.id, {
 - **The login** is `GET /auth/sso/<connectionId>` (state in a signed `authloom.sso` cookie for 10 minutes, bound to the tenant and connection). Results land on `oauthRedirect.success` (with `?mfa=<token>` for MFA users) or `oauthRedirect.failure?error=<CODE>`.
 - Behind a proxy set `trust proxy` so the derived callback is `https://...`. Plain-http IdPs and localhost issuers need `sso: { allowInsecureRequests: true }` in `createAuthloom`, for development only.
 
-Require SSO once it works. With `enforceSso` on, at least one enabled connection, and an email at one of the tenant's verified domains, password sign-in, password sign-up, password change or set, password reset, magic links, passkeys and social OAuth (including new accounts) answer `SSO_REQUIRED` (403, with `connectionId`). Existing non-SSO sessions and refresh tokens (including the provider's, which answer `invalid_grant`) stop working on next use, for everyone at those domains including the admin who switches it on; only credentials whose `amr` includes `"sso"` stay valid. Accepting an invitation joins the user and then answers `SSO_REQUIRED`. Not covered: API keys and access JWTs already issued (they expire within their TTL). Clients: on `SSO_REQUIRED` from `/invitations/accept`, `/token/refresh` and the passkey verify routes, the error body carries `connectionId`, so redirect to `/auth/sso/<connectionId>`. The social OAuth callback instead redirects to `oauthRedirect.failure` with `?error=SSO_REQUIRED` and no `connectionId`, so the login page should call `POST /discover` (or `auth.discover(email)`) to find the connection. A 401 on a previously valid cookie after enforcement means sign in again, which leads to SSO.
+Require SSO once it works. With `enforceSso` on, at least one enabled connection, and an email at one of the tenant's verified domains, password sign-in, password sign-up, password change or set, password reset, magic links, passkeys and social OAuth (including new accounts) answer `SSO_REQUIRED` (403, with `connectionId`). Existing non-SSO sessions and refresh tokens (including the provider's, which answer `invalid_grant`) stop working on next use, for everyone at those domains including the admin who switches it on; only credentials whose `amr` includes `"sso"` stay valid. Accepting an invitation joins an existing user and tells them to sign in, which then answers `SSO_REQUIRED`. Not covered: API keys and access JWTs already issued (they expire within their TTL). Clients: on `SSO_REQUIRED` from `/invitations/accept`, `/token/refresh` and the passkey verify routes, the error body carries `connectionId`, so redirect to `/auth/sso/<connectionId>`. The social OAuth callback instead redirects to `oauthRedirect.failure` with `?error=SSO_REQUIRED` and no `connectionId`, so the login page should call `POST /discover` (or `auth.discover(email)`) to find the connection. A 401 on a previously valid cookie after enforcement means sign in again, which leads to SSO.
 
 ```ts
 // file: b2b/enforce-sso.ts
@@ -1708,7 +1712,7 @@ export const devKms = (secret: string): KeyManagementProvider => localKms(secret
 
 **Rate limiting and proxies**
 
-- [ ] Defaults per action: sign-in 10 per 15 minutes (per IP and per email), sign-up 5 per hour, password reset 5 per hour, email verification 5 per hour, magic link 5 per hour, MFA 10 per 15 minutes (per challenge and per IP), MFA failures 20 per day per user (wrong TOTP or recovery codes, checked before the code; also `mfa.verifyCode`), passkey 20 per 15 minutes, client authentication 300 per minute, API key failures 60 per minute, invitation accepts 10 per 15 minutes. Override with `rateLimit.limits`. `limiter: false` turns it off (tests only).
+- [ ] Defaults per action: sign-in 10 per 15 minutes (per IP, and per email and IP together, so a stranger's wrong guesses cannot lock the owner out), failed sign-ins 100 per hour per email (`signInFailure`), changing a password 10 per 15 minutes per user, sign-up 5 per hour, password reset 5 per hour, email verification 5 per hour, magic link 5 per hour, MFA 10 per 15 minutes (per challenge and per IP), MFA failures 20 per day per user (wrong TOTP or recovery codes, checked before the code; also `mfa.verifyCode`), passkey 20 per 15 minutes, client authentication 300 per minute, API key failures 60 per minute, invitation accepts 10 per 15 minutes. Override with `rateLimit.limits`. `limiter: false` turns it off (tests only).
 - [ ] **Multi-instance deployments need a shared limiter.** The default is in memory, per process, so ten instances allow ten times the attempts. Pass a `RateLimiter` backed by Redis or similar:
 
 ```ts
@@ -1818,8 +1822,8 @@ Errors are `AuthloomError`s with a `code` (see `src/errors.ts`) and an HTTP stat
 | Code (status) | What it means | What to check |
 | --- | --- | --- |
 | `INVALID_CREDENTIALS` (401) | Wrong email or password. Deliberately the same for unknown users, accounts with no password, and bad input. | Is the account social-only or passkey-only (no password)? Use the right flow or `POST /password/reset-request`. |
-| `EMAIL_TAKEN` (409), `INVALID_EMAIL` (400), `WEAK_PASSWORD` (400) | Sign-up validation. | Password length is 8 to 256 by default, `password.validate` may add rules. |
-| `EMAIL_NOT_VERIFIED` (403) | `requireVerifiedEmail` is on. | Resend with `POST /email/verify-request`; check the hook sends mail. |
+| `EMAIL_TAKEN` (409), `INVALID_EMAIL` (400), `WEAK_PASSWORD` (400) | Sign-up validation. | Password length is 15 to 256 characters by default (Unicode code points after NFKC; `password.minLength` can go down to 8), `password.validate` may add rules. |
+| `EMAIL_NOT_VERIFIED` (403) | `requireVerifiedEmail` is on, the tenant uses the `domain` sign-up policy, or the user tried to register a passkey, enrol TOTP or create an API key before verifying. | Resend with `POST /email/verify-request`; check the hook sends mail. |
 | `USER_DISABLED` (403) | The user was disabled (`disableUser` or SCIM `active: false`). | `enableUser`, or re-activate through SCIM. |
 | `USER_NOT_FOUND` (404) | An id that is not in this tenant. | Tenant mismatch: ids are tenant-scoped. |
 | `INVALID_TOKEN` (401) | A verification, reset, magic-link, invitation, refresh or access token is unknown, used, revoked or from another tenant. | Single use: a mail scanner or a double click may have used it. Request a new one. Link pages must POST the token, not GET. |

@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { memoryRateLimiter } from "../../src/index.js";
-import { code, PW, setup } from "./helpers.js";
+import { code, PW, setup, verifiedSignUp } from "./helpers.js";
 
 const KEY_RE = /^alk_[0-9A-Za-z]{12}_[0-9A-Za-z_-]{43}$/;
 
 async function withUser(over: Parameters<typeof setup>[0] = {}) {
   const s = setup(over);
-  const { user } = await s.auth.signUp({ email: "a@b.co", password: PW });
+  const { user } = await verifiedSignUp(s.adapter, s.auth.signUp({ email: "a@b.co", password: PW }));
   return { ...s, user };
 }
 
@@ -74,7 +74,7 @@ describe("apiKeys.verify", () => {
     const expiring = await auth.apiKeys.create({ name: "e", expiresAt: new Date(clock.now().getTime() + 1000) });
     clock.advance(1000);
     const other = await auth.tenant("acme").apiKeys.create({ name: "o" });
-    const { user: u2 } = await auth.signUp({ email: "d@b.co", password: PW });
+    const { user: u2 } = await verifiedSignUp(auth.adapter, auth.signUp({ email: "d@b.co", password: PW }));
     const owned = await auth.apiKeys.create({ name: "d", userId: u2.id });
     await auth.disableUser(u2.id);
 
@@ -238,7 +238,7 @@ describe("apiKeys rate limiting", () => {
 describe("apiKeys management", () => {
   it("lists, filters by owner and never exposes secret hashes", async () => {
     const { auth, user } = await withUser();
-    const { user: u2 } = await auth.signUp({ email: "c@b.co", password: PW });
+    const { user: u2 } = await verifiedSignUp(auth.adapter, auth.signUp({ email: "c@b.co", password: PW }));
     const a = await auth.apiKeys.create({ name: "a", userId: user.id });
     const b = await auth.apiKeys.create({ name: "b", userId: u2.id });
     const c = await auth.apiKeys.create({ name: "c" });

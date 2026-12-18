@@ -11,8 +11,9 @@ const RECOVERY_COUNT = 10;
 
 const normalizeRecovery = (c: string) => c.toLowerCase().replace(/[\s-]/g, "");
 const newRecoveryCode = () => {
-  const part = () => Array.from({ length: 5 }, () => ALPHABET[randomInt(ALPHABET.length)]).join("");
-  return `${part()}-${part()}`;
+  // 24 chars of a 31-symbol alphabet = 118.9 bits: >= 112, so a plain SHA-256 is enough (SP 800-63B-4 3.1.2.1).
+  const part = () => Array.from({ length: 6 }, () => ALPHABET[randomInt(ALPHABET.length)]).join("");
+  return `${part()}-${part()}-${part()}-${part()}`;
 };
 
 export function createMfa(internals: AuthloomInternals, tenantId: string): Mfa {
@@ -76,6 +77,8 @@ export function createMfa(internals: AuthloomInternals, tenantId: string): Mfa {
   return {
     async enrollTotp(userId, opts = {}): Promise<TotpEnrollment> {
       const user = await getUser(userId);
+      // A pre-registrant must not be able to plant a second factor on an address they never proved.
+      if (!user.emailVerifiedAt) throw new AuthloomError("EMAIL_NOT_VERIFIED", "Email not verified");
       const b = getBox();
       for (const f of await adapter.listMfaFactors(userId)) if (!f.confirmedAt) await adapter.deleteMfaFactor(f.id);
       const secret = base32Encode(generateTotpSecret());

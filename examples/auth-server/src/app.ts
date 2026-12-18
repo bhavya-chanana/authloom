@@ -173,6 +173,7 @@ export function createApp(config: Config, { auth, provider }: Services): express
     const returnTo = safeReturnTo(req.body?.returnTo);
     try {
       const r = await scope(res).auth.signUp({ email, password: field(req, "password"), ...(name ? { name } : {}) }, ctx(req));
+      if (r.verificationRequired) return message(res, 200, "Check your email", "If this address can be used, we sent a confirmation link. Confirm it, then sign in.");
       await finishSignIn(req, res, { ...r, mfaRequired: false }, returnTo);
     } catch (e) {
       html(res, statusOf(e), v.signUpPage({ ...formCtx(req, res, returnTo), email, name, error: messageOf(e) }));
@@ -311,6 +312,7 @@ export function createApp(config: Config, { auth, provider }: Services): express
         return html(res, 400, o.acceptInvitationPage({ ...base(req, res), token, error: "Choose a password to accept your invitation." }));
       }
       const r = await sc.auth.invitations.accept(token, { ...(password ? { password } : {}), ...(name ? { name } : {}) }, ctx(req));
+      if (r.signInRequired) return res.redirect(303, `${sc.base}/sign-in`);
       if (passwordless) {
         // The invitation is used and its roles are granted. Proving the inbox is not signing in: when single sign-on is
         // required for this address, the session accepting created is ended and the person goes to their identity provider.

@@ -83,8 +83,8 @@ console.log(`[seed] ${existing ? "updated" : "created"} client "${b2c.name}" (${
 const email = process.env.DEMO_EMAIL ?? "demo@example.com";
 const password = process.env.DEMO_PASSWORD ?? "demo-password-123";
 try {
-  const { sessionToken } = await auth.signUp({ email, password, name: "Demo Shopper" });
-  await auth.signOut(sessionToken);
+  const r = await auth.signUp({ email, password, name: "Demo Shopper" });
+  if (!r.verificationRequired) await auth.signOut(r.sessionToken);
   console.log(`[seed] created demo user ${email} / ${password}`);
 } catch (e) {
   if (!isAuthloomError(e) || e.code !== "EMAIL_TAKEN") throw e;

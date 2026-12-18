@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createScimHandler } from "../../src/scim/index.js";
-import { code, PW, setup } from "../core/helpers.js";
+import { code, PW, setup, signUpOk } from "../core/helpers.js";
 
 const BASE = "https://app.test/t/acme/scim/v2";
 const PATCH = "urn:ietf:params:scim:api:messages:2.0:PatchOp";
@@ -228,7 +228,7 @@ describe("SCIM users", () => {
 
   it("scrubs credentials of an unverified account before a rename marks it verified", async () => {
     const w = await world();
-    const self = (await w.acme.signUp({ email: "pre@example.com", password: PW })).user;
+    const self = (await signUpOk(w.acme.signUp({ email: "pre@example.com", password: PW }))).user;
     expect(self.emailVerifiedAt).toBeNull();
     const r = await w.patch(`/Users/${self.id}`, [{ op: "replace", path: "userName", value: "real@example.com" }]);
     expect(r.status).toBe(200);
@@ -355,7 +355,7 @@ describe("SCIM users", () => {
   it("isolates tenants: ids from another tenant are 404 and never listed", async () => {
     const w = await world();
     const mine = await w.mk("same@example.com");
-    const theirs = await w.globex.signUp({ email: "same@example.com", password: "correct horse battery" });
+    const theirs = await signUpOk(w.globex.signUp({ email: "same@example.com", password: "correct horse battery" }));
     expect(theirs.user.id).not.toBe(mine.id);
     const hg = await w.call(`/Users/${theirs.user.id}`);
     expect(hg.status).toBe(404);
@@ -476,7 +476,7 @@ describe("SCIM groups", () => {
     expect((await w.call(`/Groups/${gr.id}`)).status).toBe(404);
     expect((await w.call(`/Groups/${gr.id}`, { method: "DELETE" })).status).toBe(404);
     expect((await w.call("/Groups")).body.Resources.map((x: { displayName: string }) => x.displayName)).toEqual(["T"]);
-    const foreign = await w.globex.signUp({ email: "f@example.com", password: "correct horse battery" });
+    const foreign = await signUpOk(w.globex.signUp({ email: "f@example.com", password: "correct horse battery" }));
     expect((await w.call(`/Groups/${g.id}`, { method: "PATCH", body: { schemas: [PATCH], Operations: [{ op: "add", path: "members", value: [{ value: foreign.user.id }] }] } })).status).toBe(400);
   });
 

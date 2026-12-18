@@ -1,6 +1,6 @@
 import { memoryAdapter } from "../../src/adapters/memory/index.js";
 import { createAuthloom, generateKeyPairPem } from "../../src/index.js";
-import type { AuthloomConfig, AuthloomEvent, PublicInvitation, SessionResult, SignInResult } from "../../src/index.js";
+import type { AuthloomConfig, AuthloomEvent, PublicInvitation, SessionResult, SignInResult, SignUpResult } from "../../src/index.js";
 
 export const PW = "correct horse battery";
 export const DAY = 86_400_000;
@@ -36,5 +36,22 @@ export const code = (p: Promise<unknown>) => p.then(() => "ok", (e: { code?: str
 export async function ok(p: Promise<SignInResult>): Promise<SessionResult> {
   const r = await p;
   if (r.mfaRequired) throw new Error("unexpected MFA challenge");
+  return r;
+}
+
+/** A sign-up that is expected to come back with a session (no verification-required mode). */
+export async function signUpOk(p: Promise<SignUpResult>): Promise<SessionResult> {
+  const r = await p;
+  if (r.verificationRequired) throw new Error("unexpected verificationRequired");
+  return r;
+}
+
+/** Marks a user's email verified (what the inbox link does), so tests can enrol passkeys and API keys. */
+export const markVerified = (adapter: ReturnType<typeof memoryAdapter>, userId: string) => adapter.updateUser(userId, { emailVerifiedAt: new Date() });
+
+/** Sign-up followed by marking the address verified. */
+export async function verifiedSignUp(adapter: ReturnType<typeof memoryAdapter>, p: Promise<SignUpResult>): Promise<SessionResult> {
+  const r = await signUpOk(p);
+  await markVerified(adapter, r.user.id);
   return r;
 }

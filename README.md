@@ -55,7 +55,7 @@ const auth = createAuthloom({
   webauthn: { rpId: "example.com", rpName: "Example", origins: ["https://app.example.com"] },
 });
 
-const { user, sessionToken } = await auth.signUp({ email, password });
+const signedUp = await auth.signUp({ email, password }); // { user, sessionToken, ... }, or { verificationRequired: true } where sign-in needs a verified email
 const result = await auth.signIn({ email, password });
 if (result.mfaRequired) await auth.mfa.verifySignIn(result.mfaToken, { code });
 
@@ -108,7 +108,8 @@ await acme.invitations.list({ status: "pending" });
 await acme.invitations.resend(id); // new token and expiry, the old token stops working
 await acme.invitations.revoke(id);
 // Single use and atomic. Creates a user with a verified email, or adds the roles to the existing one.
-const result = await acme.invitations.accept(token, { password, name }); // like signIn: may return an MFA challenge
+// An existing verified user joins and gets { signInRequired: true } with no session: an invitation link is not a sign-in link.
+const result = await acme.invitations.accept(token, { password, name });
 
 // Settings. signUpPolicy: "open" (default) | "invite-only" | "domain"
 await auth.tenants.updateSettings("acme", {

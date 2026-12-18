@@ -10,6 +10,7 @@ import { authloomExpress } from "../../src/express/index.js";
 import type { AuthloomExpressOptions } from "../../src/express/index.js";
 import type { OAuth, OAuthCallbackInput } from "../../src/oauth/types.js";
 import { fakeProvider } from "../next/fakes.js";
+import { signUpOk } from "../core/helpers.js";
 
 const SECRET = "s".repeat(40);
 const PW = "correct horse battery";
@@ -342,7 +343,7 @@ function fakeOAuth(auth: Authloom, opts: { mfa?: boolean } = {}) {
     async handleCallback(provider, input, ctx) {
       calls.push({ provider, input, ctx });
       if (input.callbackUrl.toString().includes("error=")) throw new AuthloomError("OAUTH_ERROR", "provider said: super secret detail");
-      const user = await auth.signUp({ email: "o@b.co", password: PW });
+      const user = await signUpOk(auth.signUp({ email: "o@b.co", password: PW }));
       const profile = { id: "1", email: "o@b.co", emailVerified: true, name: null, image: null, raw: {} };
       if (opts.mfa) {
         return { mfaRequired: true, mfaToken: "mfa-tok", userId: user.user.id, methods: ["totp", "recovery_code"], expiresAt: new Date(), isNewUser: false, profile };

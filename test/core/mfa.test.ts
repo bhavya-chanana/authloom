@@ -1,6 +1,7 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { base32Decode, hotp, totpStep } from "../../src/core/totp.js";
-import { code, ok, PW, setup } from "./helpers.js";
+import { code, ok, PW, setup, signUpOk } from "./helpers.js";
 import type { MfaChallenge } from "../../src/index.js";
 
 const SECRET = "k".repeat(40);
@@ -9,8 +10,11 @@ const mk = (over = {}) => setup({ secret: SECRET, rateLimit: { limiter: false },
 type S = ReturnType<typeof mk>;
 const codeFor = (s: S, b32: string, delta = 0) => hotp(base32Decode(b32), totpStep(s.clock.now()) + delta);
 
+const verified = (s: S, id: string) => s.adapter.updateUser(id, { emailVerifiedAt: s.clock.now() });
+
 async function enabledUser(s: S) {
-  const u = (await s.auth.signUp({ email: "a@b.co", password: PW })).user;
+  const u = (await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }))).user;
+  await verified(s, u.id);
   const enr = await s.auth.mfa.enrollTotp(u.id);
   const { recoveryCodes } = await s.auth.mfa.confirmTotp(u.id, enr.factorId, codeFor(s, enr.secret));
   s.clock.advance(31_000); // move past the step used to confirm
@@ -23,9 +27,30 @@ const challenge = async (s: S): Promise<MfaChallenge> => {
 };
 
 describe("mfa", () => {
+  it("unverified email cannot enroll TOTP", async () => {
+    const s = mk();
+    const u = (await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }))).user;
+    expect(await code(s.auth.mfa.enrollTotp(u.id))).toBe("EMAIL_NOT_VERIFIED");
+    await verified(s, u.id);
+    expect(await code(s.auth.mfa.enrollTotp(u.id))).toBe("ok");
+  });
+  it("recovery codes carry >= 112 bits and legacy 10-char codes still verify once", async () => {
+    expect(24 * Math.log2(31)).toBeGreaterThanOrEqual(112);
+    const s = mk();
+    const { u } = await enabledUser(s);
+    const legacy = "abcde-fghjk";
+    await s.adapter.replaceRecoveryCodes(u.id, [
+      { id: "legacy1", userId: u.id, codeHash: createHash("sha256").update("abcdefghjk").digest("hex"), usedAt: null, createdAt: s.clock.now() },
+    ]);
+    const ch = await challenge(s);
+    expect(await code(s.auth.mfa.verifySignIn(ch.mfaToken, { recoveryCode: legacy }))).toBe("ok");
+    const ch2 = await challenge(s);
+    expect(await code(s.auth.mfa.verifySignIn(ch2.mfaToken, { recoveryCode: legacy }))).toBe("INVALID_MFA_CODE");
+  });
   it("enrolls, rejects a wrong code, confirms and issues 10 recovery codes", async () => {
     const s = mk();
-    const u = (await s.auth.signUp({ email: "a@b.co", password: PW })).user;
+    const u = (await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }))).user;
+    await s.adapter.updateUser(u.id, { emailVerifiedAt: new Date() });
     const enr = await s.auth.mfa.enrollTotp(u.id, { label: "phone" });
     expect(enr.otpauthUrl).toContain("otpauth://totp/Authloom:a%40b.co");
     expect(await code(s.auth.mfa.confirmTotp(u.id, enr.factorId, "000000"))).toBe("INVALID_MFA_CODE");
@@ -33,7 +58,7 @@ describe("mfa", () => {
     const { recoveryCodes } = await s.auth.mfa.confirmTotp(u.id, enr.factorId, codeFor(s, enr.secret));
     expect(recoveryCodes).toHaveLength(10);
     expect(new Set(recoveryCodes).size).toBe(10);
-    for (const c of recoveryCodes) expect(c).toMatch(/^[a-hj-km-np-z2-9]{5}-[a-hj-km-np-z2-9]{5}$/);
+    for (const c of recoveryCodes) expect(c).toMatch(/^([a-hj-km-np-z2-9]{6}-){3}[a-hj-km-np-z2-9]{6}$/);
     expect((await s.adapter.getUserById(u.id))!.mfaEnabled).toBe(true);
     const listed = await s.auth.mfa.listFactors(u.id);
     expect(listed).toHaveLength(1);
@@ -48,7 +73,8 @@ describe("mfa", () => {
 
   it("replaces previous unconfirmed factors and stores secrets encrypted", async () => {
     const s = mk();
-    const u = (await s.auth.signUp({ email: "a@b.co", password: PW })).user;
+    const u = (await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }))).user;
+    await s.adapter.updateUser(u.id, { emailVerifiedAt: new Date() });
     const e1 = await s.auth.mfa.enrollTotp(u.id);
     const e2 = await s.auth.mfa.enrollTotp(u.id);
     expect(await s.adapter.getMfaFactor(e1.factorId)).toBeNull();
@@ -56,7 +82,8 @@ describe("mfa", () => {
     expect(row.secret.startsWith("v2.")).toBe(true);
     expect(row.secret).not.toContain(e2.secret);
     expect(await code(s.auth.mfa.confirmTotp(u.id, e1.factorId, "123456"))).toBe("INVALID_REQUEST");
-    const other = (await s.auth.signUp({ email: "c@d.co", password: PW })).user;
+    const other = (await signUpOk(s.auth.signUp({ email: "c@d.co", password: PW }))).user;
+    await s.adapter.updateUser(other.id, { emailVerifiedAt: new Date() });
     expect(await code(s.auth.mfa.confirmTotp(other.id, e2.factorId, codeFor(s, e2.secret)))).toBe("INVALID_REQUEST");
   });
 
@@ -108,7 +135,8 @@ describe("mfa", () => {
     const s = mk();
     await s.auth.tenants.create({ id: "acme", name: "Acme" });
     const acme = s.auth.tenant("acme");
-    const u = (await acme.signUp({ email: "a@b.co", password: PW })).user;
+    const u = (await signUpOk(acme.signUp({ email: "a@b.co", password: PW }))).user;
+    await s.adapter.updateUser(u.id, { emailVerifiedAt: new Date() });
     const enr = await acme.mfa.enrollTotp(u.id);
     await acme.mfa.confirmTotp(u.id, enr.factorId, codeFor(s, enr.secret));
     s.clock.advance(31_000);
@@ -140,7 +168,8 @@ describe("mfa", () => {
 
   it("regenerating recovery codes invalidates the old ones; requires MFA", async () => {
     const s = mk();
-    const u0 = (await s.auth.signUp({ email: "z@b.co", password: PW })).user;
+    const u0 = (await signUpOk(s.auth.signUp({ email: "z@b.co", password: PW }))).user;
+    await s.adapter.updateUser(u0.id, { emailVerifiedAt: new Date() });
     expect(await code(s.auth.mfa.regenerateRecoveryCodes(u0.id))).toBe("MFA_NOT_ENABLED");
     const { u, recoveryCodes } = await enabledUser(s);
     const fresh = await s.auth.mfa.regenerateRecoveryCodes(u.id);
@@ -153,10 +182,12 @@ describe("mfa", () => {
 
   it("requires a valid config.secret", async () => {
     const none = setup();
-    const u = (await none.auth.signUp({ email: "a@b.co", password: PW })).user;
+    const u = (await signUpOk(none.auth.signUp({ email: "a@b.co", password: PW }))).user;
+    await none.adapter.updateUser(u.id, { emailVerifiedAt: new Date() });
     expect(await code(none.auth.mfa.enrollTotp(u.id))).toBe("CONFIG_ERROR");
     const short = setup({ secret: "short" });
-    const u2 = (await short.auth.signUp({ email: "a@b.co", password: PW })).user;
+    const u2 = (await signUpOk(short.auth.signUp({ email: "a@b.co", password: PW }))).user;
+    await short.adapter.updateUser(u2.id, { emailVerifiedAt: new Date() });
     expect(await code(short.auth.mfa.enrollTotp(u2.id))).toBe("CONFIG_ERROR");
   });
 
@@ -248,7 +279,8 @@ describe("mfa", () => {
     it("is per user", async () => {
       const s = lim(2);
       const { u } = await enabledUser(s);
-      const b = (await s.auth.signUp({ email: "c@d.co", password: PW })).user;
+      const b = (await signUpOk(s.auth.signUp({ email: "c@d.co", password: PW }))).user;
+      await s.adapter.updateUser(b.id, { emailVerifiedAt: new Date() });
       const enr = await s.auth.mfa.enrollTotp(b.id);
       await s.auth.mfa.confirmTotp(b.id, enr.factorId, codeFor(s, enr.secret));
       s.clock.advance(31_000);

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { sha256Hex } from "../../src/core/crypto.js";
 import type { AcceptInvitationResult } from "../../src/index.js";
-import { code, DAY, ok, PW, setup } from "./helpers.js";
+import { code, DAY, ok, PW, setup, signUpOk, markVerified } from "./helpers.js";
 
 async function withTenant(over: Parameters<typeof setup>[0] = {}) {
   const s = setup(over);
@@ -14,14 +14,14 @@ async function withTenant(over: Parameters<typeof setup>[0] = {}) {
 
 /** Narrows an accept result to the session variant. */
 function session(r: AcceptInvitationResult) {
-  if (r.mfaRequired) throw new Error("unexpected MFA challenge");
+  if (r.mfaRequired || r.signInRequired) throw new Error("unexpected MFA challenge or signInRequired");
   return r;
 }
 
 describe("invitations.create", () => {
   it("sends the token to the hook only, stores a hash, and returns the public invitation", async () => {
     const { acme, adapter, invites, events, clock } = await withTenant();
-    const inviter = (await acme.signUp({ email: "boss@acme.com", password: PW })).user;
+    const inviter = (await signUpOk(acme.signUp({ email: "boss@acme.com", password: PW }))).user;
     const inv = await acme.invitations.create({ email: "  New@Acme.com ", roles: ["member", "member", "admin"], invitedBy: inviter.id });
 
     expect(inv).toMatchObject({
@@ -77,7 +77,7 @@ describe("invitations.create", () => {
 
   it("validates its input", async () => {
     const { auth, acme } = await withTenant();
-    const other = (await auth.signUp({ email: "x@default.com", password: PW })).user;
+    const other = (await signUpOk(auth.signUp({ email: "x@default.com", password: PW }))).user;
     expect(await code(acme.invitations.create({ email: "nope" }))).toBe("INVALID_EMAIL");
     expect(await code(acme.invitations.create({ email: "a@acme.com", roles: ["ghost"] }))).toBe("ROLE_NOT_FOUND");
     expect(await code(acme.invitations.create({ email: "a@acme.com", roles: "member" as unknown as string[] }))).toBe("INVALID_REQUEST");
@@ -304,7 +304,7 @@ describe("invitations.accept: new user", () => {
 describe("invitations.accept: existing user", () => {
   it("adds the roles, verifies the email and ignores the profile fields", async () => {
     const { acme, invites, events } = await withTenant();
-    const u = (await acme.signUp({ email: "me@acme.com", password: PW })).user;
+    const u = (await signUpOk(acme.signUp({ email: "me@acme.com", password: PW }))).user;
     await acme.invitations.create({ email: "me@acme.com", roles: ["member"] });
     const r = session(await acme.invitations.accept(invites[0]!.token, { password: "another long password", name: "Ignored" }));
     expect(r.created).toBe(false);
@@ -318,7 +318,7 @@ describe("invitations.accept: existing user", () => {
 
   it("does not touch the password of an already verified user", async () => {
     const { acme, adapter, invites } = await withTenant();
-    const u = (await acme.signUp({ email: "me@acme.com", password: PW })).user;
+    const u = (await signUpOk(acme.signUp({ email: "me@acme.com", password: PW }))).user;
     await adapter.updateUser(u.id, { emailVerifiedAt: new Date() });
     const before = (await adapter.getUserById(u.id))!.passwordHash;
     await acme.invitations.create({ email: "me@acme.com", roles: ["member"] });
@@ -330,7 +330,7 @@ describe("invitations.accept: existing user", () => {
 
   it("an unverified registrant of the address loses their password, factors and sessions (pre-hijack defence)", async () => {
     const { acme, adapter, invites } = await withTenant();
-    const attacker = await acme.signUp({ email: "victim@acme.com", password: "attacker password 1" });
+    const attacker = await signUpOk(acme.signUp({ email: "victim@acme.com", password: "attacker password 1" }));
     await adapter.updateUser(attacker.user.id, { mfaEnabled: true });
     await acme.invitations.create({ email: "victim@acme.com", roles: ["member"] });
     const r = session(await acme.invitations.accept(invites[0]!.token));
@@ -345,7 +345,7 @@ describe("invitations.accept: existing user", () => {
 
   it("a password sign-in racing the acceptance does not keep its session", async () => {
     const { acme, adapter, invites } = await withTenant();
-    const attacker = await acme.signUp({ email: "victim@acme.com", password: "attacker password 1" });
+    const attacker = await signUpOk(acme.signUp({ email: "victim@acme.com", password: "attacker password 1" }));
     await acme.invitations.create({ email: "victim@acme.com", roles: ["member"] });
     // Run the whole acceptance after the sign-in has verified the password but before it writes its session.
     const create = adapter.createSession.bind(adapter);
@@ -366,7 +366,7 @@ describe("invitations.accept: existing user", () => {
 
   it("removes OAuth identities the unverified registrant linked before acceptance", async () => {
     const { acme, adapter, invites } = await withTenant();
-    const attacker = await acme.signUp({ email: "victim@acme.com", password: "attacker password 1" });
+    const attacker = await signUpOk(acme.signUp({ email: "victim@acme.com", password: "attacker password 1" }));
     const t = new Date();
     await adapter.createAccount({
       id: "acct-1",
@@ -388,8 +388,11 @@ describe("invitations.accept: existing user", () => {
 
   it("revokes user-bound API keys and unused authorization codes of the unverified registrant", async () => {
     const { acme, adapter, invites } = await withTenant();
-    const attacker = await acme.signUp({ email: "victim@acme.com", password: "attacker password 1" });
+    const attacker = await signUpOk(acme.signUp({ email: "victim@acme.com", password: "attacker password 1" }));
+    // Seeded the way pre-existing data looks: creating a key for an unverified user is refused now.
+    await markVerified(adapter, attacker.user.id);
     const { key } = await acme.apiKeys.create({ name: "mine", userId: attacker.user.id });
+    await adapter.updateUser(attacker.user.id, { emailVerifiedAt: null });
     const svc = await acme.apiKeys.create({ name: "service" });
     const t = new Date();
     await adapter.createAuthorizationCode({
@@ -418,7 +421,7 @@ describe("invitations.accept: existing user", () => {
 
   it("an unverified existing user may set a password at acceptance", async () => {
     const { acme, invites } = await withTenant();
-    await acme.signUp({ email: "u@acme.com", password: "attacker password 1" });
+    await signUpOk(acme.signUp({ email: "u@acme.com", password: "attacker password 1" }));
     await acme.invitations.create({ email: "u@acme.com" });
     await acme.invitations.accept(invites[0]!.token, { password: PW });
     expect(await code(acme.signIn({ email: "u@acme.com", password: "attacker password 1" }))).toBe("INVALID_CREDENTIALS");
@@ -427,7 +430,7 @@ describe("invitations.accept: existing user", () => {
 
   it("rejects a disabled user without consuming the invitation", async () => {
     const { acme, invites } = await withTenant();
-    const u = (await acme.signUp({ email: "d@acme.com", password: PW })).user;
+    const u = (await signUpOk(acme.signUp({ email: "d@acme.com", password: PW }))).user;
     await acme.disableUser(u.id);
     await acme.invitations.create({ email: "d@acme.com", roles: ["member"] });
     expect(await code(acme.invitations.accept(invites[0]!.token))).toBe("USER_DISABLED");
@@ -437,17 +440,15 @@ describe("invitations.accept: existing user", () => {
     expect(await code(acme.invitations.accept(invites[0]!.token))).toBe("ok");
   });
 
-  it("returns an MFA challenge instead of a session when the verified user has MFA on", async () => {
+  it("an existing verified user joins and is asked to sign in: no session, no MFA challenge", async () => {
     const { acme, adapter, invites } = await withTenant();
-    const u = (await acme.signUp({ email: "m@acme.com", password: PW })).user;
+    const u = (await signUpOk(acme.signUp({ email: "m@acme.com", password: PW }))).user;
     await adapter.updateUser(u.id, { emailVerifiedAt: new Date(), mfaEnabled: true });
     await acme.invitations.create({ email: "m@acme.com", roles: ["member"] });
     const r = await acme.invitations.accept(invites[0]!.token);
-    expect(r.mfaRequired).toBe(true);
+    expect(r).toMatchObject({ signInRequired: true, mfaRequired: false, created: false, user: { id: u.id } });
     expect(r).not.toHaveProperty("sessionToken");
-    if (!r.mfaRequired) throw new Error("expected challenge");
-    expect(r).toMatchObject({ created: false, userId: u.id, user: { id: u.id } });
-    expect(r.mfaToken).toBeTruthy();
+    expect(r).not.toHaveProperty("mfaToken");
     expect(await acme.rbac.getUserRoles(u.id)).toEqual(["member"]);
   });
 });

@@ -8,6 +8,7 @@ import { localKms } from "../../src/index.js";
 import { createOAuth, github, microsoft, oidc } from "../../src/oauth/index.js";
 import type { OAuth, OAuthCallbackInput, OAuthCallbackResult, OAuthOptions, OAuthProfile, OAuthProvider } from "../../src/oauth/index.js";
 import { startFakeProvider, type CodeOptions, type FakeProvider } from "./fake-provider.js";
+import { signUpOk } from "../core/helpers.js";
 
 const REDIRECT = "https://app.test/auth/callback";
 const PW = "correct horse battery";
@@ -176,7 +177,7 @@ describe("handleCallback: sign-in and sign-up", () => {
 describe("account linking by email", () => {
   it("links to an existing verified-email user", async () => {
     const s = setup();
-    const u = await s.auth.signUp({ email: "alice@example.com", password: PW });
+    const u = await signUpOk(s.auth.signUp({ email: "alice@example.com", password: PW }));
     await s.adapter.updateUser(u.user.id, { emailVerifiedAt: new Date() });
     const r = await s.login({ claims: alice });
     expect(r.isNewUser).toBe(false);
@@ -187,7 +188,7 @@ describe("account linking by email", () => {
   });
   it("pre-hijack defence: unverified password registration loses its password and sessions on link", async () => {
     const s = setup();
-    const squatter = await s.auth.signUp({ email: "alice@example.com", password: PW });
+    const squatter = await signUpOk(s.auth.signUp({ email: "alice@example.com", password: PW }));
     const r = await s.login({ claims: alice });
     expect(r.user.id).toBe(squatter.user.id);
     expect(r.user.emailVerifiedAt).not.toBeNull();
@@ -198,18 +199,18 @@ describe("account linking by email", () => {
   });
   it("denies linking on an unverified provider email", async () => {
     const s = setup();
-    await s.auth.signUp({ email: "alice@example.com", password: PW });
+    await signUpOk(s.auth.signUp({ email: "alice@example.com", password: PW }));
     expect(await code(s.login({ claims: { ...alice, email_verified: false } }))).toBe("ACCOUNT_LINK_DENIED");
     expect(await s.adapter.getAccount("default", "fake", "g-1")).toBeNull();
   });
   it('accountLinking "never" denies even verified emails', async () => {
     const s = setup({ accountLinking: "never" });
-    await s.auth.signUp({ email: "alice@example.com", password: PW });
+    await signUpOk(s.auth.signUp({ email: "alice@example.com", password: PW }));
     expect(await code(s.login({ claims: alice }))).toBe("ACCOUNT_LINK_DENIED");
   });
   it("does not link to a disabled user", async () => {
     const s = setup();
-    const u = await s.auth.signUp({ email: "alice@example.com", password: PW });
+    const u = await signUpOk(s.auth.signUp({ email: "alice@example.com", password: PW }));
     await s.adapter.updateUser(u.user.id, { disabledAt: new Date() });
     expect(await code(s.login({ claims: alice }))).toBe("USER_DISABLED");
   });
@@ -452,8 +453,8 @@ describe("token encryption at rest", () => {
 describe("linkAccount / unlinkAccount", () => {
   it("links to a signed-in user, idempotently, and denies other users' identities", async () => {
     const s = setup();
-    const u = await s.auth.signUp({ email: "u@example.com", password: PW });
-    const v = await s.auth.signUp({ email: "v@example.com", password: PW });
+    const u = await signUpOk(s.auth.signUp({ email: "u@example.com", password: PW }));
+    const v = await signUpOk(s.auth.signUp({ email: "v@example.com", password: PW }));
     const profile = await s.oauth.linkAccount(u.user.id, "fake", (await s.begin("fake", { claims: { ...alice, email: "other@example.com" } })).input);
     expect(profile.id).toBe("g-1");
     expect((await s.adapter.listAccountsByUser(u.user.id)).map((a) => a.provider)).toEqual(["fake"]);
@@ -468,7 +469,7 @@ describe("linkAccount / unlinkAccount", () => {
   });
   it("validates the callback when linking", async () => {
     const s = setup();
-    const u = await s.auth.signUp({ email: "u@example.com", password: PW });
+    const u = await signUpOk(s.auth.signUp({ email: "u@example.com", password: PW }));
     const b = await s.begin("fake", { claims: alice });
     expect(await code(s.oauth.linkAccount(u.user.id, "fake", { ...b.input, expectedState: "bad" }))).toBe("OAUTH_ERROR");
     expect(await s.adapter.listAccountsByUser(u.user.id)).toHaveLength(0);
@@ -481,7 +482,7 @@ describe("linkAccount / unlinkAccount", () => {
   });
   it("unlink works when the user has a password", async () => {
     const s = setup();
-    const u = await s.auth.signUp({ email: "u@example.com", password: PW });
+    const u = await signUpOk(s.auth.signUp({ email: "u@example.com", password: PW }));
     await s.oauth.linkAccount(u.user.id, "fake", (await s.begin("fake", { claims: alice })).input);
     await s.oauth.unlinkAccount(u.user.id, "fake");
     expect(await s.adapter.listAccountsByUser(u.user.id)).toHaveLength(0);
@@ -535,7 +536,7 @@ describe("github (oauth2)", () => {
   });
   it("links by the primary verified email", async () => {
     const s = ghSetup();
-    const u = await s.auth.signUp({ email: "octo@example.com", password: PW });
+    const u = await signUpOk(s.auth.signUp({ email: "octo@example.com", password: PW }));
     await s.adapter.updateUser(u.user.id, { emailVerifiedAt: new Date() });
     expect((await s.ghLogin({ github: { emails } })).user.id).toBe(u.user.id);
   });
@@ -546,7 +547,7 @@ describe("github (oauth2)", () => {
     expect(r.profile).toMatchObject({ email: "public@example.com", emailVerified: false });
     expect(r.user.emailVerifiedAt).toBeNull();
     const s2 = ghSetup();
-    await s2.auth.signUp({ email: "public@example.com", password: PW });
+    await signUpOk(s2.auth.signUp({ email: "public@example.com", password: PW }));
     expect(await code(s2.ghLogin({ github: { user: { email: "public@example.com" }, emails: unverified } }))).toBe("ACCOUNT_LINK_DENIED");
   });
   it("without any usable email the sign-up is rejected", async () => {
@@ -669,7 +670,7 @@ describe("tenants, MFA and events", () => {
 
   it("does not link to a same-email user of another tenant", async () => {
     const s = await tenantSetup();
-    const u = await s.auth.signUp({ email: "alice@example.com", password: PW });
+    const u = await signUpOk(s.auth.signUp({ email: "alice@example.com", password: PW }));
     await s.adapter.updateUser(u.user.id, { emailVerifiedAt: new Date() });
     const b = await done(s.run(s.oauthAcme, alice));
     expect(b.isNewUser).toBe(true);
@@ -702,7 +703,7 @@ describe("tenants, MFA and events", () => {
 
   it("pre-hijack defence also removes MFA factors and passkeys of the unverified registrant", async () => {
     const s = await tenantSetup();
-    const squatter = await s.auth.signUp({ email: "alice@example.com", password: PW });
+    const squatter = await signUpOk(s.auth.signUp({ email: "alice@example.com", password: PW }));
     await s.adapter.updateUser(squatter.user.id, { mfaEnabled: true });
     const now = new Date();
     await s.adapter.createMfaFactor({ id: "f1", userId: squatter.user.id, type: "totp", secret: "x", label: null, confirmedAt: now, lastUsedStep: null, createdAt: now });
@@ -846,7 +847,7 @@ describe("enforceSso", () => {
 
   it("a verified email matching an unverified user is refused without scrubbing or linking", async () => {
     const s = await enforcedSetup();
-    const squatter = await s.acme.signUp({ email: "bob@acme.com", password: PW });
+    const squatter = await signUpOk(s.acme.signUp({ email: "bob@acme.com", password: PW }));
     await s.enforce();
     expect((await refused(s.run(bob))).code).toBe("SSO_REQUIRED");
     const after = await s.adapter.getUserById(squatter.user.id);

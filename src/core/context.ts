@@ -19,7 +19,7 @@ import { AuthloomError } from "../errors.js";
 import type { AuthMethod, PublicUser, RefreshToken, RequestContext, User } from "../types.js";
 import { defaultTenantSettings } from "../settings.js";
 import { generateId, randomToken, sha256Hex } from "./crypto.js";
-import { assertSsoNotRequired } from "./org.js";
+import { assertSsoNotRequired, verificationRequired } from "./org.js";
 import { createJwtService, type JwtService } from "./jwt.js";
 import { DEFAULT_LIMITS, memoryRateLimiter } from "./rate-limit.js";
 
@@ -64,6 +64,8 @@ export interface AuthloomInternals {
    * A no-op when the limiter has no `peek`.
    */
   rateLimitPeek(action: RateLimitAction, keys: Array<string | null>, tenantId: string): Promise<void>;
+  /** Runs a mail hook without awaiting it, so the response time does not depend on whether the account exists. Failures are logged. */
+  sendDetached(label: string, send: () => unknown): void;
   /** Lazily built JWT service; rejects with CONFIG_ERROR when `jwt` is not configured or invalid. */
   jwtService(): Promise<JwtService>;
   /** Issuer for a tenant's tokens: the base issuer for the default tenant, `${issuer}/t/${id}` otherwise. Null without jwt config. */
@@ -148,6 +150,15 @@ export function createInternals(config: AuthloomConfig): AuthloomInternals {
       }
     },
 
+    sendDetached(label, send) {
+      const warn = (err: unknown) => console.warn(`[authloom] ${label} failed:`, err);
+      try {
+        Promise.resolve(send()).catch(warn);
+      } catch (err) {
+        warn(err);
+      }
+    },
+
     async jwtService() {
       if (!jwtPromise) throw new AuthloomError("CONFIG_ERROR", "Token mode requires the `jwt` config option");
       return jwtPromise;
@@ -211,6 +222,8 @@ export function createInternals(config: AuthloomConfig): AuthloomInternals {
       const user = await adapter.getUserById(userId);
       if (!user || user.tenantId !== tenantId) throw new AuthloomError("USER_NOT_FOUND", "User not found");
       if (user.disabledAt) throw new AuthloomError("USER_DISABLED", "Account disabled");
+      // Every sign-in path ends here, so an unproven address cannot get in through a path that skips the password check.
+      if (!user.emailVerifiedAt && (await verificationRequired(self, tenantId))) throw new AuthloomError("EMAIL_NOT_VERIFIED", "Email not verified");
       await assertSsoNotRequired(self, tenantId, user.email, amr); // before the MFA gate: no challenge for a blocked user
       if (user.mfaEnabled && !amr.includes("hwk")) {
         const mfaToken = randomToken();

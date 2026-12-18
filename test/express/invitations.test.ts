@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { memoryAdapter } from "../../src/adapters/memory/index.js";
 import { createAuthloom, generateKeyPairPem } from "../../src/index.js";
 import { authloomExpress } from "../../src/express/index.js";
+import { signUpOk } from "../core/helpers.js";
 
 const SECRET = "s".repeat(40);
 const PW = "correct horse battery";
@@ -52,7 +53,7 @@ describe("POST /auth/invitations/accept", () => {
   it("gives 200 for an existing user, 400 for a missing token or weak password, 401 in the wrong tenant", async () => {
     const { auth, app, sent } = await setup();
     const acme = auth.tenant("acme");
-    await acme.signUp({ email: "have@acme.com", password: PW });
+    await signUpOk(acme.signUp({ email: "have@acme.com", password: PW }));
     await acme.invitations.create({ email: "have@acme.com" });
     await acme.invitations.create({ email: "weak@acme.com" });
     const wrongTenant = await request(app).post("/auth/invitations/accept").send({ token: sent[0]!.token }); // default tenant
@@ -65,6 +66,20 @@ describe("POST /auth/invitations/accept", () => {
     expect(ok.status).toBe(200);
     expect(ok.body.created).toBe(false);
     expect(cookieOf(ok)).not.toBe("");
+  });
+});
+
+describe("POST /auth/invitations/accept: existing verified user", () => {
+  it("joins but gets no cookie: the link is not a sign-in link", async () => {
+    const { auth, app, sent } = await setup();
+    const acme = auth.tenant("acme");
+    const u = await signUpOk(acme.signUp({ email: "have@acme.com", password: PW }));
+    await auth.adapter.updateUser(u.user.id, { emailVerifiedAt: new Date() });
+    await acme.invitations.create({ email: "have@acme.com" });
+    const res = await request(app).post("/auth/invitations/accept").set("x-tenant", "acme").send({ token: sent[0]!.token });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ created: false, signInRequired: true, user: { id: u.user.id } });
+    expect(cookieOf(res)).toBe("");
   });
 });
 

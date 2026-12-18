@@ -3,7 +3,7 @@ import type { AuthloomEvent, PublicSsoConnection, SsoCallbackResult } from "../.
 import { sha256Hex } from "../../src/core/crypto.js";
 import { createSecretBox } from "../../src/core/secret-box.js";
 import { startFakeProvider, type CodeOptions, type FakeProvider } from "../oauth/fake-provider.js";
-import { code, PW, setup as baseSetup } from "../core/helpers.js";
+import { code, PW, setup as baseSetup, signUpOk } from "../core/helpers.js";
 import { base32Decode, hotp, totpStep } from "../../src/core/totp.js";
 import { SoftAuthenticator, userHandleFor } from "../core/webauthn-fixtures.js";
 
@@ -340,7 +340,7 @@ describe("login: just-in-time provisioning", () => {
 describe("login: linking an existing user", () => {
   it("links to a verified user by email when the IdP verified it, and keeps their password", async () => {
     const { acme, connect, login, adapter } = await setup();
-    const u = await acme.signUp({ email: "have@acme.com", password: PW });
+    const u = await signUpOk(acme.signUp({ email: "have@acme.com", password: PW }));
     await adapter.updateUser(u.user.id, { emailVerifiedAt: new Date() });
     const c = await connect();
     const r = await login("acme", c.id, ident("HAVE@acme.com", "link-1"));
@@ -352,7 +352,7 @@ describe("login: linking an existing user", () => {
 
   it("refuses to link when the IdP did not verify the email", async () => {
     const { acme, connect, loginRaw, adapter } = await setup();
-    const u = await acme.signUp({ email: "have@acme.com", password: PW });
+    const u = await signUpOk(acme.signUp({ email: "have@acme.com", password: PW }));
     await adapter.updateUser(u.user.id, { emailVerifiedAt: new Date() });
     const c = await connect();
     expect(await code(loginRaw("acme", c.id, ident("have@acme.com", "x", { email_verified: false })))).toBe("ACCOUNT_LINK_DENIED");
@@ -362,7 +362,7 @@ describe("login: linking an existing user", () => {
 
   it("refuses an unverified existing user at an unverified domain: the IdP cannot vouch for an address the tenant does not own", async () => {
     const { acme, connect, loginRaw, adapter } = await setup();
-    const u = await acme.signUp({ email: "squat@acme.com", password: PW });
+    const u = await signUpOk(acme.signUp({ email: "squat@acme.com", password: PW }));
     const c = await connect();
     expect(await code(loginRaw("acme", c.id, ident("squat@acme.com", "s1")))).toBe("ACCOUNT_LINK_DENIED");
     const row = (await adapter.getUserById(u.user.id))!;
@@ -373,7 +373,7 @@ describe("login: linking an existing user", () => {
   it("links an unverified user at a verified domain and scrubs what a squatter set up first", async () => {
     const { acme, connect, login, adapter, verifyDomain } = await setup();
     await verifyDomain("acme", "acme.com");
-    const squatter = await acme.signUp({ email: "victim@acme.com", password: PW });
+    const squatter = await signUpOk(acme.signUp({ email: "victim@acme.com", password: PW }));
     const old = squatter.sessionToken;
     await adapter.createMfaFactor({ id: "f1", userId: squatter.user.id, type: "totp", secret: "x", label: null, confirmedAt: new Date(), lastUsedStep: null, createdAt: new Date() });
     await adapter.createAccount({ id: "pre", userId: squatter.user.id, tenantId: "acme", provider: "github", providerAccountId: "attacker", accessToken: null, refreshToken: null, expiresAt: null, scope: null, createdAt: new Date() });
@@ -406,7 +406,7 @@ describe("tenant isolation", () => {
     const { acme, globex, connect, login, begin, adapter } = await setup();
     const a = await connect("acme");
     const g = await connect("globex");
-    const gUser = await globex.signUp({ email: "same@corp.com", password: PW });
+    const gUser = await signUpOk(globex.signUp({ email: "same@corp.com", password: PW }));
     await adapter.updateUser(gUser.user.id, { emailVerifiedAt: new Date() });
     // Tenant B's connection id on tenant A's API and vice versa.
     expect(await code(acme.sso.authorizationUrl(g.id, { redirectUri: REDIRECT }))).toBe("SSO_CONNECTION_NOT_FOUND");
@@ -528,7 +528,7 @@ describe("enforceSso", () => {
     await s.verifyDomain("acme", "acme.com");
     const c = await s.connect();
     // Existing password user, created before enforcement.
-    const u = await s.acme.signUp({ email: "old@acme.com", password: PW });
+    const u = await signUpOk(s.acme.signUp({ email: "old@acme.com", password: PW }));
     await s.adapter.updateUser(u.user.id, { emailVerifiedAt: new Date() });
     await s.auth.tenants.updateSettings("acme", { enforceSso: true });
     return { ...s, c, u };
@@ -542,14 +542,14 @@ describe("enforceSso", () => {
       expect((await sso(acme.signIn({ email, password: "wrong password" }))).code).toBe("SSO_REQUIRED");
     }
     // Other domains are unaffected.
-    await acme.signUp({ email: "free@other.com", password: PW });
+    await signUpOk(acme.signUp({ email: "free@other.com", password: PW }));
     expect((await sso(acme.signIn({ email: "free@other.com", password: PW }))).code).toBe("ok");
   });
 
   it("password sign-up is refused for those domains and allowed elsewhere", async () => {
     const { acme, c } = await enforced();
-    expect(await sso(acme.signUp({ email: "new@acme.com", password: PW }))).toEqual({ code: "SSO_REQUIRED", details: { connectionId: c.id } });
-    expect((await sso(acme.signUp({ email: "new@other.com", password: PW }))).code).toBe("ok");
+    expect(await sso(signUpOk(acme.signUp({ email: "new@acme.com", password: PW })))).toEqual({ code: "SSO_REQUIRED", details: { connectionId: c.id } });
+    expect((await sso(signUpOk(acme.signUp({ email: "new@other.com", password: PW })))).code).toBe("ok");
   });
 
   it("magic links: the request silently no-ops for those domains and still works elsewhere", async () => {
@@ -557,7 +557,7 @@ describe("enforceSso", () => {
     await acme.magicLinks.request("old@acme.com");
     await acme.magicLinks.request("fresh@acme.com");
     expect(magic).toEqual([]);
-    await acme.signUp({ email: "x@other.com", password: PW });
+    await signUpOk(acme.signUp({ email: "x@other.com", password: PW }));
     await acme.magicLinks.request("x@other.com");
     expect(magic.map((m) => m.email)).toEqual(["x@other.com"]);
   });
@@ -566,7 +566,7 @@ describe("enforceSso", () => {
     const s = await setup();
     await s.verifyDomain("acme", "acme.com");
     const c = await s.connect();
-    const u = await s.acme.signUp({ email: "early@acme.com", password: PW });
+    const u = await signUpOk(s.acme.signUp({ email: "early@acme.com", password: PW }));
     await s.adapter.updateUser(u.user.id, { emailVerifiedAt: new Date() });
     await s.acme.magicLinks.request("early@acme.com");
     await s.acme.requestPasswordReset("early@acme.com");
@@ -603,7 +603,9 @@ describe("enforceSso", () => {
     const { acme, invites, c, adapter, u } = await enforced();
     const before = (await adapter.listSessionsByUser(u.user.id)).length; // the pre-enforcement sign-up session
     await acme.invitations.create({ email: "old@acme.com", roles: ["member"] });
-    expect(await sso(acme.invitations.accept(invites.at(-1)!.token))).toEqual({ code: "SSO_REQUIRED", details: { connectionId: c.id } });
+    // Joining works, but the invitation link is no sign-in link: the user signs in afterwards, and that is where SSO is demanded.
+    expect(await acme.invitations.accept(invites.at(-1)!.token)).toMatchObject({ signInRequired: true, created: false });
+    expect(await sso(acme.signIn({ email: "old@acme.com", password: PW }))).toEqual({ code: "SSO_REQUIRED", details: { connectionId: c.id } });
     expect(await adapter.listSessionsByUser(u.user.id)).toHaveLength(before);
     expect(await acme.rbac.getUserRoles(u.user.id)).toEqual(["member"]);
     // The pre-existing non-SSO session is not honoured under enforcement (it ends on next use).
@@ -614,7 +616,7 @@ describe("enforceSso", () => {
     const s = await setup();
     await s.verifyDomain("acme", "acme.com");
     await s.connect();
-    const u = await s.acme.signUp({ email: "old@acme.com", password: PW });
+    const u = await signUpOk(s.acme.signUp({ email: "old@acme.com", password: PW }));
     await s.adapter.updateUser(u.user.id, { emailVerifiedAt: new Date() });
     expect(await s.acme.validateSession(u.sessionToken)).not.toBeNull();
     await s.auth.tenants.updateSettings("acme", { enforceSso: true });
@@ -628,7 +630,7 @@ describe("enforceSso", () => {
     const s = await setup();
     await s.verifyDomain("acme", "acme.com");
     const c = await s.connect();
-    const u = await s.acme.signUp({ email: "old@acme.com", password: PW });
+    const u = await signUpOk(s.acme.signUp({ email: "old@acme.com", password: PW }));
     await s.adapter.updateUser(u.user.id, { emailVerifiedAt: new Date() });
     const pair = await s.acme.issueTokens(u.user.id, undefined, { amr: ["pwd"] });
     await s.auth.tenants.updateSettings("acme", { enforceSso: true });
@@ -649,7 +651,7 @@ describe("enforceSso", () => {
     const s = await setup({ secret: "sso-test-secret-0123456789abcdef-xyz" });
     await s.verifyDomain("acme", "acme.com");
     await s.connect();
-    const u = await s.acme.signUp({ email: "old@acme.com", password: PW });
+    const u = await signUpOk(s.acme.signUp({ email: "old@acme.com", password: PW }));
     await s.adapter.updateUser(u.user.id, { emailVerifiedAt: new Date() });
     const enr = await s.acme.mfa.enrollTotp(u.user.id);
     await s.acme.mfa.confirmTotp(u.user.id, enr.factorId, hotp(base32Decode(enr.secret), totpStep(s.clock.now())));
@@ -665,11 +667,11 @@ describe("enforceSso", () => {
     const s = await setup({ webauthn: { rpId: "example.com", rpName: "Example", origins: ["https://app.example.com"] } });
     await s.verifyDomain("acme", "acme.com");
     const c = await s.connect();
-    const u = await s.acme.signUp({ email: "old@acme.com", password: PW });
+    const u = await signUpOk(s.acme.signUp({ email: "old@acme.com", password: PW }));
+    await s.adapter.updateUser(u.user.id, { emailVerifiedAt: new Date() });
     const dev = new SoftAuthenticator();
     const reg = await s.acme.passkeys.startRegistration(u.user.id);
     await s.acme.passkeys.finishRegistration(u.user.id, reg.challengeId, dev.register(reg.options) as never, {});
-    await s.adapter.updateUser(u.user.id, { emailVerifiedAt: new Date() });
     await s.auth.tenants.updateSettings("acme", { enforceSso: true });
     const a = await s.acme.passkeys.startAuthentication({});
     expect(await sso(s.acme.passkeys.finishAuthentication(a.challengeId, dev.authenticate(a.options, userHandleFor(u.user.id)) as never))).toEqual({
@@ -693,8 +695,8 @@ describe("enforceSso", () => {
   it("existing sessions stay valid for other domains and while no connection is enabled", async () => {
     const s = await setup();
     await s.verifyDomain("acme", "acme.com");
-    const a = await s.acme.signUp({ email: "a@acme.com", password: PW });
-    const o = await s.acme.signUp({ email: "o@other.com", password: PW });
+    const a = await signUpOk(s.acme.signUp({ email: "a@acme.com", password: PW }));
+    const o = await signUpOk(s.acme.signUp({ email: "o@other.com", password: PW }));
     await s.auth.tenants.updateSettings("acme", { enforceSso: true });
     expect(await s.acme.validateSession(a.sessionToken)).not.toBeNull(); // no connection: no lock-out
     await s.connect();
@@ -705,7 +707,7 @@ describe("enforceSso", () => {
   it("is not enforced without an enabled connection, for unverified domains, or for another tenant's domain", async () => {
     const s = await setup();
     await s.verifyDomain("acme", "acme.com");
-    await s.acme.signUp({ email: "a@acme.com", password: PW });
+    await signUpOk(s.acme.signUp({ email: "a@acme.com", password: PW }));
     await s.auth.tenants.updateSettings("acme", { enforceSso: true });
     expect((await sso(s.acme.signIn({ email: "a@acme.com", password: PW }))).code).toBe("ok"); // no connection yet: no lock-out
     const c = await s.connect();
@@ -718,7 +720,7 @@ describe("enforceSso", () => {
     // globex enforces too but acme.com belongs to acme: globex's connection does not capture acme.com addresses.
     await s.connect("globex");
     await s.auth.tenants.updateSettings("globex", { enforceSso: true });
-    await s.globex.signUp({ email: "g@acme.com", password: PW });
+    await signUpOk(s.globex.signUp({ email: "g@acme.com", password: PW }));
     expect((await sso(s.globex.signIn({ email: "g@acme.com", password: PW }))).code).toBe("ok");
   });
 

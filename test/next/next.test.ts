@@ -7,6 +7,7 @@ import type { AuthloomNextOptions } from "../../src/next/index.js";
 import type { OAuth } from "../../src/oauth/types.js";
 import type { AuthorizeResult } from "../../src/provider/types.js";
 import { fakeProvider } from "./fakes.js";
+import { signUpOk } from "../core/helpers.js";
 
 const SECRET = "s".repeat(40);
 const PW = "correct horse battery";
@@ -223,7 +224,7 @@ describe("OAuth client routes", () => {
       async handleCallback(provider, input) {
         calls.push({ provider, input });
         if (input.callbackUrl.toString().includes("error=")) throw new AuthloomError("OAUTH_ERROR", "secret detail");
-        const u = await auth.signUp({ email: "o@b.co", password: PW });
+        const u = await signUpOk(auth.signUp({ email: "o@b.co", password: PW }));
         const profile = { id: "1", email: "o@b.co", emailVerified: true, name: null, image: null, raw: {} };
         if (mfa) return { mfaRequired: true, mfaToken: "mfa-tok", userId: u.user.id, methods: ["totp"], expiresAt: new Date(), isNewUser: false, profile };
         return { ...u, mfaRequired: false, isNewUser: true, profile };
