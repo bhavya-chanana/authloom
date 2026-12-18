@@ -1,4 +1,5 @@
 import { createServer, type Server } from "node:http";
+import { brotliCompressSync, deflateSync, gzipSync } from "node:zlib";
 import { createServer as createNetServer, type AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createSafeFetch } from "../../src/oauth/safe-fetch.js";
@@ -11,6 +12,12 @@ beforeAll(async () => {
     hits++;
     if (req.url === "/redirect") return void res.writeHead(302, { location: "http://127.0.0.1/x" }).end();
     if (req.url === "/big") return void res.end("x".repeat(2 * 1024 * 1024));
+    const json = Buffer.from(JSON.stringify({ ok: true }));
+    if (req.url === "/gzip") return void res.writeHead(200, { "content-encoding": "gzip", "content-type": "application/json" }).end(gzipSync(json));
+    if (req.url === "/br") return void res.writeHead(200, { "content-encoding": "br", "content-type": "application/json" }).end(brotliCompressSync(json));
+    if (req.url === "/deflate") return void res.writeHead(200, { "content-encoding": "deflate" }).end(deflateSync(json));
+    if (req.url === "/bomb") return void res.writeHead(200, { "content-encoding": "gzip" }).end(gzipSync(Buffer.alloc(2 * 1024 * 1024)));
+    if (req.url === "/weird") return void res.writeHead(200, { "content-encoding": "compress" }).end(json);
     if (req.url === "/status600") return void res.writeHead(600).end("{}");
     res.end(JSON.stringify({ host: req.headers.host }));
   });
@@ -54,6 +61,21 @@ describe("createSafeFetch", () => {
   it("caps the body size", async () => {
     const f = createSafeFetch({ allowPrivate: true });
     await expect(f(`http://127.0.0.1:${port}/big`)).rejects.toThrow();
+  });
+
+  it("decodes gzip, deflate and br bodies", async () => {
+    const f = createSafeFetch({ allowPrivate: true });
+    for (const p of ["gzip", "br", "deflate"]) {
+      const r = await f(`http://127.0.0.1:${port}/${p}`);
+      expect(r.headers.get("content-encoding")).toBeNull();
+      expect(await r.json()).toEqual({ ok: true });
+    }
+  });
+
+  it("caps the decompressed size and rejects unknown encodings", async () => {
+    const f = createSafeFetch({ allowPrivate: true });
+    await expect(f(`http://127.0.0.1:${port}/bomb`)).rejects.toThrow(/Response too large/);
+    await expect(f(`http://127.0.0.1:${port}/weird`)).rejects.toThrow(/Unsupported content encoding/);
   });
 
   it("rejects a protocol upgrade instead of hanging", async () => {

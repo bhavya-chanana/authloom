@@ -7,6 +7,7 @@ import { lookup } from "node:dns/promises";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { BlockList, isIP } from "node:net";
+import { brotliDecompressSync, gunzipSync, inflateRawSync, inflateSync } from "node:zlib";
 import { AuthloomError } from "../errors.js";
 
 const TIMEOUT_MS = 10_000;
@@ -44,6 +45,36 @@ function blocked(addr: string): boolean {
 const refuse = (): AuthloomError =>
   new AuthloomError("OAUTH_ERROR", "Refusing to contact a private or loopback address; set sso.allowPrivateNetwork to allow an on-prem identity provider");
 
+/** Decompress a response body, capping the DECOMPRESSED size at MAX_BODY (zlib stops allocating at the cap). */
+function decode(body: Buffer, encoding: string | undefined): Buffer {
+  const enc = (encoding ?? "identity").trim().toLowerCase();
+  const opts = { maxOutputLength: MAX_BODY };
+  try {
+    switch (enc) {
+      case "":
+      case "identity":
+        return body;
+      case "gzip":
+      case "x-gzip":
+        return gunzipSync(body, opts);
+      case "br":
+        return brotliDecompressSync(body, opts);
+      case "deflate":
+        // Servers disagree on whether "deflate" is zlib-wrapped or raw.
+        try {
+          return inflateSync(body, opts);
+        } catch (e) {
+          if ((e as { code?: string }).code === "ERR_BUFFER_TOO_LARGE") throw e;
+          return inflateRawSync(body, opts);
+        }
+    }
+  } catch (e) {
+    if ((e as { code?: string }).code === "ERR_BUFFER_TOO_LARGE") throw new AuthloomError("OAUTH_ERROR", "Response too large");
+    throw new AuthloomError("OAUTH_ERROR", "Invalid response from identity provider");
+  }
+  throw new AuthloomError("OAUTH_ERROR", "Unsupported content encoding");
+}
+
 export function createSafeFetch(opts: { allowPrivate: boolean }): typeof fetch {
   return async (input, init) => {
     const req = input instanceof Request ? input : null;
@@ -61,6 +92,7 @@ export function createSafeFetch(opts: { allowPrivate: boolean }): typeof fetch {
     const body = b == null ? null : typeof b === "string" || b instanceof Uint8Array ? b : b instanceof URLSearchParams ? b.toString() : null;
     if (b instanceof URLSearchParams && !headers.has("content-type")) headers.set("content-type", "application/x-www-form-urlencoded;charset=UTF-8");
     if (b != null && body === null) throw new AuthloomError("OAUTH_ERROR", "Unsupported request body");
+    if (!headers.has("accept-encoding")) headers.set("accept-encoding", "gzip, deflate, br");
     if (body !== null) headers.set("content-length", String(Buffer.byteLength(body)));
 
     return new Promise<Response>((resolve, reject) => {
@@ -97,12 +129,20 @@ export function createSafeFetch(opts: { allowPrivate: boolean }): typeof fetch {
         res.on("error", fail);
         res.on("end", () => {
           clearTimeout(timer);
+          let payload: Buffer;
+          try {
+            payload = decode(Buffer.concat(chunks), res.headers["content-encoding"]);
+          } catch (e) {
+            return reject(e);
+          }
           // An IdP can send a status or header fetch cannot represent; fail this request, never the process.
           try {
             const h = new Headers();
             for (const [k, v] of Object.entries(res.headers)) for (const x of Array.isArray(v) ? v : v === undefined ? [] : [v]) h.append(k, x);
+            h.delete("content-encoding"); // the body is decoded now, so these no longer describe it
+            h.delete("content-length");
             const status = res.statusCode ?? 502;
-            resolve(new Response([204, 205, 304].includes(status) ? null : Buffer.concat(chunks), { status, headers: h }));
+            resolve(new Response([204, 205, 304].includes(status) ? null : payload, { status, headers: h }));
           } catch {
             reject(new AuthloomError("OAUTH_ERROR", "Invalid response from identity provider"));
           }
