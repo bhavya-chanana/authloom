@@ -112,8 +112,8 @@ export function createSafeFetch(opts: { allowPrivate: boolean }): typeof fetch {
       const r = send(url, {
         method,
         headers: Object.fromEntries(headers),
-        // Connect to the address that was checked; the URL host still drives Host and TLS server name.
-        lookup: (_h, o, cb) => (o && (o as { all?: boolean }).all ? (cb as never as (e: null, a: unknown) => void)(null, [target]) : cb(null, target.address, target.family)),
+        // Connect only to addresses that were checked (all of them, so Node can fall back between them); the URL host still drives Host and TLS server name.
+        lookup: (_h, o, cb) => (o && (o as { all?: boolean }).all ? (cb as never as (e: null, a: unknown) => void)(null, addrs) : cb(null, target.address, target.family)),
       });
       // Settle the promise directly: after some outcomes (e.g. an upgrade) the request emits nothing more.
       const fail = (e: unknown) => (clearTimeout(timer), reject(e));
