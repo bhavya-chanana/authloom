@@ -86,6 +86,11 @@ export interface JwtSigningKey {
    * key's alg signs, so keys of different algs can be rotated into each other.
    */
   alg?: "ES256" | "EdDSA" | "ML-DSA-44" | "ML-DSA-65" | "ML-DSA-87" | "RS256";
+  /**
+   * Verify-only keys: stop trusting and publishing this key after this time (Date or ISO string). Set it to the
+   * rotation time plus the longest token lifetime (ID and access tokens). Not allowed on the active key.
+   */
+  verifyUntil?: Date | string;
 }
 
 /**

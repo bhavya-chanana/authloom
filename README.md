@@ -285,6 +285,7 @@ const rs = createResourceServer({
   issuer: "https://auth.example.com", // or an array, e.g. for per-tenant issuers
   audience: "api",
   jwksUri: "https://auth.example.com/.well-known/jwks.json", // or jwks: { keys } for a static key set
+  // algorithms: ["ML-DSA-65"], // optional: pin accepted algs (e.g. post-quantum only)
 });
 
 // Express
@@ -316,6 +317,8 @@ jwt: {
   ],
 }
 ```
+
+A retired verify-only key can carry `verifyUntil` (a Date or ISO string): after it the key is no longer trusted or published. ES256 is the default; for ML-DSA set `jwt.alg: "ML-DSA-65"` (Node.js 24.7+) and see the migration guide in `docs/onboarding.md`.
 
 Rotate in four steps: (1) add the new key as `verify-only` and deploy, so the JWKS publishes it; (2) wait for JWKS caches to refresh (resource servers cache the key set); (3) make the new key `active` and the old one `verify-only`; (4) after the longest token lifetime has passed, remove the old key. `kid` defaults to the key's JWK thumbprint, so you don't need to name keys. The single `privateKeyPem` config keeps working.
 

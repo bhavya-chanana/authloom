@@ -26,6 +26,8 @@ WORKDIR /app
 COPY --from=build --chown=root:root /src/examples/auth-server/node_modules ./node_modules
 COPY --from=build --chown=root:root /src/examples/auth-server/dist ./dist
 COPY --from=build --chown=root:root /src/examples/auth-server/package.json ./
+# No package manager at runtime (the healthcheck and server only need node).
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
 # Non-root, and nothing is written to the file system: it can run with --read-only.
 USER node
 EXPOSE 4000

@@ -59,13 +59,14 @@ Auth server (`examples/auth-server`):
 
 | Variable | Default | |
 | --- | --- | --- |
-| `ISSUER` | `http://localhost:4000` | Public origin; it is the OIDC issuer. Use https in production (cookies then become `Secure`). |
+| `ISSUER` | `http://localhost:4000` | Public origin; it is the OIDC issuer. Must be https when `NODE_ENV=production` (startup fails otherwise); cookies are then `Secure`. |
 | `PORT` | port of `ISSUER` | |
 | `DATABASE` | `./data/auth.db` | SQLite file path, or `memory`. |
 | `DATABASE_URL` | unset | `postgres://...` (add `?sslmode=require` for TLS). Takes precedence over `DATABASE`; migrations run at start-up. |
 | `REDIS_URL` | unset | `redis://` or `rediss://`. Shared rate limiter for several instances; without it the limiter is in memory. |
 | `AUTHLOOM_SECRET` | generated in `data/` | Required when `NODE_ENV=production`. |
 | `AUTHLOOM_PRIVATE_KEY` | generated in `data/` | PEM signing key; required in production. |
+| `JWT_ALG` | `ES256` | Signing algorithm: `ES256` or `ML-DSA-44`/`65`/`87` (post-quantum; needs Node.js 24.7+, which the image has). `AUTHLOOM_PRIVATE_KEY` must be a key of that algorithm; the generated dev key follows it. |
 | `AUDIENCE` | `sample-api` | Audience of access tokens. |
 | `COMPANY_NAME` | `Acme Accounts` | Shown on the pages. |
 | `TRUST_PROXY` | unset | Passed to Express `trust proxy`. |
@@ -77,7 +78,7 @@ Auth server (`examples/auth-server`):
 
 Also: `OUTBOX_DIR` (default `<data dir>/outbox`; where invitation and confirmation links are written when no mail transport is set) and `DEV_DNS_FILE` (development only, see above).
 
-Seed script: `B2C_URL`, `ENV_FILE`, `DEMO_EMAIL`, `DEMO_PASSWORD`, `B2B_URL` (default `http://localhost:3100`), `B2B_ENV_FILE` (default `../b2b-express/.env.local`), `ADMIN_PASSWORD`.
+Seed script (creates demo accounts with fixed passwords, so it refuses `NODE_ENV=production`, and a `DATABASE_URL` unless `SEED_DEMO=1`): `SEED_DEMO`, `B2C_URL`, `ENV_FILE`, `DEMO_EMAIL`, `DEMO_PASSWORD`, `B2B_URL` (default `http://localhost:3100`), `B2B_ENV_FILE` (default `../b2b-express/.env.local`), `ADMIN_PASSWORD`.
 
 B2B app (`examples/b2b-express`, see `.env.example`): `APP_URL`, `AUTH_ISSUER`, `AUTH_AUDIENCE`, `ORGS` (JSON of per-organization client ids and secrets, written by the seed), `SESSION_SECRET` (32+ chars), optional `DATABASE`, `PORT`.
 

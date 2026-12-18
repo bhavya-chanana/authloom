@@ -1660,21 +1660,41 @@ void generateKeyPairPem;
 - Size: an ML-DSA-65 signature is 3,309 bytes, so a JWT is about 4.5 KB or more (ML-DSA-44 about 3.5 KB). Check proxy header limits and anywhere you put tokens in cookies.
 - Relying parties must support the alg. Discovery advertises only the active key's alg, and the ID token has no `at_hash` (OIDC defines none for ML-DSA).
 
-Rotate from ES256 with per-key `alg`, using the same four steps as above:
+**Start with ML-DSA only.** One setting, no ES256 key anywhere:
 
 ```ts
-// Mint with: generateKeyPairPem("ML-DSA-65").privateKeyPem
+import { createAuthloom, generateKeyPairPem } from "authloom";
+
+// Mint once and store it as a secret: generateKeyPairPem("ML-DSA-65").privateKeyPem
+createAuthloom({ adapter, jwt: { issuer, audience, alg: "ML-DSA-65", privateKeyPem: process.env.AUTHLOOM_PRIVATE_KEY! } });
+```
+
+The JWKS, the OIDC discovery document (`id_token_signing_alg_values_supported`) and every token then use that alg. The shipped auth-server takes it from the `JWT_ALG` environment variable. Pin your resource servers to it, so a token of any other alg is refused even if the JWKS lists such a key:
+
+```ts
+createResourceServer({ issuer, audience, jwksUri, algorithms: ["ML-DSA-65"] });
+```
+
+**Migrate from ES256 to ML-DSA without signing anyone out.** Use `jwt.keys` and `verifyUntil`:
+
+1. Check that every relying party and resource server can verify ML-DSA, and that your runtime is Node.js 24.7 or later.
+2. Add an ML-DSA key as `active` and move the ES256 key to `verify-only` with `verifyUntil` set to now plus the longest token lifetime (access and ID tokens, plus JWKS cache time), then deploy. New tokens are ML-DSA; tokens already issued still verify.
+3. After `verifyUntil` the ES256 key is no longer trusted and is dropped from the JWKS. Remove it from the config at the next deploy, then pin resource servers with `algorithms: ["ML-DSA-65"]`.
+
+```ts
 keys: [
-  { privateKeyPem: pem("AUTHLOOM_KEY_2026"), alg: "ES256", status: "verify-only" },
+  { privateKeyPem: pem("AUTHLOOM_KEY_2026"), alg: "ES256", status: "verify-only", verifyUntil: "2027-01-15T00:00:00Z" },
   { privateKeyPem: pem("AUTHLOOM_KEY_PQ"), alg: "ML-DSA-65", status: "active" },
 ],
 ```
+
+`verifyUntil` is optional and only allowed on verify-only keys. A classical key that stays published forever keeps tokens forgeable if its private key is ever derived, so set it on every classical key you retire. The library does not log a warning; keep the date in your runbook.
 
 **RS256 is verify-only.** `jwt.alg: "RS256"` is refused. To move off an RSA key, keep it as `{ privateKeyPem, alg: "RS256", status: "verify-only" }` next to a new active ES256 or ML-DSA key, and remove it after the longest token lifetime. Upstream IdPs that sign with RS256 (Google, Microsoft) are still verified.
 
 The rest of authloom's crypto is already fine against quantum attacks: AES-256-GCM, HMAC-SHA256, SHA-256 token hashes and argon2id. Post-quantum key exchange (hybrid X25519MLKEM768) belongs to TLS: set it up on your load balancer or runtime. authloom has no ML-KEM setting.
 
-**KMS (envelope encryption).** Pass `kms` instead of `secret` to encrypt each stored value with its own 256-bit data key that your KMS wraps. `localKms(secret, keyId)` is the reference implementation (no protection beyond the secret itself). Plug in AWS KMS, GCP KMS or Vault Transit through the same interface. The key id is stored with each value and passed back to `unwrapKey`, so you rotate the KMS key by changing `keyId`; old values keep unwrapping.
+**KMS (envelope encryption).** Pass `kms` instead of `secret` to encrypt each stored value with its own 256-bit data key that your KMS wraps. `localKms(secret, keyId)` is the reference implementation (no protection beyond the secret itself). Plug in AWS KMS, GCP KMS or Vault Transit through the same interface. Use a symmetric (AES-256) KMS key for `wrapKey`/`unwrapKey`, not RSA: an RSA-wrapped data key is exposed to harvest-now-decrypt-later. The key id is stored with each value and passed back to `unwrapKey`, so you rotate the KMS key by changing `keyId`; old values keep unwrapping.
 
 ```ts
 // file: lib/kms.ts
