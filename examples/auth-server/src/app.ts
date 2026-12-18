@@ -5,7 +5,7 @@ import type { AuthloomTenant, PublicUser, Session, SignInResult } from "authloom
 import { authloomExpress, authloomScimExpress } from "authloom/express";
 import type { ProviderTenant } from "authloom/provider";
 import { DEFAULT_TENANT, type Config } from "./config.js";
-import { csrf as makeCsrf, parseCookies, safeReturnTo, sameOriginPosts, securityHeaders, signedValue, strings } from "./http.js";
+import { clearCookie, csrf as makeCsrf, parseCookies, safeReturnTo, sameOriginPosts, securityHeaders, signedValue, strings } from "./http.js";
 import type { Services } from "./services.js";
 import * as v from "./views.js";
 import * as o from "./views-org.js";
@@ -59,7 +59,7 @@ export function createApp(config: Config, { auth, provider }: Services): express
   const app = express();
   app.disable("x-powered-by");
   if (config.trustProxy) app.set("trust proxy", /^\d+$/.test(config.trustProxy) ? Number(config.trustProxy) : config.trustProxy);
-  app.use(securityHeaders);
+  app.use(securityHeaders(secureCookies));
 
   // Liveness for load balancers and Docker: 200 when the database answers. Nothing else in the body.
   app.get("/healthz", async (_req, res) => {
@@ -108,7 +108,7 @@ export function createApp(config: Config, { auth, provider }: Services): express
     if (!token) return null;
     const r = await scope(res).auth.validateSession(token);
     if (!r) {
-      res.clearCookie(sessionCookie, { path: "/" });
+      clearCookie(res, sessionCookie, secureCookies);
       return null;
     }
     if (r.extended) setSession(res, token, r.session);
@@ -250,7 +250,7 @@ export function createApp(config: Config, { auth, provider }: Services): express
   pages.post("/sign-out", ...form, async (req, res) => {
     const s = await currentSession(req, res);
     if (s) await scope(res).auth.signOut(s.token);
-    res.clearCookie(sessionCookie, { path: "/" });
+    clearCookie(res, sessionCookie, secureCookies);
     res.redirect(303, `${scope(res).base}/`);
   });
 
@@ -274,7 +274,7 @@ export function createApp(config: Config, { auth, provider }: Services): express
     const sc = scope(res);
     const connectionId = String(req.params.connectionId);
     const data = ssoState.verify(parseCookies(req.headers.cookie)[ssoCookie]) as { tid?: unknown; connectionId?: unknown; state?: unknown; returnTo?: unknown; exp?: unknown } | null;
-    res.clearCookie(ssoCookie, { path: "/" });
+    clearCookie(res, ssoCookie, secureCookies);
     try {
       if (!data || data.tid !== sc.id || data.connectionId !== connectionId || typeof data.exp !== "number" || data.exp < Date.now() || !data.state || typeof data.state !== "object") {
         return html(res, 400, o.orgSignInPage({ ...formCtx(req, res, null), error: "That sign-in expired. Start again." }));
@@ -417,7 +417,7 @@ export function createApp(config: Config, { auth, provider }: Services): express
     const { url } = await sc.provider.endSession({ params: { client_id, post_logout_redirect_uri, state } });
     const s = await currentSession(req, res);
     if (s) await sc.auth.signOut(s.token);
-    res.clearCookie(sessionCookie, { path: "/" });
+    clearCookie(res, sessionCookie, secureCookies);
     res.redirect(303, url ?? `${sc.base}/`);
   });
 

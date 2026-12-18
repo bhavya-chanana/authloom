@@ -84,7 +84,7 @@ Redis runs as an internal container app. Only apps in the same environment can r
 
 ```sh
 az containerapp create -g $RG -n redis --environment $ENV \
-  --image public.ecr.aws/docker/library/redis:7 \
+  --image public.ecr.aws/docker/library/redis:7@sha256:6b645a37f49b0546582468706b32e71a8b7fbb5ba4583d0f9e27a8004716b738 \
   --ingress internal --transport tcp --target-port 6379 --exposed-port 6379 \
   --min-replicas 1 --max-replicas 1 --cpu 0.25 --memory 0.5Gi \
   --secrets redis-password="$REDIS_PASSWORD" --env-vars REDIS_PASSWORD=secretref:redis-password \
