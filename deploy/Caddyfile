@@ -1,12 +1,15 @@
 # Caddy obtains and renews the certificate for AUTH_DOMAIN by itself (Let's Encrypt; its own local CA for "localhost"),
 # redirects http:// to https:// and speaks HTTP/3. It forwards X-Forwarded-For and X-Forwarded-Proto to authloom.
-{$AUTH_DOMAIN} {
-	encode zstd gzip
+{
+	admin off
+}
 
+{$AUTH_DOMAIN} {
+	# No compression: pages reflect input next to a CSRF token (BREACH).
 	header {
 		Strict-Transport-Security "max-age=31536000"
 		X-Content-Type-Options "nosniff"
-		Referrer-Policy "strict-origin-when-cross-origin"
+		Referrer-Policy "no-referrer"
 		-Server
 	}
 

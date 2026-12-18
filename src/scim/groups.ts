@@ -249,6 +249,8 @@ async function emitUpdated(ctx: ScimCtx, role: Role, name: string, r: { renamed:
 
 // ── operations ─────────────────────────────────────────────
 
+const MAX_PAGE_MEMBERS = 5000;
+
 export async function listGroups(ctx: ScimCtx, params: URLSearchParams): Promise<ScimReply> {
   const filter = parseFilter(params.get("filter"), ["displayname", "externalid"]);
   const { startIndex, count } = parsePage(params);
@@ -264,7 +266,14 @@ export async function listGroups(ctx: ScimCtx, params: URLSearchParams): Promise
   } // externalId: groups have none, so nothing matches
   const page = roles.slice(startIndex - 1, startIndex - 1 + count);
   const resources = [];
-  for (const r of page) resources.push(await groupResource(ctx, await loadMembers(ctx, r), withMembers));
+  let members = 0;
+  for (const r of page) {
+    const g = await loadMembers(ctx, r);
+    // shortcut: a per-page member budget (RFC 7644 lets a page be short); add counted paging to remove it.
+    if (withMembers) members += g.memberIds.length;
+    resources.push(await groupResource(ctx, g, withMembers));
+    if (members > MAX_PAGE_MEMBERS) break;
+  }
   return {
     status: 200,
     body: { schemas: [URN.list], totalResults: roles.length, startIndex, itemsPerPage: resources.length, Resources: resources },

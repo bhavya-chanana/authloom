@@ -66,9 +66,9 @@ export async function createServices(config: Config, overrides: ServiceOverrides
     adapter,
     ...(redis ? { rateLimit: { limiter: redisRateLimiter(redis) } } : {}),
     secret: config.secret,
-    jwt: { issuer: config.issuer, audience: config.audience, privateKeyPem: config.privateKeyPem },
+    jwt: { issuer: config.issuer, audience: config.audience, privateKeyPem: config.privateKeyPem, alg: config.jwtAlg },
     // Local development may use an http:// identity provider (the issuer itself is http then); production never does.
-    sso: { allowInsecureRequests: config.issuer.startsWith("http://") },
+    sso: { allowInsecureRequests: config.issuer.startsWith("http://"), allowPrivateNetwork: config.issuer.startsWith("http://") },
     ...(dns ? { dns } : {}),
     hooks: overrides.hooks ?? {
       // Organizations only: the B2C tenant has no email flows in this sample.

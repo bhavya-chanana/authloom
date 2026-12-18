@@ -170,4 +170,36 @@ describe("jwt.keys with per-key alg", () => {
     // a service that only knows the ES256 key rejects ML-DSA tokens
     await expect((await svc([{ privateKeyPem: es }], c)).verify(fresh)).rejects.toMatchObject({ code: "INVALID_TOKEN" });
   });
+
+  describe("verifyUntil (retiring verify-only keys)", () => {
+    const T = 1_700_000_000 + 3600;
+    const until = new Date(T * 1000);
+    it("trusts the retired-by-date key until verifyUntil, then rejects its tokens and drops it from the JWKS", async () => {
+      const c = clock();
+      const old = (await (await svc([{ privateKeyPem: es }], c)).sign("u1")).token;
+      const s = await svc([{ privateKeyPem: es, status: "verify-only", verifyUntil: until }, { privateKeyPem: generateKeyPairPem("ES256").privateKeyPem }], c);
+      expect((await s.verify(old)).sub).toBe("u1");
+      expect((await s.getJwks()).keys).toHaveLength(2);
+      c.advance(3600); // now == verifyUntil
+      const kidA = decodeProtectedHeader(old).kid!;
+      expect(await code(s.verify(old))).toBe("INVALID_TOKEN");
+      expect((await s.getJwks()).keys.map((k) => k.kid)).not.toContain(kidA);
+      expect((await s.getJwks()).keys).toHaveLength(1);
+    });
+    it("accepts a Date or an ISO string, and rejects bad values or an active key with verifyUntil", async () => {
+      expect(await code(svc([{ privateKeyPem: es, status: "verify-only", verifyUntil: until.toISOString() }, { privateKeyPem: generateKeyPairPem("ES256").privateKeyPem }]))).toBe("ok");
+      expect(await code(svc([{ privateKeyPem: es, status: "verify-only", verifyUntil: "nope" }, { privateKeyPem: generateKeyPairPem("ES256").privateKeyPem }]))).toBe("CONFIG_ERROR");
+      expect(await code(svc([{ privateKeyPem: es, verifyUntil: until }]))).toBe("CONFIG_ERROR");
+    });
+    it.skipIf(!mlSupported)("retires an ES256 key after moving to ML-DSA", async () => {
+      const c = clock();
+      const old = (await (await svc([{ privateKeyPem: es }], c)).sign("u1")).token;
+      const ml = generateKeyPairPem("ML-DSA-65").privateKeyPem;
+      const s = await svc([{ privateKeyPem: es, status: "verify-only", verifyUntil: until }, { privateKeyPem: ml, alg: "ML-DSA-65" }], c);
+      expect((await s.verify(old)).sub).toBe("u1");
+      c.advance(3600);
+      expect(await code(s.verify(old))).toBe("INVALID_TOKEN");
+      expect((await s.getJwks()).keys.map((k) => k.alg)).toEqual(["ML-DSA-65"]);
+    });
+  });
 });

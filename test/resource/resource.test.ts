@@ -254,6 +254,56 @@ describe("resource server: remote JWKS", () => {
   });
 });
 
+describe("resource server: algorithms pin", () => {
+  let server: Server;
+  let url = "";
+  beforeEach(async () => {
+    server = createServer((_req, res) => void res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ keys: jwksKeys })));
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/jwks.json`;
+  });
+  afterEach(() => new Promise<void>((r) => server.close(() => r())));
+  let jwksKeys: unknown[] = [];
+
+  async function tokenFor(alg: "ES256" | "EdDSA") {
+    const { publicKey, privateKey } = await generateKeyPair(alg, { extractable: true });
+    const jwk = { ...(await exportJWK(publicKey)), kid: alg, use: "sig" }; // no `alg`: the default list would accept both
+    const now = Math.floor(Date.now() / 1000);
+    const token = await new SignJWT({ client_id: "c" })
+      .setProtectedHeader({ alg, typ: "at+jwt", kid: alg })
+      .setIssuer(ISS).setAudience("api").setSubject("u").setIssuedAt(now).setExpirationTime(now + 600).setJti("j")
+      .sign(privateKey);
+    return { token, jwk };
+  }
+
+  it("with jwksUri, `algorithms` rejects a valid token of another alg from the same JWKS", async () => {
+    const es = await tokenFor("ES256");
+    const ed = await tokenFor("EdDSA");
+    jwksKeys = [es.jwk, ed.jwk];
+    const rs = createResourceServer({ issuer: ISS, audience: "api", jwksUri: url, algorithms: ["EdDSA"] });
+    expect(await code(rs.verify(es.token))).toBe("invalid_token/401");
+    expect((await rs.verify(ed.token)).sub).toBe("u");
+    const open = createResourceServer({ issuer: ISS, audience: "api", jwksUri: url });
+    expect((await open.verify(es.token)).sub).toBe("u"); // default unchanged
+  });
+
+  it("with jwks, `algorithms` narrows the declared algs", async () => {
+    const es = await tokenFor("ES256");
+    const ed = await tokenFor("EdDSA");
+    const rs = createResourceServer({ issuer: ISS, audience: "api", jwks: { keys: [es.jwk, ed.jwk] } as never, algorithms: ["EdDSA"] });
+    expect(await code(rs.verify(es.token))).toBe("invalid_token/401");
+    expect((await rs.verify(ed.token)).sub).toBe("u");
+  });
+
+  it("rejects invalid `algorithms` at construction", async () => {
+    const es = await tokenFor("ES256");
+    const base = { issuer: ISS, audience: "api" };
+    expect(() => createResourceServer({ ...base, jwksUri: url, algorithms: [] })).toThrow(/algorithms/);
+    expect(() => createResourceServer({ ...base, jwksUri: url, algorithms: ["HS256"] })).toThrow(/algorithms/);
+    expect(() => createResourceServer({ ...base, jwks: { keys: [{ ...es.jwk, alg: "ES256" }] } as never, algorithms: ["EdDSA"] })).toThrow(/algorithms/);
+  });
+});
+
 describe("resource server: fromRequest", () => {
   const get = async () => (await rsFor()).fromRequest;
   const req = (authorization?: string) => new Request("https://api.test/x", authorization ? { headers: { authorization } } : {});

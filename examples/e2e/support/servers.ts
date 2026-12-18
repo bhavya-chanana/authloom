@@ -99,7 +99,7 @@ export async function startStack(): Promise<Stack> {
   const idp = `http://localhost:${idpPort}`;
   const app = `http://localhost:${appPort}`;
   const envFile = join(dir, "b2c.env");
-  const authEnv = { ...process.env, ISSUER: idp, PORT: String(idpPort), DATABASE: join(dir, "auth.db"), B2C_URL: app, ENV_FILE: envFile, B2B_ENV_FILE: join(dir, "b2b.env"), NODE_ENV: "test" };
+  const authEnv = { ...process.env, ISSUER: idp, PORT: String(idpPort), DATABASE: join(dir, "auth.db"), B2C_URL: app, ENV_FILE: envFile, B2B_ENV_FILE: join(dir, "b2b.env"), NODE_ENV: "test", SEED_DEMO: "1" };
   const started: ChildProcess[] = [];
   try {
     runTs("src/seed.ts", authEnv);
@@ -187,6 +187,7 @@ export async function startB2bStack(): Promise<B2bStack> {
     OUTBOX_DIR: outboxDir,
     DEV_DNS_FILE: dnsFile,
     NODE_ENV: "test",
+    SEED_DEMO: "1",
   };
   const started: ChildProcess[] = [];
   try {

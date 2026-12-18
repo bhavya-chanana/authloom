@@ -1,4 +1,6 @@
 import { generateKeyPairSync } from "node:crypto";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { createLocalJWKSet, decodeProtectedHeader, jwtVerify } from "jose";
 import { describe, expect, it } from "vitest";
 import { generateKeyPairPem } from "../../src/index.js";
@@ -53,5 +55,38 @@ describe.skipIf(!supported)("provider with an ML-DSA signing key", () => {
     const idToken = (r.body as unknown as { id_token: string }).id_token;
     const rs = createResourceServer({ issuer: ISS, audience: c.client.id, jwks: (await h.auth.getJwks()) as never });
     await expect(rs.verify(idToken)).rejects.toMatchObject({ code: "invalid_token" });
+  });
+});
+
+describe.skipIf(!supported)("ML-DSA-only app (no ES256 key anywhere)", () => {
+  it("signs, publishes, advertises and is verified by a pinned resource server", async () => {
+    // One setting: jwt.alg. No jwt.keys, no ES256 key.
+    const h = setup({ jwt: { issuer: ISS, audience: "api", alg: "ML-DSA-87", privateKeyPem: generateKeyPairPem("ML-DSA-87").privateKeyPem } });
+    expect(h.provider.discovery().id_token_signing_alg_values_supported).toEqual(["ML-DSA-87"]);
+    const jwks = (await h.auth.getJwks()) as { keys: { alg: string }[] };
+    expect(jwks.keys.map((k) => k.alg)).toEqual(["ML-DSA-87"]);
+
+    const c = await newClient(h, { scopes: ["openid"], grantTypes: ["authorization_code", "client_credentials"] });
+    const { session } = await signedUp(h);
+    const g = await getCode(h, c.client.id, session, { scope: "openid", nonce: "n" });
+    const r = await h.provider.token(
+      form({ grant_type: "authorization_code", code: g.code, redirect_uri: "https://app.test/cb", code_verifier: g.verifier }, basic(c.client.id, c.secret!)),
+    );
+    const body = r.body as unknown as { id_token: string; access_token: string };
+    expect(decodeProtectedHeader(body.id_token).alg).toBe("ML-DSA-87");
+    expect(decodeProtectedHeader(body.access_token).alg).toBe("ML-DSA-87");
+
+    const server = createServer((_q, res) => void res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(jwks)));
+    await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
+    try {
+      const jwksUri = `http://127.0.0.1:${(server.address() as AddressInfo).port}/jwks.json`;
+      const rs = createResourceServer({ issuer: ISS, audience: "api", jwksUri, algorithms: ["ML-DSA-87"] });
+      expect((await rs.verify(body.access_token)).clientId).toBe(c.client.id);
+      // pinned to a different PQ level, the same token is refused
+      const other = createResourceServer({ issuer: ISS, audience: "api", jwksUri, algorithms: ["ML-DSA-65"] });
+      await expect(other.verify(body.access_token)).rejects.toMatchObject({ code: "invalid_token" });
+    } finally {
+      await new Promise((ok) => server.close(ok));
+    }
   });
 });

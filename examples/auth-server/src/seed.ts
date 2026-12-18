@@ -5,6 +5,8 @@
  *
  *   npm run seed
  *
+ * Refuses NODE_ENV=production, and a DATABASE_URL unless SEED_DEMO=1 (it creates accounts with fixed passwords).
+ *
  * Env: the same DATABASE / ISSUER / AUDIENCE as the server, plus B2C_URL (default http://localhost:3000),
  * ENV_FILE (default ../b2c-next/.env.local), DEMO_EMAIL and DEMO_PASSWORD, B2B_URL (default http://localhost:3100),
  * B2B_ENV_FILE (default ../b2b-express/.env.local) and ADMIN_PASSWORD (the password of both org admins).
@@ -13,9 +15,10 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { isAuthloomError } from "authloom";
-import { loadConfig } from "./config.js";
+import { assertSeedAllowed, loadConfig } from "./config.js";
 import { createServices } from "./services.js";
 
+assertSeedAllowed();
 const config = loadConfig();
 if (config.database === "memory") throw new Error("Seeding needs a database file: an in-memory database is gone when this script exits.");
 // Invitation tokens are only ever handed to a hook, so the seed catches them to create the org admins; and it plays DNS

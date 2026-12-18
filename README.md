@@ -130,6 +130,8 @@ The policy gates creating accounts only (password sign-up, magic links, OAuth); 
 
 Each tenant can add its own OIDC identity provider (Okta, Entra ID, Google Workspace, Keycloak, any issuer with discovery). It goes through the same PKCE, state, nonce, issuer and audience checks as the OAuth client, provisions users just in time into that tenant, and never reaches another tenant. SAML 2.0 is planned as a later plugin on the same connection model.
 
+Discovery and key fetches use a guarded fetch: loopback, private, link-local and metadata addresses are refused, redirects are not followed, and it ignores `HTTPS_PROXY`. Set `sso: { allowPrivateNetwork: true }` for an on-prem IdP; a custom `sso.fetch` replaces the guard. `jwks_uri` must be https. Existing users are linked by verified email only at a domain verified to the tenant. Run `tenant.domains.recheck(id)` from a daily job (a definitive DNS miss drops the claim; a timeout keeps it). `POST /discover` is rate limited per client address (30/min).
+
 ```ts
 const acme = auth.tenant("acme");
 const conn = await acme.sso.create({
@@ -158,18 +160,18 @@ HTTP: `GET /sso/:connectionId` starts a login (state in a signed `authloom.sso` 
 
 #### SCIM provisioning
 
-`authloom/scim` is a SCIM 2.0 server (RFC 7643/7644) per tenant, as a Fetch API handler: `/ServiceProviderConfig`, `/ResourceTypes`, `/Schemas`, `/Users` and `/Groups` with list, `eq` filters, pagination, create, get, PUT, PATCH and DELETE. Point your identity provider (Okta, Entra ID, ...) at `https://your.app/api/t/acme/scim/v2` with a tenant API key that has the `scim` scope.
+`authloom/scim` is a SCIM 2.0 server (RFC 7643/7644) per tenant, as a Fetch API handler: `/ServiceProviderConfig`, `/ResourceTypes`, `/Schemas`, `/Users` and `/Groups` with list, `eq` filters, pagination, create, get, PUT, PATCH and DELETE. Point your identity provider (Okta, Entra ID, ...) at `https://your.app/api/t/acme/scim/v2` with a tenant API key whose scopes include exactly `scim` (a `*` key is refused).
 
 ```ts
 import { createScimHandler } from "authloom/scim";
 const { key } = await auth.tenant("acme").apiKeys.create({ name: "okta-scim", scopes: ["scim"] }); // show once to the admin
-const scim = createScimHandler(auth, { basePath: "/api", ip: (req) => req.headers.get("x-real-ip") });
+const scim = createScimHandler(auth, { basePath: "/api", exposeRole: (name) => name !== "owner", ip: (req) => req.headers.get("x-real-ip") });
 // Next.js: app/api/t/[tenantId]/scim/v2/[[...path]]/route.ts
-export const { GET, POST, PUT, PATCH, DELETE } = authloomScimNext(auth, { basePath: "/api" }); // from "authloom/next"
-// Express: app.use(authloomScimExpress(auth, { basePath: "/api" }));                          // from "authloom/express"
+export const { GET, POST, PUT, PATCH, DELETE } = authloomScimNext(auth, { basePath: "/api", exposeRole: (name) => name !== "owner" }); // from "authloom/next"
+// Express: app.use(authloomScimExpress(auth, { basePath: "/api", exposeRole: (name) => name !== "owner" }));                          // from "authloom/express"
 ```
 
-- **Auth.** The tenant is in the path and the key must verify against exactly that tenant with the `scim` scope. Every failure (no key, unknown, wrong tenant, revoked, missing scope, unknown tenant) is the same 401; only rate limiting answers 429. Pass `ip` so failed attempts are counted per client. Use a dedicated key: it can change every user of the tenant and the members of every role. `exposeRole(name)` hides roles from SCIM.
+- **Auth.** The tenant is in the path and the key must verify against exactly that tenant with the `scim` scope. Every failure (no key, unknown, wrong tenant, revoked, missing scope, unknown tenant) is the same 401; only rate limiting answers 429. Pass `ip` so failed attempts are counted per client. Use a dedicated key: it can change every user of the tenant and the members of every role. `exposeRole(name)` is required: it hides roles from SCIM, and a user who holds a hidden role cannot be changed, re-enabled or deleted through SCIM (pass `() => true` to expose every role). `metadata.scim` is reserved for SCIM state; `updateUser` leaves it alone. An unfiltered `/Users` list over 10,000 users answers 400 `tooMany` (`userName eq` and `externalId eq` filters are unaffected).
 - **Users.** `userName` is the email (normalized, unique per tenant; non-email is 400 `invalidValue`); `emails` must match it. `displayName` and `name.formatted` are the user's name, `givenName`/`familyName` live in `metadata.scim`, `externalId` maps to `users.externalId`. Created users have a verified email and no password. `active: false` disables the user and revokes sessions and refresh tokens; `true` re-enables. Weak ETags (`W/"<updatedAt ms>"`) honour `If-Match`, checked atomically with the write, so of two concurrent writes naming the same version one gets 412. Changing `userName` voids password-reset, verification and magic-link tokens sent to the old address.
 - **DELETE** deprovisions: disable, revoke sessions, refresh tokens and the user's API keys, remove role assignments, free `externalId`, and mark `metadata.scim.deletedAt`. The user then disappears from `/Users` and `/Groups` and answers 404, but the row (and the email) stays; provisioning the same email again re-activates that row after wiping its password, MFA, passkeys and linked accounts.
 - **Groups** are tenant roles (`displayName` = role name, `members` = users holding it tenant-wide). POST creates a role without permissions, PATCH add/remove and PUT change members, DELETE deletes the role. Groups have no `externalId` (the filter matches nothing).
@@ -288,6 +290,7 @@ const rs = createResourceServer({
   issuer: "https://auth.example.com", // or an array, e.g. for per-tenant issuers
   audience: "api",
   jwksUri: "https://auth.example.com/.well-known/jwks.json", // or jwks: { keys } for a static key set
+  // algorithms: ["ML-DSA-65"], // optional: pin accepted algs (e.g. post-quantum only)
 });
 
 // Express
@@ -319,6 +322,8 @@ jwt: {
   ],
 }
 ```
+
+A retired verify-only key can carry `verifyUntil` (a Date or ISO string): after it the key is no longer trusted or published. ES256 is the default; for ML-DSA set `jwt.alg: "ML-DSA-65"` (Node.js 24.7+) and see the migration guide in `docs/onboarding.md`.
 
 Rotate in four steps: (1) add the new key as `verify-only` and deploy, so the JWKS publishes it; (2) wait for JWKS caches to refresh (resource servers cache the key set); (3) make the new key `active` and the old one `verify-only`; (4) after the longest token lifetime has passed, remove the old key. `kid` defaults to the key's JWK thumbprint, so you don't need to name keys. The single `privateKeyPem` config keeps working.
 

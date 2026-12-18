@@ -291,7 +291,18 @@ async function requireUser(ctx: ScimCtx, id: string): Promise<User> {
   return u;
 }
 
+/** A user who holds a role SCIM does not expose (an admin, say) is not managed through SCIM. */
+async function assertScimManageable(ctx: ScimCtx, user: User): Promise<void> {
+  for (const r of await ctx.adapter.listUserRoles(user.id)) {
+    const role = await ctx.adapter.getRoleById(r.roleId);
+    if (role && role.tenantId === ctx.tenantId && !ctx.exposeRole(role.name)) {
+      throw new ScimError(403, "User holds a role that is not managed by SCIM");
+    }
+  }
+}
+
 const SCAN_PAGE = 500;
+export const MAX_SCAN = 10_000;
 async function* scanUsers(ctx: ScimCtx): AsyncGenerator<User> {
   let after: string | undefined;
   for (;;) {
@@ -319,6 +330,7 @@ export async function listUsers(ctx: ScimCtx, params: URLSearchParams): Promise<
   const from = startIndex - 1;
   const window: User[] = [];
   let total = 0;
+  let scanned = 0;
   const take = (u: User): void => {
     if (total >= from && window.length < count) window.push(u);
     total++;
@@ -333,6 +345,8 @@ export async function listUsers(ctx: ScimCtx, params: URLSearchParams): Promise<
   } else {
     const want = filter ? filter.value.toLowerCase() : null;
     for await (const u of scanUsers(ctx)) {
+      // shortcut: bounded scan instead of adapter count/offset paging; add them to list large tenants unfiltered.
+      if (++scanned > MAX_SCAN) throw new ScimError(400, 'Too many results; use filter=userName eq "..." or externalId eq', "tooMany");
       if (want !== null && (u.name ?? "").toLowerCase() !== want) continue;
       take(u);
     }
@@ -493,12 +507,16 @@ function checkVersion(ifMatch: string | null, u: User): void {
 
 /** Re-checks If-Match atomically with the write (see version.ts). */
 function guarded<T>(ctx: ScimCtx, before: User, ifMatch: string | null, write: () => Promise<T>): Promise<T> {
-  return underVersion(ctx, "User", before.id, ifMatch, userEtag(before), async () => userEtag(await requireUser(ctx, before.id)), write);
+  return underVersion(ctx, "User", before.id, ifMatch, userEtag(before), async () => userEtag(await requireUser(ctx, before.id)), async () => {
+    await assertScimManageable(ctx, before); // again at write time: a role may have been assigned since the first check
+    return write();
+  });
 }
 
 /** PUT: replaces the mutable attributes. Omitted name attributes and externalId are cleared; an omitted `active` is left alone. */
 export async function replaceUser(ctx: ScimCtx, id: string, body: Record<string, unknown>, ifMatch: string | null): Promise<ScimReply> {
   const before = await requireUser(ctx, id);
+  await assertScimManageable(ctx, before);
   checkVersion(ifMatch, before);
   const s = parseUserResource(body);
   checkEmailClaim(s);
@@ -507,6 +525,7 @@ export async function replaceUser(ctx: ScimCtx, id: string, body: Record<string,
 
 export async function patchUser(ctx: ScimCtx, id: string, body: Record<string, unknown>, ifMatch: string | null): Promise<ScimReply> {
   const before = await requireUser(ctx, id);
+  await assertScimManageable(ctx, before);
   checkVersion(ifMatch, before);
   const ops = parsePatchBody(body);
   const s = stateOf(before);
@@ -516,6 +535,7 @@ export async function patchUser(ctx: ScimCtx, id: string, body: Record<string, u
 
 export async function deleteUser(ctx: ScimCtx, id: string, ifMatch: string | null): Promise<ScimReply> {
   const user = await requireUser(ctx, id);
+  await assertScimManageable(ctx, user);
   checkVersion(ifMatch, user);
   return guarded(ctx, user, ifMatch, () => deprovision(ctx, user));
 }

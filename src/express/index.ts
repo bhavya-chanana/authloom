@@ -292,16 +292,16 @@ export interface ScimExpressOptions extends Omit<ScimOptions, "ip" | "origin"> {
 /**
  * SCIM 2.0 provisioning (`authloom/scim`) as Express middleware. Mount it at the app root or at `basePath`:
  *
- *   app.use(authloomScimExpress(auth, { basePath: "/api" }));   // /api/t/:tenant/scim/v2/...
+ *   app.use(authloomScimExpress(auth, { basePath: "/api", exposeRole: (r) => r !== "owner" }));   // /api/t/:tenant/scim/v2/...
  *
  * `basePath` must be the full path prefix (it is matched against `req.originalUrl`), so it also works when mounted
  * with `app.use("/api", ...)`. Requests outside the SCIM routes go on to `next()`. Mount it BEFORE any body parser
  * for those paths (a parsed body is accepted too, but the 1 MiB cap is then the parser's job).
  */
-export function authloomScimExpress(auth: Authloom, options: ScimExpressOptions = {}): RequestHandler {
+export function authloomScimExpress(auth: Authloom, options: ScimExpressOptions): RequestHandler {
   const handler = createScimHandler(auth, {
     ...(options.basePath !== undefined ? { basePath: options.basePath } : {}),
-    ...(options.exposeRole ? { exposeRole: options.exposeRole } : {}),
+    exposeRole: options.exposeRole,
     ...(options.origin ? { origin: options.origin } : {}),
     // The Fetch request carries no socket; the Express request is looked up through a WeakMap below.
     ip: (fetchReq) => {

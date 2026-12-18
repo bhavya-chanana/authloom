@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createScimHandler } from "../../src/scim/index.js";
+import { MAX_SCAN } from "../../src/scim/users.js";
 import { code, PW, setup, signUpOk } from "../core/helpers.js";
 
 const BASE = "https://app.test/t/acme/scim/v2";
@@ -8,7 +9,7 @@ const USER = "urn:ietf:params:scim:schemas:core:2.0:User";
 const GROUP = "urn:ietf:params:scim:schemas:core:2.0:Group";
 const ERR = "urn:ietf:params:scim:api:messages:2.0:Error";
 
-async function world(opts: Parameters<typeof createScimHandler>[1] = {}) {
+async function world(opts: Partial<NonNullable<Parameters<typeof createScimHandler>[1]>> = {}) {
   const s = setup();
   await s.auth.tenants.create({ id: "acme", name: "Acme" });
   await s.auth.tenants.create({ id: "globex", name: "Globex" });
@@ -17,7 +18,7 @@ async function world(opts: Parameters<typeof createScimHandler>[1] = {}) {
   const key = (await acme.apiKeys.create({ name: "scim", scopes: ["scim"] })).key;
   const globexKey = (await globex.apiKeys.create({ name: "scim", scopes: ["scim"] })).key;
   const weakKey = (await acme.apiKeys.create({ name: "weak", scopes: ["posts:read"] })).key;
-  const h = createScimHandler(s.auth, opts);
+  const h = createScimHandler(s.auth, { exposeRole: () => true, ...opts });
   type Init = { method?: string; body?: unknown; key?: string | null; headers?: Record<string, string>; tenant?: string; raw?: string };
   const call = async (path: string, init: Init = {}) => {
     const headers: Record<string, string> = { ...(init.headers ?? {}) };
@@ -78,7 +79,7 @@ describe("SCIM authentication", () => {
   it("rate limits failed attempts per ip when ip is provided", async () => {
     const s = setup({ rateLimit: { limits: { apiKey: { max: 2, windowSeconds: 60 } } } as never });
     await s.auth.tenants.create({ id: "acme", name: "Acme" });
-    const h = createScimHandler(s.auth, { ip: () => "1.2.3.4" });
+    const h = createScimHandler(s.auth, { exposeRole: () => true, ip: () => "1.2.3.4" });
     const codes: number[] = [];
     for (let i = 0; i < 4; i++) {
       const r = await h(new Request(`${BASE}/Users`, { headers: { authorization: `Bearer alk_${"A".repeat(12)}_${"B".repeat(43)}` } }));
@@ -110,7 +111,7 @@ describe("SCIM authentication", () => {
     const u = (await r.json()) as { id: string; meta: { location: string } };
     expect(u.meta.location).toBe(`https://auth.example.com/api/t/acme/scim/v2/Users/${u.id}`);
     expect((await w.h(new Request("https://internal/t/acme/scim/v2/Users", { headers: { authorization: `Bearer ${w.key}` } }))).status).toBe(404);
-    expect(() => createScimHandler(w.auth, { basePath: "api/" })).toThrow();
+    expect(() => createScimHandler(w.auth, { exposeRole: () => true, basePath: "api/" })).toThrow();
   });
 });
 
@@ -490,4 +491,100 @@ describe("SCIM groups", () => {
     expect((await w.call(`/Groups/${admin.id}`)).status).toBe(404);
     expect((await w.call("/Groups", { method: "POST", body: { displayName: "admin" } })).status).toBe(403);
   });
+});
+
+describe("SCIM role protection", () => {
+  async function owner(w: Awaited<ReturnType<typeof world>>) {
+    const u = await w.mk("boss@example.com");
+    await w.acme.rbac.createRole("owner");
+    await w.acme.rbac.assignRole(u.id, "owner");
+    return u;
+  }
+  const deny = (n: string) => n !== "owner";
+
+  it("refuses to change, re-enable or delete a user holding an unexposed role", async () => {
+    const w = await world({ exposeRole: deny });
+    const u = await owner(w);
+    const before = await w.adapter.getUserById(u.id);
+    const attempts = [
+      await w.patch(`/Users/${u.id}`, [{ op: "replace", path: "userName", value: "attacker@evil.com" }]),
+      await w.patch(`/Users/${u.id}`, [{ op: "replace", path: "active", value: true }]),
+      await w.call(`/Users/${u.id}`, { method: "PUT", body: { schemas: [USER], userName: "attacker@evil.com" } }),
+      await w.call(`/Users/${u.id}`, { method: "DELETE" }),
+    ];
+    for (const r of attempts) expect(r.status).toBe(403);
+    expect(await w.adapter.getUserById(u.id)).toEqual(before);
+    expect((await w.call(`/Users/${u.id}`)).status).toBe(200); // reading stays allowed
+  });
+
+  it("still manages plain members and members of exposed roles", async () => {
+    const w = await world({ exposeRole: deny });
+    const u = await w.mk("m@example.com");
+    await w.acme.rbac.createRole("viewer");
+    await w.acme.rbac.assignRole(u.id, "viewer");
+    expect((await w.patch(`/Users/${u.id}`, [{ op: "replace", path: "userName", value: "m2@example.com" }])).status).toBe(200);
+  });
+});
+
+describe("SCIM defaults and scope", () => {
+  it("requires exposeRole", () => {
+    const s = setup();
+    expect(() => createScimHandler(s.auth, undefined as never)).toThrow(/exposeRole/);
+    expect(() => createScimHandler(s.auth, {} as never)).toThrow(/exposeRole/);
+  });
+
+  it("accepts only the exact scim scope, not a wildcard key", async () => {
+    const w = await world();
+    const star = (await w.acme.apiKeys.create({ name: "star", scopes: ["*"] })).key;
+    expect((await w.call("/Users", { key: star })).status).toBe(401);
+    expect((await w.call("/Users")).status).toBe(200);
+  });
+});
+
+describe("reserved metadata.scim", () => {
+  it("cannot be set or cleared through updateUser", async () => {
+    const w = await world();
+    const u = await w.mk("a@example.com", { name: { givenName: "Ann" } });
+    await w.acme.updateUser(u.id, { metadata: { scim: { deletedAt: "x" }, theme: "dark" } });
+    expect((await w.call(`/Users/${u.id}`)).status).toBe(200);
+    const stored = await w.adapter.getUserById(u.id);
+    expect(stored?.metadata).toEqual({ scim: { givenName: "Ann" }, theme: "dark" });
+    expect((await w.call(`/Users/${u.id}`, { method: "DELETE" })).status).toBe(204);
+  });
+});
+
+describe("SCIM list cost", () => {
+  const seed = async (w: Awaited<ReturnType<typeof world>>, n: number) => {
+    const ids: string[] = [];
+    for (let i = 0; i < n; i++) {
+      const id = `seed${i}`;
+      ids.push(id);
+      await w.adapter.createUser({
+        id, tenantId: "acme", email: `s${i}@example.com`, emailVerifiedAt: null, passwordHash: null, name: null, image: null,
+        metadata: {}, mfaEnabled: false, disabledAt: null, externalId: null, createdAt: new Date(), updatedAt: new Date(),
+      });
+    }
+    return ids;
+  };
+
+  it("answers tooMany for an unfiltered list over the cap; filters still work", async () => {
+    const w = await world();
+    await seed(w, MAX_SCAN + 1);
+    const r = await w.call("/Users");
+    expect(r.status).toBe(400);
+    expect(r.body.scimType).toBe("tooMany");
+    expect((await w.call(`/Users?filter=${encodeURIComponent('userName eq "s5@example.com"')}`)).body.totalResults).toBe(1);
+  }, 60_000);
+
+  it("stops adding groups to a page once the member budget is spent", async () => {
+    const w = await world();
+    const ids = await seed(w, 3000);
+    for (const name of ["g1", "g2", "g3"]) {
+      const role = await w.acme.rbac.createRole(name);
+      for (const userId of ids) await w.adapter.assignRole({ userId, roleId: role.id, scope: null, createdAt: new Date() });
+    }
+    const r = await w.call("/Groups");
+    expect(r.body.itemsPerPage).toBe(2);
+    expect(r.body.totalResults).toBe(3);
+  }, 60_000);
 });

@@ -10,7 +10,7 @@ describe("authloomScimNext", () => {
     const auth = createAuthloom({ adapter: memoryAdapter(), jwt: { issuer: "https://auth.test", audience: "api", privateKeyPem: pem }, rateLimit: { limiter: false } });
     await auth.tenants.create({ id: "acme", name: "Acme" });
     const { key } = await auth.tenant("acme").apiKeys.create({ name: "scim", scopes: ["scim"] });
-    const { GET, POST, PUT, PATCH, DELETE, handler } = authloomScimNext(auth, { basePath: "/api", ip: (r) => r.headers.get("x-real-ip") });
+    const { GET, POST, PUT, PATCH, DELETE, handler } = authloomScimNext(auth, { exposeRole: () => true, basePath: "/api", ip: (r) => r.headers.get("x-real-ip") });
     const headers = { authorization: `Bearer ${key}`, "content-type": "application/scim+json" };
     const url = (p: string) => `https://app.test/api/t/acme/scim/v2${p}`;
     expect((await GET(new Request(url("/Users")))).status).toBe(401);

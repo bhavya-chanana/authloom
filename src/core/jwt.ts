@@ -55,6 +55,7 @@ interface SigningEntry {
   alg: KeyAlg;
   verifyKey: KeyObject;
   publicJwk: JWK;
+  verifyUntil?: Date;
 }
 
 export async function createJwtService(cfg: JwtConfig, now: () => Date): Promise<JwtService> {
@@ -81,7 +82,7 @@ export async function createJwtService(cfg: JwtConfig, now: () => Date): Promise
       const priv = createPrivateKey(pem);
       const pub = createPublicKey(priv);
       const jwk = await exportJWK(pub);
-      return { priv, entry: { kid: explicitKid ?? (await calculateJwkThumbprint(jwk)), alg, verifyKey: pub, publicJwk: jwk } satisfies SigningEntry };
+      return { priv, entry: { kid: explicitKid ?? (await calculateJwkThumbprint(jwk)), alg, verifyKey: pub, publicJwk: jwk } as SigningEntry };
     } catch (e) {
       if (e instanceof AuthloomError) throw e;
       if (alg.startsWith("ML-DSA")) {
@@ -112,7 +113,11 @@ export async function createJwtService(cfg: JwtConfig, now: () => Date): Promise
       if (keyAlg === "RS256" && status === "active") {
         throw new AuthloomError("CONFIG_ERROR", 'RS256 keys are verify-only: set status "verify-only" and sign with an ES256 or ML-DSA key');
       }
+      if (k.verifyUntil !== undefined && status === "active") throw new AuthloomError("CONFIG_ERROR", "jwt.keys verifyUntil is only for verify-only keys");
+      const verifyUntil = k.verifyUntil === undefined ? undefined : new Date(k.verifyUntil);
+      if (verifyUntil && Number.isNaN(verifyUntil.getTime())) throw new AuthloomError("CONFIG_ERROR", "jwt.keys verifyUntil is not a valid date");
       const { priv, entry } = await loadAsymmetric(k.privateKeyPem, k.kid, keyAlg);
+      if (verifyUntil) entry.verifyUntil = verifyUntil;
       if (verifyKeys.has(entry.kid)) throw new AuthloomError("CONFIG_ERROR", `Duplicate jwt.keys kid "${entry.kid}"`);
       verifyKeys.set(entry.kid, entry);
       if (status === "active") {
@@ -140,12 +145,15 @@ export async function createJwtService(cfg: JwtConfig, now: () => Date): Promise
     verifyKeys.set(kid, entry);
   }
 
+  const isRetired = (e: SigningEntry) => e.verifyUntil !== undefined && now().getTime() >= e.verifyUntil.getTime();
+
   /** jose key resolver: by header `kid` in rotation mode (unknown or missing kid fails closed), else the one key. */
   const resolveKey = async (header: { kid?: string; alg?: string }): Promise<KeyObject | Uint8Array> => {
     if (!enforceKid) return fixedVerifyKey!;
     const entry = typeof header.kid === "string" ? verifyKeys.get(header.kid) : undefined;
     if (!entry) throw new AuthloomError("INVALID_TOKEN", "Unknown signing key");
     if (header.alg !== entry.alg) throw new AuthloomError("INVALID_TOKEN", "Token alg does not match key");
+    if (isRetired(entry)) throw new AuthloomError("INVALID_TOKEN", "Signing key retired");
     return entry.verifyKey;
   };
   const algorithms = [...new Set<string>([alg, ...[...verifyKeys.values()].map((e) => e.alg)])];
@@ -220,7 +228,7 @@ export async function createJwtService(cfg: JwtConfig, now: () => Date): Promise
       }
     },
     async getJwks() {
-      return { keys: [...verifyKeys.values()].map((e) => ({ ...e.publicJwk, kid: e.kid, alg: e.alg, use: "sig" })) };
+      return { keys: [...verifyKeys.values()].filter((e) => !isRetired(e)).map((e) => ({ ...e.publicJwk, kid: e.kid, alg: e.alg, use: "sig" })) };
     },
   };
 }

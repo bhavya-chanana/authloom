@@ -15,7 +15,8 @@
     "isolatedModules": true,
     "verbatimModuleSyntax": true,
     "resolveJsonModule": true,
-    "outDir": "dist"
+    "outDir": "dist",
+    "paths": { "authloom": ["./src/index.ts"] }
   },
   "include": ["src", "test", "*.config.ts"]
 }

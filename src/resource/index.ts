@@ -4,7 +4,7 @@
  * Edge-safe: depends on `jose` only (no `node:` imports), so it runs on Node, Deno, Bun and edge runtimes.
  * Framework wrappers live in `authloom/express` (`requireToken`) and `authloom/next` (`withToken`).
  *
- * Checks: signature (algorithms pinned to asymmetric ones, taken from the JWKS keys when they declare `alg`),
+ * Checks: signature (algorithms pinned to asymmetric ones, taken from the JWKS keys when they declare `alg`, or from the `algorithms` option),
  * `iss`, `aud`, `exp`, `nbf`, and header `typ` (`at+jwt` for provider tokens; `JWT` for first-party tokens only
  * with `acceptFirstPartyTokens`). Fails closed: anything unexpected is `invalid_token`, never a pass.
  */
@@ -22,6 +22,12 @@ export interface ResourceServerOptions {
   jwks?: { keys: JWK[] };
   /** URL of the issuer's JWKS (`/.well-known/jwks.json`), fetched and cached by jose. https only (http for loopback). */
   jwksUri?: string;
+  /**
+   * Pin the accepted signature algorithms, e.g. `["ML-DSA-65"]` to run post-quantum only. Must be asymmetric.
+   * Default: the algs declared in `jwks`, or every asymmetric alg with `jwksUri`. With `jwks`, algs the keys
+   * do not declare are dropped, and an empty result is a configuration error.
+   */
+  algorithms?: string[];
   /** Allowed clock skew in seconds. Default 30. */
   clockToleranceSeconds?: number;
   /**
@@ -149,10 +155,17 @@ export function createResourceServer(options: ResourceServerOptions): ResourceSe
   const firstParty = options.acceptFirstPartyTokens !== false;
   const now = options.now ?? (() => new Date());
 
+  const pinned = options.algorithms === undefined ? undefined : checkStringList(options.algorithms, "algorithms");
+  if (pinned?.some((a) => !ASYMMETRIC_ALGS.includes(a))) throw cfgError("`algorithms` may only list asymmetric algs: " + ASYMMETRIC_ALGS.join(", "));
+
   let getKey: ReturnType<typeof createLocalJWKSet> | ReturnType<typeof createRemoteJWKSet>;
   let algorithms: string[];
   if (options.jwks) {
     algorithms = algsFromJwks(options.jwks.keys);
+    if (pinned) {
+      algorithms = algorithms.filter((a) => pinned.includes(a));
+      if (algorithms.length === 0) throw cfgError("`algorithms` matches none of the algs in `jwks`");
+    }
     getKey = createLocalJWKSet(options.jwks as { keys: JWK[] });
   } else {
     let url: URL;
@@ -164,7 +177,7 @@ export function createResourceServer(options: ResourceServerOptions): ResourceSe
     if (url.protocol !== "https:" && !(url.protocol === "http:" && isLoopback(url.hostname))) {
       throw cfgError("`jwksUri` must use https (http is only allowed for localhost)");
     }
-    algorithms = ASYMMETRIC_ALGS;
+    algorithms = pinned ?? ASYMMETRIC_ALGS;
     getKey = createRemoteJWKSet(url);
   }
 

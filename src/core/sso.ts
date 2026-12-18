@@ -42,9 +42,10 @@ const protocols = new WeakMap<AuthloomInternals, Promise<OidcProtocol>>();
 function protocolFor(internals: AuthloomInternals): Promise<OidcProtocol> {
   let p = protocols.get(internals);
   if (!p) {
-    p = import("../oauth/protocol.js").then((m) =>
+    p = Promise.all([import("../oauth/protocol.js"), import("../oauth/safe-fetch.js")]).then(([m, s]) =>
       m.createOidcProtocol({
-        fetch: internals.config.sso?.fetch,
+        // A custom fetch is the integrator's own and bypasses the egress guard.
+        fetch: internals.config.sso?.fetch ?? s.createSafeFetch({ allowPrivate: internals.config.sso?.allowPrivateNetwork === true }),
         allowInsecureRequests: internals.config.sso?.allowInsecureRequests,
         now: internals.now,
         discoveryTtlMs: DISCOVERY_TTL_MS,
@@ -330,11 +331,11 @@ export function createSso(internals: AuthloomInternals, tenantId: string): Sso {
 
       const byEmail = await adapter.getUserByEmail(tenantId, email);
       if (byEmail) {
-        // Link only on the provider's word that the address is verified, and only to an address the tenant can vouch
-        // for: one the user already verified, or one at a domain this tenant proved it owns.
+        // Link only on the provider's word that the address is verified, and only at a domain this tenant proved it
+        // owns: the user having verified the address says nothing about whether this identity provider is authoritative for it.
         const domainClaim = await adapter.getVerifiedTenantDomain(emailDomain(email));
         const tenantOwnsDomain = domainClaim?.tenantId === tenantId;
-        if (!profile.emailVerified || !(byEmail.emailVerifiedAt || tenantOwnsDomain)) {
+        if (!profile.emailVerified || !tenantOwnsDomain) {
           throw new AuthloomError("ACCOUNT_LINK_DENIED", "An account with this email already exists and cannot be linked to this identity");
         }
         if (byEmail.disabledAt) throw new AuthloomError("USER_DISABLED", "Account disabled");
