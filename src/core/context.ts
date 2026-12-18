@@ -66,6 +66,8 @@ export interface AuthloomInternals {
   rateLimitPeek(action: RateLimitAction, keys: Array<string | null>, tenantId: string): Promise<void>;
   /** True when `key` already has at least `limit` counted attempts for the action's window. Counts nothing, emits nothing; false when the limiter has no `peek`. */
   rateLimitReached(action: RateLimitAction, key: string, limit: number): Promise<boolean>;
+  /** False when the limiter cannot peek: peek-based limits are then no-ops and callers must count attempts instead. */
+  canPeek: boolean;
   /** Runs a mail hook without awaiting it, so the response time does not depend on whether the account exists. Failures are logged. */
   sendDetached(label: string, send: () => unknown): void;
   /** Lazily built JWT service; rejects with CONFIG_ERROR when `jwt` is not configured or invalid. */
@@ -112,6 +114,7 @@ export function createInternals(config: AuthloomConfig): AuthloomInternals {
   const pending = new Map<string, Promise<void>>();
 
   const self: AuthloomInternals = {
+    canPeek: !!limiter?.peek,
     config,
     adapter,
     defaultTenantId,

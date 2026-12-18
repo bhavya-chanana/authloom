@@ -185,7 +185,9 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
     async signIn(input, ctx = {}) {
       const email = normalizeEmail(typeof input.email === "string" ? input.email : "");
       // The per-email key includes the IP, so a stranger's guesses cannot lock the owner out; failures are capped per email below.
-      await internals.rateLimit("signIn", [ipKey("signIn", ctx.ip), `signIn:${tenantId}:email:${email}:ip:${ctx.ip ?? "-"}`], tenantId);
+      // A limiter without peek cannot enforce the failure cap or the CAPTCHA step-up below: count every attempt per email instead.
+      const perEmail = internals.canPeek ? null : emailKey("signIn", email);
+      await internals.rateLimit("signIn", [ipKey("signIn", ctx.ip), `signIn:${tenantId}:email:${email}:ip:${ctx.ip ?? "-"}`, perEmail], tenantId);
       const failKey = emailKey("signInFailure", email);
       if (hooks.verifyCaptcha) {
         // Never above the hard failure limit, which the limiter stops counting at: else CAPTCHA could never trigger.

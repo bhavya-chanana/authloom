@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { memoryRateLimiter } from "../../src/core/rate-limit.js";
 import { code, PW, setup, signUpOk } from "./helpers.js";
 import { SoftAuthenticator, userHandleFor } from "./webauthn-fixtures.js";
 
@@ -131,6 +132,18 @@ describe("sign-in throttles cannot lock a victim out", () => {
     for (let i = 0; i < 3; i++) await s.auth.signIn({ email: "v@b.co", password: PW }, { ip: `9.9.9.${i}` });
     for (let i = 0; i < 3; i++) expect(await code(s.auth.signIn({ email: "v@b.co", password: "wrong-password-1" }, { ip: `8.8.8.${i}` }))).toBe("INVALID_CREDENTIALS");
     expect(await code(s.auth.signIn({ email: "v@b.co", password: PW }, { ip: "7.7.7.7" }))).toBe("RATE_LIMITED");
+  });
+});
+
+describe("a limiter without peek", () => {
+  it("still caps sign-in per email across addresses, with or without the CAPTCHA hook", async () => {
+    for (const hooks of [{}, { verifyCaptcha: () => true }]) {
+      const { consume } = memoryRateLimiter();
+      const s = setup({ hooks, rateLimit: { limiter: { consume } } });
+      await s.auth.signUp({ email: "v@b.co", password: PW });
+      for (let i = 0; i < 10; i++) await code(s.auth.signIn({ email: "v@b.co", password: "wrong-password-1" }, { ip: `8.8.8.${i}` }));
+      expect(await code(s.auth.signIn({ email: "v@b.co", password: PW }, { ip: "7.7.7.7" }))).toBe("RATE_LIMITED");
+    }
   });
 });
 
