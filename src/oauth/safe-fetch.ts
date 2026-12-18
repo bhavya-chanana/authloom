@@ -78,10 +78,21 @@ function decode(body: Buffer, encoding: string | undefined): Buffer {
 export function createSafeFetch(opts: { allowPrivate: boolean }): typeof fetch {
   return async (input, init) => {
     const req = input instanceof Request ? input : null;
+    // One deadline and one cancel signal cover DNS resolution as well as the request.
+    const deadline = Date.now() + TIMEOUT_MS;
+    const signal = init?.signal ?? req?.signal;
+    const bounded = <T>(p: Promise<T>) =>
+      new Promise<T>((resolve, reject) => {
+        if (signal?.aborted) return reject(new AuthloomError("OAUTH_ERROR", "Request aborted"));
+        const onAbort = () => reject(new AuthloomError("OAUTH_ERROR", "Request aborted"));
+        const t = setTimeout(() => reject(new AuthloomError("OAUTH_ERROR", "Request timed out")), deadline - Date.now());
+        signal?.addEventListener("abort", onAbort, { once: true });
+        p.then(resolve, reject).finally(() => (clearTimeout(t), signal?.removeEventListener("abort", onAbort)));
+      });
     const url = new URL(req ? req.url : String(input));
     if (url.protocol !== "https:" && url.protocol !== "http:") throw new AuthloomError("OAUTH_ERROR", "Unsupported URL scheme");
     const host = url.hostname.replace(/^\[|\]$/g, "");
-    const addrs = isIP(host) ? [{ address: host, family: isIP(host) }] : await lookup(host, { all: true });
+    const addrs = isIP(host) ? [{ address: host, family: isIP(host) }] : await bounded(lookup(host, { all: true }));
     if (addrs.length === 0 || (!opts.allowPrivate && addrs.some((a) => blocked(a.address)))) throw refuse();
     const target = addrs[0]!;
 
@@ -110,9 +121,9 @@ export function createSafeFetch(opts: { allowPrivate: boolean }): typeof fetch {
         fail(e);
         r.destroy(e);
       };
-      const timer = setTimeout(() => abort("Request timed out"), TIMEOUT_MS);
-      const signal = init?.signal ?? req?.signal;
-      signal?.addEventListener("abort", () => abort("Request aborted"), { once: true });
+      const timer = setTimeout(() => abort("Request timed out"), Math.max(0, deadline - Date.now()));
+      if (signal?.aborted) abort("Request aborted");
+      else signal?.addEventListener("abort", () => abort("Request aborted"), { once: true });
       r.on("error", fail);
       r.on("upgrade", (_res, socket) => {
         socket.destroy();

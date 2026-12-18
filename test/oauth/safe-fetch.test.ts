@@ -89,6 +89,13 @@ describe("createSafeFetch", () => {
     }
   }, 5000);
 
+  it("honours an aborted signal through DNS resolution and never connects", async () => {
+    const f = createSafeFetch({ allowPrivate: true });
+    const before = hits;
+    await expect(f(`http://localhost:${port}/`, { signal: AbortSignal.abort() })).rejects.toThrow(/aborted/);
+    expect(hits).toBe(before);
+  });
+
   it("rejects a response it cannot represent instead of throwing outside the promise", async () => {
     const f = createSafeFetch({ allowPrivate: true });
     await expect(f(`http://127.0.0.1:${port}/status600`)).rejects.toThrow(/Invalid response/);
