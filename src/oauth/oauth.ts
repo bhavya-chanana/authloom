@@ -4,7 +4,7 @@ import { getInternals } from "../core/context.js";
 import { generateId } from "../core/crypto.js";
 import { createSecretBox } from "../core/secret-box.js";
 import { normalizeEmail, isValidEmail } from "../core/email.js";
-import { applyAutoJoin, assertSignUpAllowed, scrubUnverifiedCredentials } from "../core/org.js";
+import { applyAutoJoin, assertSignUpAllowed, assertSsoNotRequired, scrubUnverifiedCredentials } from "../core/org.js";
 import { AuthloomError } from "../errors.js";
 import type { Account, RequestContext, User } from "../types.js";
 import { createOidcProtocol, type Exchange } from "./protocol.js";
@@ -148,6 +148,8 @@ export const createOAuth: CreateOAuth = (auth: AuthloomTenant, options) => {
     const email = profile.email ? normalizeEmail(profile.email) : null;
     if (!email || !isValidEmail(email)) throw new AuthloomError("OAUTH_ERROR", "email required: the provider returned no usable email address");
 
+    // Before linking, scrubbing or creating anything: a blocked login must leave no trace.
+    await assertSsoNotRequired(internals, tenantId, email);
     const byEmail = await adapter.getUserByEmail(tenantId, email);
     if (byEmail) {
       if (linking === "never" || !profile.emailVerified) {
