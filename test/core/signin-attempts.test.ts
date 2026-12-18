@@ -50,6 +50,63 @@ describe("per-account attempt count", () => {
     expect(await code(s.auth.signIn({ email: "nobody@b.co", password: PW }, { captchaToken: "good" }))).toBe("INVALID_CREDENTIALS");
   });
 
+  it("CAPTCHA rejections do not count toward the lock; the owner with a token still signs in", async () => {
+    const s = await withUser({ captchaAfter: 5, maxFailedAttempts: 10 }, { hooks: { verifyCaptcha: ({ token }: { token: string }) => token === "good" } });
+    s.mails.length = 0;
+    await wrongSeq(s, 5);
+    for (let i = 0; i < 20; i++) expect(await code(s.auth.signIn({ email: "v@b.co", password: BAD }, { ip: `9.9.9.${i}` }))).toBe("CAPTCHA_REQUIRED");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(await user(s)).toMatchObject({ failedSignIns: 5, signInLockedAt: null });
+    expect(s.mails.filter((m) => m.kind === "reset")).toHaveLength(0);
+    expect(await code(s.auth.signIn({ email: "v@b.co", password: PW }, { ip: "7.7.7.7", captchaToken: "good" }))).toBe("ok");
+  });
+
+  describe("CAPTCHA state is the same for existing and unknown emails", () => {
+    const seq = async (s: ReturnType<typeof setup>, email: string) => {
+      const out: unknown[] = [];
+      for (let i = 0; i < 6; i++) out.push(await code(s.auth.signIn({ email, password: BAD }, { ip: `5.5.5.${i}` })));
+      return out;
+    };
+    const hooks = { verifyCaptcha: ({ token }: { token: string }) => token === "good" };
+    const five = [...Array(5).fill("INVALID_CREDENTIALS"), "CAPTCHA_REQUIRED"];
+    it("same answers, and both reset after the window", async () => {
+      const s = await withUser({ captchaAfter: 5, onMaxAttempts: "none" }, { hooks });
+      expect(await seq(s, "v@b.co")).toEqual(five);
+      expect(await seq(s, "nobody@b.co")).toEqual(five);
+      s.clock.advance(86_400_000 + 1000);
+      expect(await seq(s, "v@b.co")).toEqual(five);
+      expect(await seq(s, "nobody@b.co")).toEqual(five);
+    });
+    it("a consume-only limiter gives the same answers for both", async () => {
+      const s = await withUser({ captchaAfter: 5, onMaxAttempts: "none" }, { hooks, rateLimit: { limiter: { consume: memoryRateLimiter().consume } } });
+      expect(await seq(s, "v@b.co")).toEqual(await seq(s, "nobody@b.co"));
+    });
+    it("limiter: false disables the step-up for both", async () => {
+      const s = await withUser({ captchaAfter: 2, onMaxAttempts: "none" }, { hooks, rateLimit: { limiter: false } });
+      for (const email of ["v@b.co", "nobody@b.co"]) for (let i = 0; i < 6; i++) expect(await code(s.auth.signIn({ email, password: BAD }))).toBe("INVALID_CREDENTIALS");
+    });
+  });
+
+  it("hooks.waitUntil receives the mail promise, which settles after the hook finishes", async () => {
+    let done = false;
+    const got: Promise<unknown>[] = [];
+    const s = setup({
+      hooks: {
+        waitUntil: (p: Promise<unknown>) => void got.push(p),
+        sendPasswordResetEmail: async () => {
+          await new Promise((r) => setTimeout(r, 5));
+          done = true;
+        },
+      },
+    });
+    await s.auth.signUp({ email: "v@b.co", password: PW });
+    await s.auth.requestPasswordReset("v@b.co");
+    expect(got.length).toBeGreaterThan(0);
+    expect(done).toBe(false);
+    await Promise.all(got);
+    expect(done).toBe(true);
+  });
+
   it('"reset": locks at max, one email per lock, correct password refused, resetPassword unlocks', async () => {
     const s = await withUser({ maxFailedAttempts: 3 });
     s.mails.length = 0;

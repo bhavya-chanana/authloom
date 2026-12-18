@@ -239,6 +239,8 @@ export interface AuthloomConfig {
   signIn?: {
     /** Attempts after which sign-in needs a CAPTCHA token (needs hooks.verifyCaptcha). Integer >= 1, default 5. May exceed maxFailedAttempts: CAPTCHA then never shows. */
     captchaAfter?: number;
+    /** Window of the per-email CAPTCHA failure counter (same for registered and unknown emails; needs a rate limiter). Integer >= 1, default 86400. */
+    captchaWindowSeconds?: number;
     /** Counted attempts after which `onMaxAttempts` applies. Integer >= 1, default 10. */
     maxFailedAttempts?: number;
     /**
@@ -252,6 +254,8 @@ export interface AuthloomConfig {
   hooks?: {
     sendVerificationEmail?: (args: { tenantId: string; user: PublicUser; token: string }) => Promise<void> | void;
     sendPasswordResetEmail?: (args: { tenantId: string; user: PublicUser; token: string }) => Promise<void> | void;
+    /** Serverless: called with the promise of each detached mail so the runtime stays alive until it is sent (Vercel `waitUntil`, Next 15 `(p) => after(() => p)`, Cloudflare `ctx.waitUntil`). The promise never rejects. */
+    waitUntil?: (promise: Promise<unknown>) => void;
     /** `user` is null when the link would sign up a new email (allowSignUp). */
     sendMagicLink?: (args: { tenantId: string; email: string; user: PublicUser | null; token: string }) => Promise<void> | void;
     /** Deliver an invitation. `token` is the single-use secret for `invitations.accept`; it is never stored or put in events, so this is the only place to read it. */
@@ -260,7 +264,7 @@ export interface AuthloomConfig {
     sendSignInLockedEmail?: (args: { tenantId: string; user: PublicUser; token: string }) => Promise<void> | void;
     /**
      * CAPTCHA check (Turnstile, hCaptcha, reCAPTCHA...); the library makes no network call. Return true for a valid token.
-     * With it, sign-in asks for `ctx.captchaToken` after `signIn.captchaAfter` counted attempts for an email (CAPTCHA_REQUIRED). A throw counts as invalid.
+     * With it, sign-in asks for `ctx.captchaToken` after `signIn.captchaAfter` failed attempts for an email in `signIn.captchaWindowSeconds` (CAPTCHA_REQUIRED). A throw counts as invalid.
      */
     verifyCaptcha?: (args: { tenantId: string; token: string; ip: string | null; action: "signIn" }) => Promise<boolean> | boolean;
     onEvent?: (event: AuthloomEvent) => Promise<void> | void;

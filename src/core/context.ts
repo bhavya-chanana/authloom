@@ -65,8 +65,10 @@ export interface AuthloomInternals {
    * A no-op when the limiter has no `peek`.
    */
   rateLimitPeek(action: RateLimitAction, keys: Array<string | null>, tenantId: string): Promise<void>;
-  /** Consumes one attempt of a counter that never throws: true once `limit` attempts within `windowSeconds` were already counted (so attempt limit+1 is the first true). False without a limiter. */
-  rateLimitExceeded(key: string, limit: number, windowSeconds: number): Promise<boolean>;
+  /** CAPTCHA counter: true once `limit` failures were counted in the window. Uses `peek` (no count); a consume-only limiter counts the attempt here instead. False without a limiter. */
+  captchaNeeded(key: string, limit: number, windowSeconds: number): Promise<boolean>;
+  /** Counts one failed attempt on the CAPTCHA counter. A no-op without a limiter, or with a consume-only one (it counted in captchaNeeded). */
+  captchaFailed(key: string, limit: number, windowSeconds: number): Promise<void>;
   /** Runs a mail hook without awaiting it, so the response time does not depend on whether the account exists. Failures are logged. */
   sendDetached(label: string, send: () => unknown): void;
   /** Lazily built JWT service; rejects with CONFIG_ERROR when `jwt` is not configured or invalid. */
@@ -115,7 +117,7 @@ export function createInternals(config: AuthloomConfig): AuthloomInternals {
   };
 
   const si = config.signIn;
-  for (const [k, v] of [["captchaAfter", si?.captchaAfter], ["maxFailedAttempts", si?.maxFailedAttempts]] as const) {
+  for (const [k, v] of [["captchaAfter", si?.captchaAfter], ["captchaWindowSeconds", si?.captchaWindowSeconds], ["maxFailedAttempts", si?.maxFailedAttempts]] as const) {
     if (v !== undefined && (!Number.isInteger(v) || v < 1)) throw new AuthloomError("CONFIG_ERROR", `signIn.${k} must be an integer >= 1`);
   }
   if (si?.onMaxAttempts !== undefined && !["reset", "support", "none"].includes(si.onMaxAttempts)) {
@@ -172,15 +174,24 @@ export function createInternals(config: AuthloomConfig): AuthloomInternals {
       }
     },
 
-    async rateLimitExceeded(key, limit, windowSeconds) {
+    async captchaNeeded(key, limit, windowSeconds) {
       if (!limiter) return false;
-      return !(await limiter.consume(key, { limit, windowSeconds })).allowed;
+      return !(await (limiter.peek ?? limiter.consume)(key, { limit, windowSeconds })).allowed;
+    },
+
+    async captchaFailed(key, limit, windowSeconds) {
+      if (limiter?.peek) await limiter.consume(key, { limit, windowSeconds });
     },
 
     sendDetached(label, send) {
       const warn = (err: unknown) => console.warn(`[authloom] ${label} failed:`, err);
       try {
-        Promise.resolve(send()).catch(warn);
+        const p = Promise.resolve(send()).catch(warn);
+        try {
+          hooks.waitUntil?.(p); // serverless: keep the runtime alive until the mail is sent
+        } catch (err) {
+          warn(err);
+        }
       } catch (err) {
         warn(err);
       }

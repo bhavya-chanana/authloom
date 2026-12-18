@@ -210,8 +210,11 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
       // With neither a lock nor a CAPTCHA the count stops nothing, so a per-email window caps guessing (a stranger can delay, not lock).
       const perEmail = onMax === "none" && !hooks.verifyCaptcha ? emailKey("signIn", email) : null;
       await internals.rateLimit("signIn", [ipKey("signIn", ctx.ip), `signIn:${tenantId}:email:${email}:ip:${ctx.ip ?? "-"}`, perEmail], tenantId);
+      const captchaKey = emailKey("signInCaptcha", email);
+      const captchaWindow = si.captchaWindowSeconds ?? DAY;
       const fail = async (reason: string): Promise<never> => {
         await emit({ type: "user.sign_in_failed", tenantId, email, reason, ctx });
+        if (hooks.verifyCaptcha) await internals.captchaFailed(captchaKey, captchaAfter, captchaWindow); // same counter for every email
         throw new AuthloomError("INVALID_CREDENTIALS", "Invalid email or password");
       };
       const requireCaptcha = async (): Promise<void> => {
@@ -225,6 +228,8 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
         }
         if (!valid) throw new AuthloomError("CAPTCHA_REQUIRED", "CAPTCHA required");
       };
+      // One CAPTCHA counter per email, the same for existing and unknown addresses; decided before any account work, and an attempt refused here is not counted toward the lock.
+      if (hooks.verifyCaptcha && (await internals.captchaNeeded(captchaKey, captchaAfter, captchaWindow))) await requireCaptcha();
       // Before any password work, so the answer cannot depend on whether the account exists or the password was right.
       const ssoConnection = await ssoConnectionRequiredFor(internals, tenantId, email);
       if (ssoConnection) {
@@ -237,15 +242,12 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
       }
       const user = await adapter.getUserByEmail(tenantId, email);
       if (!user || !user.passwordHash) {
-        // No account to count on: a limiter counter (24h window) steps up CAPTCHA after the same number of attempts, so the answer matches an account's.
-        if (hooks.verifyCaptcha && (await internals.rateLimitExceeded(emailKey("signInCaptcha", email), captchaAfter, DAY))) await requireCaptcha();
         await verifyDummy(password);
         return fail(user ? "no_password" : "unknown_user");
       }
       // Reserve the attempt atomically BEFORE checking the password: parallel guesses each get their own number, so at most
       // maxFailedAttempts of them ever reach the password check.
       const n = await adapter.incrementFailedSignIns(user.id);
-      if (hooks.verifyCaptcha && n > captchaAfter) await requireCaptcha();
       // The count may run past the lock (the lock flag is written after the failing attempt): treat it as locked too.
       if (user.signInLockedAt || (onMax !== "none" && n > maxFailed)) {
         await verifyDummy(password); // same work as a wrong password

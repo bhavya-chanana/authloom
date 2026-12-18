@@ -8,6 +8,7 @@ import type { OAuth } from "../../src/oauth/types.js";
 import type { AuthorizeResult } from "../../src/provider/types.js";
 import { fakeProvider } from "./fakes.js";
 import { signUpOk } from "../core/helpers.js";
+import { memoryRateLimiter } from "../../src/core/rate-limit.js";
 
 const SECRET = "s".repeat(40);
 const PW = "correct horse battery";
@@ -94,7 +95,7 @@ describe("auth routes", () => {
   });
   it("sign-in passes captchaToken to the CAPTCHA hook", async () => {
     const seen: string[] = [];
-    const c = setup({}, { signIn: { captchaAfter: 1 }, hooks: { verifyCaptcha: ({ token }) => (seen.push(token), token === "good") } });
+    const c = setup({}, { rateLimit: { limiter: memoryRateLimiter() }, signIn: { captchaAfter: 1 }, hooks: { verifyCaptcha: ({ token }) => (seen.push(token), token === "good") } });
     await signUp(c.kw);
     await c.kw.handler(req("/sign-in", { body: { email: "a@b.co", password: "wrong-password" } }));
     const need = await c.kw.handler(req("/sign-in", { body: { email: "a@b.co", password: PW } }));

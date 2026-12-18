@@ -1751,7 +1751,7 @@ export const devKms = (secret: string): KeyManagementProvider => localKms(secret
 
   | Option | Default | Meaning |
   | --- | --- | --- |
-  | `signIn.captchaAfter` | 5 | After this many counted attempts, `signIn` needs a CAPTCHA token (only with `hooks.verifyCaptcha`). May exceed `maxFailedAttempts`; the CAPTCHA then never shows. |
+  | `signIn.captchaAfter` | 5 | After this many failed attempts for an email (within `signIn.captchaWindowSeconds`, default 86400), `signIn` needs a CAPTCHA token (only with `hooks.verifyCaptcha`). May exceed `maxFailedAttempts`; the CAPTCHA then never shows. |
   | `signIn.maxFailedAttempts` | 10 | Counted attempts after which `onMaxAttempts` applies. |
   | `signIn.onMaxAttempts` | `"reset"` (`"none"` without a reset-mail hook) | `"reset"`, `"support"` or `"none"`. `"reset"` needs `hooks.sendSignInLockedEmail` or `hooks.sendPasswordResetEmail` (else `CONFIG_ERROR`). With `"none"` and no `hooks.verifyCaptcha`, nothing else would stop guessing, so sign-in is also limited per email (the `signIn` limit): someone can slow the owner down for one window but cannot lock them out. Configure a CAPTCHA to avoid that. |
 
@@ -1760,7 +1760,7 @@ export const devKms = (secret: string): KeyManagementProvider => localKms(secret
   - `"none"`: never locked; the CAPTCHA is the only brake.
 
   A locked account answers `INVALID_CREDENTIALS` like a wrong password, even for the correct one. Passkeys, magic links and SSO are not blocked. Events: `user.sign_in_locked`, `user.sign_in_unlocked`. **A stranger who knows an address can push it to the maximum and so force a reset (or a support ticket) with `"reset"` / `"support"`, but cannot get in; `"none"` avoids this** at the price of unlimited guesses (still rate limited and CAPTCHA-gated).
-- [ ] **Configure a CAPTCHA.** With `hooks.verifyCaptcha`, after `signIn.captchaAfter` counted attempts for an email, `signIn` requires `ctx.captchaToken` and throws `CAPTCHA_REQUIRED` (HTTP 401) before checking the password. The hook is yours to implement (the library makes no network call); the HTTP `/sign-in` route reads an optional `captchaToken` body field. Emails without an account use a limiter-based counter (24-hour window, needs no `peek`) so they step up after the same number of attempts; an account's count only resets on success, a small difference an attacker can only observe by waiting a day. Example with Cloudflare Turnstile:
+- [ ] **Configure a CAPTCHA.** With `hooks.verifyCaptcha`, after `signIn.captchaAfter` failed attempts for an email, `signIn` requires `ctx.captchaToken` and throws `CAPTCHA_REQUIRED` (HTTP 401) before checking the password. The hook is yours to implement (the library makes no network call); the HTTP `/sign-in` route reads an optional `captchaToken` body field. One limiter counter per email (key `signInCaptcha:<tenant>:email:<email>`, window `signIn.captchaWindowSeconds`, default 86400) serves registered and unknown addresses alike, so the answers never reveal which exist. It counts failures only (with a `peek`-less limiter every attempt counts) and expires with the window: after a success the next sign-in may still ask for a CAPTCHA. With `rateLimit.limiter: false` the step-up is off for everyone. Attempts rejected for CAPTCHA do not count toward the lock (the per-account count is used only for the lock). Example with Cloudflare Turnstile:
 
   ```ts
   hooks: {
@@ -1773,6 +1773,8 @@ export const devKms = (secret: string): KeyManagementProvider => localKms(secret
     },
   },
   ```
+
+  Serverless runtimes can cut off the detached mails (reset, verification, magic link) once the response returns. Set `hooks.waitUntil` to keep them alive: Vercel `waitUntil` from `@vercel/functions` (`hooks: { waitUntil }`), Next 15 `hooks: { waitUntil: (p) => after(() => p) }` with `after` from `next/server`, Cloudflare `hooks: { waitUntil: (p) => ctx.waitUntil(p) }`.
 
   On `CAPTCHA_REQUIRED`, show the widget and resend the sign-in with the token. Per-IP and per-(email, IP) sign-in rate limits still block.
 - [ ] **Multi-instance deployments need a shared limiter.** The default is in memory, per process, so ten instances allow ten times the attempts. Pass a `RateLimiter` backed by Redis or similar:
