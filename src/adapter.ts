@@ -61,6 +61,8 @@ export interface DatabaseAdapter {
   /** Matches only inside `tenantId`. `externalId` is unique per tenant while not null (conflict field "externalId"). */
   getUserByExternalId(tenantId: string, externalId: string): Promise<User | null>;
   updateUser(id: string, patch: Partial<Omit<User, "id" | "tenantId" | "createdAt">>): Promise<User | null>;
+  /** Atomically adds 1 to `failedSignIns` and returns the new value (0 when the user does not exist). Concurrent calls never return the same number. */
+  incrementFailedSignIns(userId: string): Promise<number>;
   deleteUser(id: string): Promise<void>;
   listUsers(tenantId: string, opts?: { limit?: number; after?: string }): Promise<User[]>;
 

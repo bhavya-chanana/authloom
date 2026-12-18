@@ -195,6 +195,8 @@ export function createInvitations(internals: AuthloomInternals, tenantId: string
             image: null,
             metadata: {},
             mfaEnabled: false,
+            failedSignIns: 0,
+            signInLockedAt: null,
             disabledAt: null,
             externalId: null,
             createdAt: t,

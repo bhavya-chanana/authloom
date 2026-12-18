@@ -45,6 +45,8 @@ const mkUser = (tenantId: string, o: Partial<User> = {}): User => ({
   image: null,
   metadata: {},
   mfaEnabled: false,
+  failedSignIns: 0,
+  signInLockedAt: null,
   disabledAt: null,
   externalId: null,
   createdAt: at(0),
@@ -364,6 +366,8 @@ export function runAdapterConformance(
           image: "http://i/x.png",
           metadata: { a: 1, b: [true, null, "x"], c: { d: "e" } },
           mfaEnabled: true,
+          failedSignIns: 4,
+          signInLockedAt: at(7),
           disabledAt: at(9),
           createdAt: at(1),
           updatedAt: at(2),
@@ -374,6 +378,17 @@ export function runAdapterConformance(
           expect(got!.createdAt).toBeInstanceOf(Date);
           expect(got!.createdAt.getTime()).toBe(at(1).getTime());
         }
+      });
+      it("incrementFailedSignIns is atomic: 20 parallel calls yield 1..20 once each; missing user gives 0", async () => {
+        const u = await user();
+        const got = await Promise.all(Array.from({ length: 20 }, () => a.incrementFailedSignIns(u.id)));
+        expect([...got].sort((x, y) => x - y)).toEqual(Array.from({ length: 20 }, (_, i) => i + 1));
+        expect((await a.getUserById(u.id))!.failedSignIns).toBe(20);
+        await a.updateUser(u.id, { failedSignIns: 0, signInLockedAt: at(3) });
+        expect(await a.getUserById(u.id)).toMatchObject({ failedSignIns: 0, signInLockedAt: at(3) });
+        await a.updateUser(u.id, { signInLockedAt: null });
+        expect((await a.getUserById(u.id))!.signInLockedAt).toBeNull();
+        expect(await a.incrementFailedSignIns("missing")).toBe(0);
       });
       it("preserves null fields and defaults", async () => {
         const u = await user();

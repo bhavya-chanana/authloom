@@ -2,9 +2,8 @@
 import { AdapterConflictError } from "../adapter.js";
 import type { AccessTokenClaims, AuthloomTenant, SignUpResult, TokenPair } from "../config.js";
 import { AuthloomError } from "../errors.js";
-import type { AuthMethod, Json, Session, User, VerificationToken, VerificationTokenType } from "../types.js";
+import type { AuthMethod, Json, RequestContext, Session, User, VerificationToken, VerificationTokenType } from "../types.js";
 import { addSeconds, claimRefreshToken, DAY, toPublicUser, type AuthloomInternals } from "./context.js";
-import { DEFAULT_LIMITS } from "./rate-limit.js";
 import { normalizeEmail, parseEmail } from "./email.js";
 import { applyAutoJoin, assertSignUpAllowed, assertSsoNotRequired, scrubUnverifiedCredentials, ssoConnectionRequiredFor, verificationRequired } from "./org.js";
 import { checkPasswordPolicy, hashPassword, needsRehash, verifyDummy, verifyPassword } from "./password.js";
@@ -36,6 +35,22 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
     const u = await findUser(userId);
     if (!u) throw notFound();
     return u;
+  }
+
+  /** Locks password sign-in. "reset" also sends one email (a password-reset link); "support" waits for unlockSignIn. */
+  async function lockSignIn(user: User, ctx: RequestContext): Promise<void> {
+    const onMax = config.signIn?.onMaxAttempts ?? "reset";
+    if (onMax === "none") return;
+    await adapter.updateUser(user.id, { signInLockedAt: now() });
+    await emit({ type: "user.sign_in_locked", tenantId, userId: user.id, onMaxAttempts: onMax, ctx });
+    const send = hooks.sendSignInLockedEmail ?? hooks.sendPasswordResetEmail;
+    if (onMax !== "reset" || !send) return;
+    try {
+      const token = await createVerification(user.id, "password_reset", resetTtl);
+      internals.sendDetached("sendSignInLockedEmail", () => send({ tenantId, user: toPublicUser(user), token }));
+    } catch (err) {
+      console.warn("[authloom] sign-in lock email failed:", err);
+    }
   }
 
   // ── verification tokens ──
@@ -155,6 +170,8 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
           image: null,
           metadata: {},
           mfaEnabled: false,
+          failedSignIns: 0,
+          signInLockedAt: null,
           disabledAt: null,
           externalId: null,
           createdAt: t,
@@ -184,37 +201,27 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
 
     async signIn(input, ctx = {}) {
       const email = normalizeEmail(typeof input.email === "string" ? input.email : "");
-      // The per-email key includes the IP, so a stranger's guesses cannot lock the owner out; failures are capped per email below.
-      // A limiter without peek cannot enforce the failure cap or the CAPTCHA step-up below: count every attempt per email instead.
-      const perEmail = internals.canPeek ? null : emailKey("signIn", email);
-      await internals.rateLimit("signIn", [ipKey("signIn", ctx.ip), `signIn:${tenantId}:email:${email}:ip:${ctx.ip ?? "-"}`, perEmail], tenantId);
-      const failKey = emailKey("signInFailure", email);
-      if (hooks.verifyCaptcha) {
-        // Never above the hard failure limit, which the limiter stops counting at: else CAPTCHA could never trigger.
-        const captchaThreshold = Math.min(config.rateLimit?.captchaAfter ?? 5, config.rateLimit?.limits?.signInFailure?.limit ?? DEFAULT_LIMITS.signInFailure.limit);
-        // Same for unknown emails (failures are counted before the account lookup), so this reveals nothing about the account.
-        if (await internals.rateLimitReached("signInFailure", failKey, captchaThreshold)) {
-          let valid = false;
-          if (typeof ctx.captchaToken === "string" && ctx.captchaToken) {
-            try {
-              valid = (await hooks.verifyCaptcha({ tenantId, token: ctx.captchaToken, ip: ctx.ip ?? null, action: "signIn" })) === true;
-            } catch (err) {
-              console.warn("[authloom] verifyCaptcha hook threw:", err instanceof Error ? err.name : "error");
-            }
-          }
-          if (!valid) throw new AuthloomError("CAPTCHA_REQUIRED", "CAPTCHA required");
-        }
-      } else {
-        await internals.rateLimitPeek("signInFailure", [failKey], tenantId);
-      }
+      // Request speed only: per IP, and per (email, IP) so a stranger's guesses cannot lock the owner out. The per-account attempt count is below.
+      await internals.rateLimit("signIn", [ipKey("signIn", ctx.ip), `signIn:${tenantId}:email:${email}:ip:${ctx.ip ?? "-"}`], tenantId);
+      const si = config.signIn ?? {};
+      const captchaAfter = si.captchaAfter ?? 5;
+      const maxFailed = si.maxFailedAttempts ?? 10;
+      // Default "reset" only when a reset link can be sent; otherwise a stranger could cause a lock nothing lifts.
+      const onMax = si.onMaxAttempts ?? (hooks.sendSignInLockedEmail || hooks.sendPasswordResetEmail ? "reset" : "none");
       const fail = async (reason: string): Promise<never> => {
-        try {
-          await internals.rateLimit("signInFailure", [emailKey("signInFailure", email)], tenantId);
-        } catch (e) {
-          if (!(e instanceof AuthloomError && e.code === "RATE_LIMITED")) throw e;
-        }
         await emit({ type: "user.sign_in_failed", tenantId, email, reason, ctx });
         throw new AuthloomError("INVALID_CREDENTIALS", "Invalid email or password");
+      };
+      const requireCaptcha = async (): Promise<void> => {
+        let valid = false;
+        if (typeof ctx.captchaToken === "string" && ctx.captchaToken) {
+          try {
+            valid = (await hooks.verifyCaptcha!({ tenantId, token: ctx.captchaToken, ip: ctx.ip ?? null, action: "signIn" })) === true;
+          } catch (err) {
+            console.warn("[authloom] verifyCaptcha hook threw:", err instanceof Error ? err.name : "error");
+          }
+        }
+        if (!valid) throw new AuthloomError("CAPTCHA_REQUIRED", "CAPTCHA required");
       };
       // Before any password work, so the answer cannot depend on whether the account exists or the password was right.
       const ssoConnection = await ssoConnectionRequiredFor(internals, tenantId, email);
@@ -227,15 +234,26 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
         return fail("bad_input");
       }
       const user = await adapter.getUserByEmail(tenantId, email);
-      if (!user) {
+      if (!user || !user.passwordHash) {
+        // No account to count on: a limiter counter (24h window) steps up CAPTCHA after the same number of attempts, so the answer matches an account's.
+        if (hooks.verifyCaptcha && (await internals.rateLimitExceeded(emailKey("signInCaptcha", email), captchaAfter, DAY))) await requireCaptcha();
         await verifyDummy(password);
-        return fail("unknown_user");
+        return fail(user ? "no_password" : "unknown_user");
       }
-      if (!user.passwordHash) {
-        await verifyDummy(password);
-        return fail("no_password");
+      // Reserve the attempt atomically BEFORE checking the password: parallel guesses each get their own number, so at most
+      // maxFailedAttempts of them ever reach the password check.
+      const n = await adapter.incrementFailedSignIns(user.id);
+      if (hooks.verifyCaptcha && n > captchaAfter) await requireCaptcha();
+      // The count may run past the lock (the lock flag is written after the failing attempt): treat it as locked too.
+      if (user.signInLockedAt || (onMax !== "none" && n > maxFailed)) {
+        await verifyDummy(password); // same work as a wrong password
+        return fail("bad_password");
       }
-      if (!(await verifyPassword(user.passwordHash, password))) return fail("bad_password");
+      if (!(await verifyPassword(user.passwordHash, password))) {
+        if (onMax !== "none" && n === maxFailed) await lockSignIn(user, ctx);
+        return fail("bad_password");
+      }
+      await adapter.updateUser(user.id, { failedSignIns: 0 });
       if (user.disabledAt) {
         await emit({ type: "user.sign_in_failed", tenantId, email, reason: "disabled", ctx });
         throw new AuthloomError("USER_DISABLED", "Account disabled");
@@ -433,10 +451,13 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
         // Completing a reset proves control of the inbox.
         emailVerifiedAt: user.emailVerifiedAt ?? t,
         ...(user.emailVerifiedAt ? {} : { mfaEnabled: false }),
+        failedSignIns: 0,
+        signInLockedAt: null,
         updatedAt: t,
       });
       await revokeAllCredentials(user.id);
       if (!user.emailVerifiedAt && updated) await applyAutoJoin(internals, tenantId, updated);
+      if (user.signInLockedAt) await emit({ type: "user.sign_in_unlocked", tenantId, userId: user.id, via: "reset" });
       await emit({ type: "user.password_changed", tenantId, userId: user.id, via: "reset" });
       return toPublicUser(updated ?? user);
     },
@@ -497,6 +518,12 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
       const updated = await adapter.updateUser(userId, { ...next, updatedAt: now() });
       if (!updated) throw notFound();
       return toPublicUser(updated);
+    },
+
+    async unlockSignIn(userId) {
+      const user = await requireUser(userId);
+      await adapter.updateUser(userId, { failedSignIns: 0, signInLockedAt: null });
+      if (user.signInLockedAt) await emit({ type: "user.sign_in_unlocked", tenantId, userId, via: "admin" });
     },
 
     async disableUser(userId) {

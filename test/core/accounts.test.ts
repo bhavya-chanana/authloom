@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import { memoryRateLimiter } from "../../src/core/rate-limit.js";
 import { code, PW, setup, signUpOk } from "./helpers.js";
 import { SoftAuthenticator, userHandleFor } from "./webauthn-fixtures.js";
 
@@ -118,52 +117,21 @@ describe("mail hooks do not make existing accounts distinguishable", () => {
 });
 
 describe("sign-in throttles cannot lock a victim out", () => {
-  it("per-email lock needs the attacker's IP; failures are capped per email across IPs", async () => {
-    const s = setup();
+  it("per-email rate limit needs the attacker's IP", async () => {
+    const s = setup({ signIn: { onMaxAttempts: "none" } });
     await s.auth.signUp({ email: "v@b.co", password: PW });
     for (let i = 0; i < 10; i++) await code(s.auth.signIn({ email: "v@b.co", password: "wrong-password-1" }, { ip: "6.6.6.6" }));
     expect(await code(s.auth.signIn({ email: "v@b.co", password: PW }, { ip: "6.6.6.6" }))).toBe("RATE_LIMITED");
     expect(await code(s.auth.signIn({ email: "v@b.co", password: PW }, { ip: "1.1.1.1" }))).toBe("ok");
   });
-
-  it("signInFailure caps wrong guesses per email across addresses, and successes do not count", async () => {
-    const s = setup({ rateLimit: { limits: { signInFailure: { limit: 3, windowSeconds: 3600 } } } });
-    await s.auth.signUp({ email: "v@b.co", password: PW });
-    for (let i = 0; i < 3; i++) await s.auth.signIn({ email: "v@b.co", password: PW }, { ip: `9.9.9.${i}` });
-    for (let i = 0; i < 3; i++) expect(await code(s.auth.signIn({ email: "v@b.co", password: "wrong-password-1" }, { ip: `8.8.8.${i}` }))).toBe("INVALID_CREDENTIALS");
-    expect(await code(s.auth.signIn({ email: "v@b.co", password: PW }, { ip: "7.7.7.7" }))).toBe("RATE_LIMITED");
-  });
 });
 
-describe("a limiter without peek", () => {
-  it("still caps sign-in per email across addresses, with or without the CAPTCHA hook", async () => {
-    for (const hooks of [{}, { verifyCaptcha: () => true }]) {
-      const { consume } = memoryRateLimiter();
-      const s = setup({ hooks, rateLimit: { limiter: { consume } } });
-      await s.auth.signUp({ email: "v@b.co", password: PW });
-      for (let i = 0; i < 10; i++) await code(s.auth.signIn({ email: "v@b.co", password: "wrong-password-1" }, { ip: `8.8.8.${i}` }));
-      expect(await code(s.auth.signIn({ email: "v@b.co", password: PW }, { ip: "7.7.7.7" }))).toBe("RATE_LIMITED");
-    }
-  });
-});
-
-describe("sign-in CAPTCHA step-up", () => {
-  const capSetup = (verifyCaptcha: (a: { token: string; ip: string | null }) => boolean | Promise<boolean> = (a) => a.token === "good", extra: object = {}) => {
-    return setup({ hooks: { verifyCaptcha: (a) => verifyCaptcha(a) }, ...extra });
-  };
+describe("sign-in CAPTCHA hook", () => {
+  const capSetup = (verifyCaptcha: (a: { token: string; ip: string | null }) => boolean | Promise<boolean> = (a) => a.token === "good") =>
+    setup({ hooks: { verifyCaptcha: (a) => verifyCaptcha(a) } });
   const fails = async (s: ReturnType<typeof setup>, email: string, n: number) => {
     for (let i = 0; i < n; i++) expect(await code(s.auth.signIn({ email, password: "wrong-password-1" }, { ip: `8.8.8.${i}` }))).toBe("INVALID_CREDENTIALS");
   };
-
-  it("after captchaAfter failures requires a token before the password is checked", async () => {
-    const s = capSetup();
-    await s.auth.signUp({ email: "v@b.co", password: PW });
-    await fails(s, "v@b.co", 5);
-    expect(await code(s.auth.signIn({ email: "v@b.co", password: PW }, { ip: "7.7.7.7" }))).toBe("CAPTCHA_REQUIRED");
-    expect(await code(s.auth.signIn({ email: "v@b.co", password: PW }, { ip: "7.7.7.7", captchaToken: "bad" }))).toBe("CAPTCHA_REQUIRED");
-    expect(await code(s.auth.signIn({ email: "v@b.co", password: "wrong-password-1" }, { ip: "7.7.7.7", captchaToken: "good" }))).toBe("INVALID_CREDENTIALS");
-    expect(await code(s.auth.signIn({ email: "v@b.co", password: PW }, { ip: "7.7.7.7", captchaToken: "good" }))).toBe("ok");
-  });
 
   it("a throwing hook counts as invalid and the token is not logged", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -177,32 +145,11 @@ describe("sign-in CAPTCHA step-up", () => {
     warn.mockRestore();
   });
 
-  it("the owner is never hard-blocked by many failures from many IPs", async () => {
-    const s = capSetup();
-    await s.auth.signUp({ email: "v@b.co", password: PW });
-    for (let i = 0; i < 110; i++) await code(s.auth.signIn({ email: "v@b.co", password: "wrong-password-1" }, { ip: `10.0.${i}.1`, captchaToken: "good" }));
-    expect(await code(s.auth.signIn({ email: "v@b.co", password: PW }, { ip: "7.7.7.7", captchaToken: "good" }))).toBe("ok");
-  });
-
   it("an unknown email behaves the same as a real one", async () => {
     const s = capSetup();
     await fails(s, "nobody@b.co", 5);
     expect(await code(s.auth.signIn({ email: "nobody@b.co", password: PW }, { ip: "7.7.7.7" }))).toBe("CAPTCHA_REQUIRED");
     expect(await code(s.auth.signIn({ email: "nobody@b.co", password: PW }, { ip: "7.7.7.7", captchaToken: "good" }))).toBe("INVALID_CREDENTIALS");
-  });
-
-  it("a failure limit below captchaAfter still triggers CAPTCHA (no unlimited guessing)", async () => {
-    const s = capSetup(undefined, { rateLimit: { limits: { signInFailure: { limit: 3, windowSeconds: 3600 } } } });
-    await s.auth.signUp({ email: "v@b.co", password: PW });
-    await fails(s, "v@b.co", 3);
-    expect(await code(s.auth.signIn({ email: "v@b.co", password: PW }, { ip: "7.7.7.7" }))).toBe("CAPTCHA_REQUIRED");
-  });
-
-  it("without the hook the hard per-email cap still applies", async () => {
-    const s = setup({ rateLimit: { limits: { signInFailure: { limit: 3, windowSeconds: 3600 } } } });
-    await s.auth.signUp({ email: "v@b.co", password: PW });
-    await fails(s, "v@b.co", 3);
-    expect(await code(s.auth.signIn({ email: "v@b.co", password: PW }, { ip: "7.7.7.7", captchaToken: "good" }))).toBe("RATE_LIMITED");
   });
 });
 

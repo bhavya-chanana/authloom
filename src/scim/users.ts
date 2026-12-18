@@ -415,6 +415,8 @@ export async function createUser(ctx: ScimCtx, body: Record<string, unknown>): P
         image: null,
         metadata: metadataWith(null, { ...(s.givenName ? { givenName: s.givenName } : {}), ...(s.familyName ? { familyName: s.familyName } : {}) }),
         mfaEnabled: false,
+        failedSignIns: 0,
+        signInLockedAt: null,
         disabledAt: s.active === false ? t : null,
         externalId: s.externalId,
         createdAt: t,

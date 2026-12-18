@@ -12,6 +12,7 @@ import type {
   MfaChallenge,
   RateLimitAction,
   RateLimiter,
+  RateLimitWindow,
   SessionResult,
   SignInResult,
 } from "../config.js";
@@ -64,10 +65,8 @@ export interface AuthloomInternals {
    * A no-op when the limiter has no `peek`.
    */
   rateLimitPeek(action: RateLimitAction, keys: Array<string | null>, tenantId: string): Promise<void>;
-  /** True when `key` already has at least `limit` counted attempts for the action's window. Counts nothing, emits nothing; false when the limiter has no `peek`. */
-  rateLimitReached(action: RateLimitAction, key: string, limit: number): Promise<boolean>;
-  /** False when the limiter cannot peek: peek-based limits are then no-ops and callers must count attempts instead. */
-  canPeek: boolean;
+  /** Consumes one attempt of a counter that never throws: true once `limit` attempts within `windowSeconds` were already counted (so attempt limit+1 is the first true). False without a limiter. */
+  rateLimitExceeded(key: string, limit: number, windowSeconds: number): Promise<boolean>;
   /** Runs a mail hook without awaiting it, so the response time does not depend on whether the account exists. Failures are logged. */
   sendDetached(label: string, send: () => unknown): void;
   /** Lazily built JWT service; rejects with CONFIG_ERROR when `jwt` is not configured or invalid. */
@@ -110,11 +109,27 @@ export function createInternals(config: AuthloomConfig): AuthloomInternals {
   const limiter: RateLimiter | null =
     config.rateLimit?.limiter === false ? null : (config.rateLimit?.limiter ?? memoryRateLimiter(now));
 
+  const windowsOf = (action: RateLimitAction): RateLimitWindow[] => {
+    const o = config.rateLimit?.limits?.[action] ?? DEFAULT_LIMITS[action];
+    return Array.isArray(o) ? o : [o];
+  };
+
+  const si = config.signIn;
+  for (const [k, v] of [["captchaAfter", si?.captchaAfter], ["maxFailedAttempts", si?.maxFailedAttempts]] as const) {
+    if (v !== undefined && (!Number.isInteger(v) || v < 1)) throw new AuthloomError("CONFIG_ERROR", `signIn.${k} must be an integer >= 1`);
+  }
+  if (si?.onMaxAttempts !== undefined && !["reset", "support", "none"].includes(si.onMaxAttempts)) {
+    throw new AuthloomError("CONFIG_ERROR", 'signIn.onMaxAttempts must be "reset", "support" or "none"');
+  }
+  // "reset" without a way to send the reset link would be a lock nobody can lift by email.
+  if (si?.onMaxAttempts === "reset" && !config.hooks?.sendSignInLockedEmail && !config.hooks?.sendPasswordResetEmail) {
+    throw new AuthloomError("CONFIG_ERROR", 'signIn.onMaxAttempts "reset" needs hooks.sendSignInLockedEmail or hooks.sendPasswordResetEmail');
+  }
+
   const verified = new Set<string>();
   const pending = new Map<string, Promise<void>>();
 
   const self: AuthloomInternals = {
-    canPeek: !!limiter?.peek,
     config,
     adapter,
     defaultTenantId,
@@ -131,34 +146,35 @@ export function createInternals(config: AuthloomConfig): AuthloomInternals {
 
     async rateLimit(action, keys, tenantId) {
       if (!limiter) return;
-      const opts = config.rateLimit?.limits?.[action] ?? DEFAULT_LIMITS[action];
       for (const key of keys) {
         if (!key) continue;
-        const r = await limiter.consume(key, opts);
-        if (!r.allowed) {
-          await self.emit({ type: "rate_limited", tenantId, action, key });
-          throw new AuthloomError("RATE_LIMITED", "Too many requests", { retryAfterSeconds: r.retryAfterSeconds });
+        for (const w of windowsOf(action)) {
+          const r = await limiter.consume(`${key}:w${w.windowSeconds}`, w);
+          if (!r.allowed) {
+            await self.emit({ type: "rate_limited", tenantId, action, key });
+            throw new AuthloomError("RATE_LIMITED", "Too many requests", { retryAfterSeconds: r.retryAfterSeconds });
+          }
         }
       }
     },
 
     async rateLimitPeek(action, keys, tenantId) {
       if (!limiter?.peek) return;
-      const opts = config.rateLimit?.limits?.[action] ?? DEFAULT_LIMITS[action];
       for (const key of keys) {
         if (!key) continue;
-        const r = await limiter.peek(key, opts);
-        if (!r.allowed) {
-          await self.emit({ type: "rate_limited", tenantId, action, key });
-          throw new AuthloomError("RATE_LIMITED", "Too many requests", { retryAfterSeconds: r.retryAfterSeconds });
+        for (const w of windowsOf(action)) {
+          const r = await limiter.peek(`${key}:w${w.windowSeconds}`, w);
+          if (!r.allowed) {
+            await self.emit({ type: "rate_limited", tenantId, action, key });
+            throw new AuthloomError("RATE_LIMITED", "Too many requests", { retryAfterSeconds: r.retryAfterSeconds });
+          }
         }
       }
     },
 
-    async rateLimitReached(action, key, limit) {
-      if (!limiter?.peek) return false;
-      const opts = config.rateLimit?.limits?.[action] ?? DEFAULT_LIMITS[action];
-      return !(await limiter.peek(key, { ...opts, limit })).allowed;
+    async rateLimitExceeded(key, limit, windowSeconds) {
+      if (!limiter) return false;
+      return !(await limiter.consume(key, { limit, windowSeconds })).allowed;
     },
 
     sendDetached(label, send) {

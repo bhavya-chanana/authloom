@@ -94,7 +94,7 @@ describe("auth routes", () => {
   });
   it("sign-in passes captchaToken to the CAPTCHA hook", async () => {
     const seen: string[] = [];
-    const c = setup({}, { rateLimit: { captchaAfter: 1 }, hooks: { verifyCaptcha: ({ token }) => (seen.push(token), token === "good") } });
+    const c = setup({}, { signIn: { captchaAfter: 1 }, hooks: { verifyCaptcha: ({ token }) => (seen.push(token), token === "good") } });
     await signUp(c.kw);
     await c.kw.handler(req("/sign-in", { body: { email: "a@b.co", password: "wrong-password" } }));
     const need = await c.kw.handler(req("/sign-in", { body: { email: "a@b.co", password: PW } }));

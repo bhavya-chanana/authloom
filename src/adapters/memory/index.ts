@@ -179,6 +179,12 @@ export function memoryAdapter(): DatabaseAdapter {
       users.set(id, next);
       return clone(next);
     },
+    async incrementFailedSignIns(userId) {
+      const u = users.get(userId);
+      if (!u) return 0;
+      u.failedSignIns += 1;
+      return u.failedSignIns;
+    },
     async deleteUser(id) {
       if (users.has(id)) deleteUserCascade(id);
     },

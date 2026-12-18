@@ -186,6 +186,8 @@ export const createOAuth: CreateOAuth = (auth: AuthloomTenant, options) => {
         image: profile.image,
         metadata: {},
         mfaEnabled: false,
+        failedSignIns: 0,
+        signInLockedAt: null,
         disabledAt: null,
         externalId: null,
         createdAt: t,

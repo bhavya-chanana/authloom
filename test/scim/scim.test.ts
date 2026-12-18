@@ -561,7 +561,7 @@ describe("SCIM list cost", () => {
       ids.push(id);
       await w.adapter.createUser({
         id, tenantId: "acme", email: `s${i}@example.com`, emailVerifiedAt: null, passwordHash: null, name: null, image: null,
-        metadata: {}, mfaEnabled: false, disabledAt: null, externalId: null, createdAt: new Date(), updatedAt: new Date(),
+        metadata: {}, mfaEnabled: false, failedSignIns: 0, signInLockedAt: null, disabledAt: null, externalId: null, createdAt: new Date(), updatedAt: new Date(),
       });
     }
     return ids;

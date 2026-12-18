@@ -30,13 +30,17 @@ export interface RateLimiter {
   peek?(key: string, opts: { limit: number; windowSeconds: number }): Promise<{ allowed: boolean; retryAfterSeconds: number }>;
 }
 
-export type RateLimitAction = "signIn" | "signUp" | "passwordReset" | "emailVerification" | "magicLink" | "mfa" | "mfaFailure" | "signInFailure" | "passkey" | "clientAuth" | "apiKey" | "invitation" | "discover";
+export type RateLimitWindow = { limit: number; windowSeconds: number };
+
+export type RateLimitAction = "signIn" | "signUp" | "passwordReset" | "emailVerification" | "magicLink" | "mfa" | "mfaFailure" | "passkey" | "clientAuth" | "apiKey" | "invitation" | "discover";
 
 /** Every event carries the tenant it happened in. */
 export type AuthloomEvent = { tenantId: string } & (
   | { type: "user.signed_up"; userId: string; method: "password" | "oauth" | "magic_link" | "invitation" | "sso"; ctx: RequestContext }
   | { type: "user.signed_in"; userId: string; amr: AuthMethod[]; ctx: RequestContext }
   | { type: "user.sign_in_failed"; email: string; reason: string; ctx: RequestContext }
+  | { type: "user.sign_in_locked"; userId: string; onMaxAttempts: "reset" | "support"; ctx: RequestContext }
+  | { type: "user.sign_in_unlocked"; userId: string; via: "reset" | "admin" }
   | { type: "user.mfa_challenged"; userId: string }
   | { type: "user.signed_out"; userId: string; everywhere: boolean }
   | { type: "user.email_verified"; userId: string }
@@ -221,10 +225,29 @@ export interface AuthloomConfig {
   rateLimit?: {
     /** Default: in-memory limiter. Pass false to disable. */
     limiter?: RateLimiter | false;
-    /** Per-action limits. Defaults: signIn 10/15min (per IP, and per email and IP), signInFailure 100/hour (per email, failed sign-ins only; needs a limiter with peek), signUp 5/hour, passwordReset 5/hour, emailVerification 5/hour, magicLink 5/hour, mfa 10/15min, mfaFailure 20/day (per user, failed MFA codes only; needs a limiter with peek), clientAuth 300/min (per IP on every attempt, per client on failures only), apiKey 60/min (per IP, failed verifications only), invitation 10/15min (per IP, every accept attempt), discover 30/min (per IP). */
-    /** Failed sign-ins per email (within the signInFailure window) after which sign-in needs a CAPTCHA token. Only with hooks.verifyCaptcha. Default 5. Needs a limiter with peek. */
+    /**
+     * Per-action limits (request speed). Each action takes one `{ limit, windowSeconds }` or an array of them: every window is
+     * enforced separately, e.g. `[{ limit: 2, windowSeconds: 1 }, { limit: 10, windowSeconds: 900 }]`.
+     * Defaults: signIn 10/15min (per IP, and per email and IP), signUp 5/hour, passwordReset 5/hour, emailVerification 5/hour, magicLink 5/hour, mfa 10/15min, mfaFailure 20/day (per user, failed MFA codes only; needs a limiter with peek), clientAuth 300/min (per IP on every attempt, per client on failures only), apiKey 60/min (per IP, failed verifications only), invitation 10/15min (per IP, every accept attempt), discover 30/min (per IP).
+     */
+    limits?: Partial<Record<RateLimitAction, RateLimitWindow | RateLimitWindow[]>>;
+  };
+  /**
+   * Password sign-in attempt count per account (separate from `rateLimit`, which limits request speed).
+   * Every attempt for an existing account is counted before the password is checked; a success resets the count.
+   */
+  signIn?: {
+    /** Attempts after which sign-in needs a CAPTCHA token (needs hooks.verifyCaptcha). Integer >= 1, default 5. May exceed maxFailedAttempts: CAPTCHA then never shows. */
     captchaAfter?: number;
-    limits?: Partial<Record<RateLimitAction, { limit: number; windowSeconds: number }>>;
+    /** Counted attempts after which `onMaxAttempts` applies. Integer >= 1, default 10. */
+    maxFailedAttempts?: number;
+    /**
+     * What happens at maxFailedAttempts. Default: "reset" when a mail hook below (or sendPasswordResetEmail) is set, else "none";
+     * "reset" without one is a CONFIG_ERROR. "reset": password sign-in is locked and one email with a reset link goes out
+     * (hooks.sendSignInLockedEmail, else hooks.sendPasswordResetEmail); completing the reset unlocks. "support": locked until
+     * `unlockSignIn`. "none": never locked (CAPTCHA only). Passkeys, magic links and SSO are never blocked by the lock.
+     */
+    onMaxAttempts?: "reset" | "support" | "none";
   };
   hooks?: {
     sendVerificationEmail?: (args: { tenantId: string; user: PublicUser; token: string }) => Promise<void> | void;
@@ -233,10 +256,11 @@ export interface AuthloomConfig {
     sendMagicLink?: (args: { tenantId: string; email: string; user: PublicUser | null; token: string }) => Promise<void> | void;
     /** Deliver an invitation. `token` is the single-use secret for `invitations.accept`; it is never stored or put in events, so this is the only place to read it. */
     sendInvitation?: (args: { tenantId: string; invitation: PublicInvitation; token: string }) => Promise<void> | void;
+    /** Sent once when password sign-in is locked with `signIn.onMaxAttempts: "reset"`. `token` is a password-reset token (same as sendPasswordResetEmail). Falls back to sendPasswordResetEmail when absent. */
+    sendSignInLockedEmail?: (args: { tenantId: string; user: PublicUser; token: string }) => Promise<void> | void;
     /**
      * CAPTCHA check (Turnstile, hCaptcha, reCAPTCHA...); the library makes no network call. Return true for a valid token.
-     * With it, sign-in asks for `ctx.captchaToken` after `rateLimit.captchaAfter` failures for an email (CAPTCHA_REQUIRED),
-     * and the per-email signInFailure limit no longer blocks. A throw counts as invalid.
+     * With it, sign-in asks for `ctx.captchaToken` after `signIn.captchaAfter` counted attempts for an email (CAPTCHA_REQUIRED). A throw counts as invalid.
      */
     verifyCaptcha?: (args: { tenantId: string; token: string; ip: string | null; action: "signIn" }) => Promise<boolean> | boolean;
     onEvent?: (event: AuthloomEvent) => Promise<void> | void;
@@ -592,6 +616,8 @@ export interface AuthloomTenant {
   getUserByEmail(email: string): Promise<PublicUser | null>;
   listUsers(opts?: { limit?: number; after?: string }): Promise<PublicUser[]>;
   updateUser(userId: string, patch: { name?: string | null; image?: string | null; metadata?: Record<string, Json> }): Promise<PublicUser>;
+  /** Clears the password sign-in lock and attempt count (see `signIn.onMaxAttempts`). */
+  unlockSignIn(userId: string): Promise<void>;
   disableUser(userId: string): Promise<void>;
   enableUser(userId: string): Promise<void>;
   deleteUser(userId: string): Promise<void>;

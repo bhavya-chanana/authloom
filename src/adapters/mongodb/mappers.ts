@@ -111,6 +111,8 @@ export const userDoc = (u: User): Doc => ({
   image: u.image ?? null,
   metadata: obj(u.metadata),
   mfaEnabled: u.mfaEnabled,
+  failedSignIns: u.failedSignIns ?? 0,
+  signInLockedAt: dateOrNull(u.signInLockedAt),
   disabledAt: dateOrNull(u.disabledAt),
   // null (not absent) when unset; the unique index only covers string values.
   externalId: u.externalId ?? null,
@@ -263,6 +265,8 @@ export const mapUser = (d: Row): User => ({
   image: str(d.image),
   metadata: obj(d.metadata),
   mfaEnabled: d.mfaEnabled as boolean,
+  failedSignIns: Number(d.failedSignIns ?? 0),
+  signInLockedAt: date(d.signInLockedAt),
   disabledAt: date(d.disabledAt),
   externalId: str(d.externalId),
   createdAt: reqDate(d.createdAt),
