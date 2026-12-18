@@ -212,6 +212,8 @@ export interface AuthloomConfig {
     /** Default: in-memory limiter. Pass false to disable. */
     limiter?: RateLimiter | false;
     /** Per-action limits. Defaults: signIn 10/15min (per IP, and per email and IP), signInFailure 100/hour (per email, failed sign-ins only; needs a limiter with peek), signUp 5/hour, passwordReset 5/hour, emailVerification 5/hour, magicLink 5/hour, mfa 10/15min, mfaFailure 20/day (per user, failed MFA codes only; needs a limiter with peek), clientAuth 300/min (per IP on every attempt, per client on failures only), apiKey 60/min (per IP, failed verifications only), invitation 10/15min (per IP, every accept attempt). */
+    /** Failed sign-ins per email (within the signInFailure window) after which sign-in needs a CAPTCHA token. Only with hooks.verifyCaptcha. Default 5. Needs a limiter with peek. */
+    captchaAfter?: number;
     limits?: Partial<Record<RateLimitAction, { limit: number; windowSeconds: number }>>;
   };
   hooks?: {
@@ -221,6 +223,12 @@ export interface AuthloomConfig {
     sendMagicLink?: (args: { tenantId: string; email: string; user: PublicUser | null; token: string }) => Promise<void> | void;
     /** Deliver an invitation. `token` is the single-use secret for `invitations.accept`; it is never stored or put in events, so this is the only place to read it. */
     sendInvitation?: (args: { tenantId: string; invitation: PublicInvitation; token: string }) => Promise<void> | void;
+    /**
+     * CAPTCHA check (Turnstile, hCaptcha, reCAPTCHA...); the library makes no network call. Return true for a valid token.
+     * With it, sign-in asks for `ctx.captchaToken` after `rateLimit.captchaAfter` failures for an email (CAPTCHA_REQUIRED),
+     * and the per-email signInFailure limit no longer blocks. A throw counts as invalid.
+     */
+    verifyCaptcha?: (args: { tenantId: string; token: string; ip: string | null; action: "signIn" }) => Promise<boolean> | boolean;
     onEvent?: (event: AuthloomEvent) => Promise<void> | void;
   };
   /**

@@ -1713,6 +1713,21 @@ export const devKms = (secret: string): KeyManagementProvider => localKms(secret
 **Rate limiting and proxies**
 
 - [ ] Defaults per action: sign-in 10 per 15 minutes (per IP, and per email and IP together, so a stranger's wrong guesses cannot lock the owner out), failed sign-ins 100 per hour per email (`signInFailure`), changing a password 10 per 15 minutes per user, sign-up 5 per hour, password reset 5 per hour, email verification 5 per hour, magic link 5 per hour, MFA 10 per 15 minutes (per challenge and per IP), MFA failures 20 per day per user (wrong TOTP or recovery codes, checked before the code; also `mfa.verifyCode`), passkey 20 per 15 minutes, client authentication 300 per minute, API key failures 60 per minute, invitation accepts 10 per 15 minutes. Override with `rateLimit.limits`. `limiter: false` turns it off (tests only).
+- [ ] **Configure a CAPTCHA to avoid email-based lockout.** Without `hooks.verifyCaptcha`, the `signInFailure` cap (100 failures per hour per email, from any IP) blocks sign-in for that email, so anyone who knows an address can keep its owner out. With the hook, that cap stops blocking: after `rateLimit.captchaAfter` (default 5) failures for an email, `signIn` requires `ctx.captchaToken` and throws `CAPTCHA_REQUIRED` (HTTP 401) before checking the password. The hook is yours to implement (the library makes no network call); the HTTP `/sign-in` route reads an optional `captchaToken` body field. The count is the same for emails without an account. It needs a limiter with `peek`. Example with Cloudflare Turnstile:
+
+  ```ts
+  hooks: {
+    verifyCaptcha: async ({ token, ip }) => {
+      const r = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
+        method: "POST",
+        body: new URLSearchParams({ secret: process.env.TURNSTILE_SECRET!, response: token, ...(ip ? { remoteip: ip } : {}) }),
+      });
+      return ((await r.json()) as { success?: boolean }).success === true;
+    },
+  },
+  ```
+
+  On `CAPTCHA_REQUIRED`, show the widget and resend the sign-in with the token. Per-IP and per-(email, IP) sign-in limits still block.
 - [ ] **Multi-instance deployments need a shared limiter.** The default is in memory, per process, so ten instances allow ten times the attempts. Pass a `RateLimiter` backed by Redis or similar:
 
 ```ts

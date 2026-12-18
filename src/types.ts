@@ -329,4 +329,6 @@ export type PublicSsoConnection = Omit<SsoConnection, "clientSecret"> & { hasCli
 export interface RequestContext {
   ip?: string | null;
   userAgent?: string | null;
+  /** CAPTCHA response token from the client; checked by hooks.verifyCaptcha when sign-in requires it. */
+  captchaToken?: string | null;
 }

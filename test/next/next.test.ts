@@ -92,6 +92,17 @@ describe("auth routes", () => {
     const big = await s.kw.handler(req("/sign-in", { body: { email: "a".repeat(200_000) } }));
     expect(big.status).toBe(413);
   });
+  it("sign-in passes captchaToken to the CAPTCHA hook", async () => {
+    const seen: string[] = [];
+    const c = setup({}, { rateLimit: { captchaAfter: 1 }, hooks: { verifyCaptcha: ({ token }) => (seen.push(token), token === "good") } });
+    await signUp(c.kw);
+    await c.kw.handler(req("/sign-in", { body: { email: "a@b.co", password: "wrong-password" } }));
+    const need = await c.kw.handler(req("/sign-in", { body: { email: "a@b.co", password: PW } }));
+    expect(need.status).toBe(401);
+    expect((await j(need)).error.code).toBe("CAPTCHA_REQUIRED");
+    expect((await c.kw.handler(req("/sign-in", { body: { email: "a@b.co", password: PW, captchaToken: "good" } }))).status).toBe(200);
+    expect(seen).toEqual(["good"]);
+  });
   it("sign-in / session / sign-out", async () => {
     await signUp(s.kw);
     const bad = await s.kw.handler(req("/sign-in", { body: { email: "a@b.co", password: "wrong-password" } }));

@@ -357,7 +357,11 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
     setSession(c.cookies, r.sessionToken, r.session);
     return json(201, { user: r.user });
   });
-  post("/sign-in", async (c) => respondSignIn(c, await c.auth.signIn({ email: str(c, "email"), password: str(c, "password") }, rctx(c)), 200));
+  post("/sign-in", async (c) => {
+    const captchaToken = bodyOf(c).captchaToken;
+    const r = await c.auth.signIn({ email: str(c, "email"), password: str(c, "password") }, { ...rctx(c), ...(typeof captchaToken === "string" ? { captchaToken } : {}) });
+    return respondSignIn(c, r, 200);
+  });
   post("/mfa/verify", async (c) => {
     const rc = optStr(c, "recoveryCode");
     const proof = rc ? { recoveryCode: rc } : { code: str(c, "code") };

@@ -252,6 +252,8 @@ export { handler as GET, handler as POST, handler as PATCH, handler as DELETE, h
 const session = await authHttp.getSession({ cookies: (await cookies()).toString() });
 ```
 
+Sign-in CAPTCHA: set `hooks.verifyCaptcha({ tenantId, token, ip, action })` (Turnstile, hCaptcha, reCAPTCHA; return `true` when valid). After `rateLimit.captchaAfter` (default 5) failed sign-ins for an email, `signIn` needs `ctx.captchaToken` (HTTP: a `captchaToken` field in the `/sign-in` body) and otherwise throws `CAPTCHA_REQUIRED` (401) before the password is checked; the per-email failure cap then no longer blocks. Without the hook that cap (100 failures per hour per email) blocks sign-in for the email, so configure a CAPTCHA to avoid email-based lockout. See `docs/onboarding.md` for a Turnstile example.
+
 Both adapters mount the same routes: `/sign-up`, `/sign-in`, `/mfa/*`, `/magic-link/*`, `/passkeys/*`, `/password/*`, `/email/*`, `/session`, `/token*`, `/oauth/:provider` and its callback, and `/sso/:connectionId` and its callback. Cookies are `__Host-` prefixed when secure, and state-changing requests need a same-origin `Origin` header or a Bearer token.
 
 ## Running as an OIDC provider

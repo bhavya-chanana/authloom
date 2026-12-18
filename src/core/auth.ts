@@ -180,7 +180,23 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
       const email = normalizeEmail(typeof input.email === "string" ? input.email : "");
       // The per-email key includes the IP, so a stranger's guesses cannot lock the owner out; failures are capped per email below.
       await internals.rateLimit("signIn", [ipKey("signIn", ctx.ip), `signIn:${tenantId}:email:${email}:ip:${ctx.ip ?? "-"}`], tenantId);
-      await internals.rateLimitPeek("signInFailure", [emailKey("signInFailure", email)], tenantId);
+      const failKey = emailKey("signInFailure", email);
+      if (hooks.verifyCaptcha) {
+        // Same for unknown emails (failures are counted before the account lookup), so this reveals nothing about the account.
+        if (await internals.rateLimitReached("signInFailure", failKey, config.rateLimit?.captchaAfter ?? 5)) {
+          let valid = false;
+          if (typeof ctx.captchaToken === "string" && ctx.captchaToken) {
+            try {
+              valid = (await hooks.verifyCaptcha({ tenantId, token: ctx.captchaToken, ip: ctx.ip ?? null, action: "signIn" })) === true;
+            } catch (err) {
+              console.warn("[authloom] verifyCaptcha hook threw:", err instanceof Error ? err.name : "error");
+            }
+          }
+          if (!valid) throw new AuthloomError("CAPTCHA_REQUIRED", "CAPTCHA required");
+        }
+      } else {
+        await internals.rateLimitPeek("signInFailure", [failKey], tenantId);
+      }
       const fail = async (reason: string): Promise<never> => {
         try {
           await internals.rateLimit("signInFailure", [emailKey("signInFailure", email)], tenantId);
