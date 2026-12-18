@@ -5,7 +5,7 @@ import { AuthloomError } from "../errors.js";
 import type { AuthMethod, Json, Session, User, VerificationToken, VerificationTokenType } from "../types.js";
 import { addSeconds, claimRefreshToken, DAY, toPublicUser, type AuthloomInternals } from "./context.js";
 import { normalizeEmail, parseEmail } from "./email.js";
-import { applyAutoJoin, assertSignUpAllowed, assertSsoNotRequired, ssoConnectionRequiredFor } from "./org.js";
+import { applyAutoJoin, assertSignUpAllowed, assertSsoNotRequired, scrubUnverifiedCredentials, ssoConnectionRequiredFor } from "./org.js";
 import { checkPasswordPolicy, hashPassword, needsRehash, verifyDummy, verifyPassword } from "./password.js";
 
 const MAX_SIGNIN_PASSWORD_LENGTH = 1024;
@@ -352,11 +352,15 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
       if (user.disabledAt) throw new AuthloomError("USER_DISABLED", "Account disabled");
       // A reset token issued before SSO was enforced must not set a password afterwards.
       await assertSsoNotRequired(internals, tenantId, user.email);
+      const passwordHash = await hashPassword(newPassword);
       const t = now();
+      // Proving the inbox must not leave a pre-registrant's factors, passkeys, links or keys usable (as magic links do).
+      if (!user.emailVerifiedAt) await scrubUnverifiedCredentials(internals, user.id);
       const updated = await adapter.updateUser(user.id, {
-        passwordHash: await hashPassword(newPassword),
+        passwordHash,
         // Completing a reset proves control of the inbox.
         emailVerifiedAt: user.emailVerifiedAt ?? t,
+        ...(user.emailVerifiedAt ? {} : { mfaEnabled: false }),
         updatedAt: t,
       });
       await revokeAllCredentials(user.id);

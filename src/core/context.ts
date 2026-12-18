@@ -213,6 +213,8 @@ export function createInternals(config: AuthloomConfig): AuthloomInternals {
         const mfaToken = randomToken();
         const t = now();
         const expiresAt = addSeconds(t, pendingTtl);
+        // One live challenge per user: older tokens would each bring a fresh guess budget.
+        await adapter.deleteVerificationTokens(tenantId, user.id, "mfa_pending");
         await adapter.createVerificationToken({
           id: generateId(t.getTime()),
           tenantId,

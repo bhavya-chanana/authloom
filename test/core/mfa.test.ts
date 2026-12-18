@@ -208,4 +208,72 @@ describe("mfa", () => {
     for (let i = 0; i < 3; i++) await code(s.auth.mfa.verifySignIn(ch.mfaToken, { code: "000000" }));
     expect(await code(s.auth.mfa.verifySignIn(ch.mfaToken, { code: "000000" }))).toBe("RATE_LIMITED");
   });
+
+  describe("per-user failure limit", () => {
+    const lim = (n: number) => setup({ secret: SECRET, rateLimit: { limits: { mfaFailure: { limit: n, windowSeconds: 86400 } } } });
+
+    it("blocks up front after N wrong codes across fresh challenges, then recovers", async () => {
+      const s = lim(3);
+      const { enr } = await enabledUser(s);
+      for (let i = 0; i < 3; i++) {
+        const ch = await challenge(s);
+        expect(await code(s.auth.mfa.verifySignIn(ch.mfaToken, { code: "000000" }))).toBe("INVALID_MFA_CODE");
+      }
+      const ch = await challenge(s);
+      expect(await code(s.auth.mfa.verifySignIn(ch.mfaToken, { code: codeFor(s, enr.secret) }))).toBe("RATE_LIMITED");
+      expect(s.events.some((e) => e.type === "rate_limited" && e.action === "mfaFailure")).toBe(true);
+      s.clock.advance(86_400_000 + 31_000);
+      const ch2 = await challenge(s);
+      expect(await code(s.auth.mfa.verifySignIn(ch2.mfaToken, { code: codeFor(s, enr.secret) }))).toBe("ok");
+    });
+
+    it("counts wrong recovery codes too", async () => {
+      const s = lim(2);
+      const { recoveryCodes } = await enabledUser(s);
+      for (let i = 0; i < 2; i++) {
+        const ch = await challenge(s);
+        expect(await code(s.auth.mfa.verifySignIn(ch.mfaToken, { recoveryCode: "aaaaa-bbbbb" }))).toBe("INVALID_MFA_CODE");
+      }
+      const ch = await challenge(s);
+      expect(await code(s.auth.mfa.verifySignIn(ch.mfaToken, { recoveryCode: recoveryCodes[0]! }))).toBe("RATE_LIMITED");
+    });
+
+    it("verifyCode is limited too", async () => {
+      const s = lim(3);
+      const { u, enr } = await enabledUser(s);
+      for (let i = 0; i < 3; i++) expect(await s.auth.mfa.verifyCode(u.id, "000000")).toBe(false);
+      expect(await code(s.auth.mfa.verifyCode(u.id, codeFor(s, enr.secret)))).toBe("RATE_LIMITED");
+    });
+
+    it("is per user", async () => {
+      const s = lim(2);
+      const { u } = await enabledUser(s);
+      const b = (await s.auth.signUp({ email: "c@d.co", password: PW })).user;
+      const enr = await s.auth.mfa.enrollTotp(b.id);
+      await s.auth.mfa.confirmTotp(b.id, enr.factorId, codeFor(s, enr.secret));
+      s.clock.advance(31_000);
+      for (let i = 0; i < 2; i++) await s.auth.mfa.verifyCode(u.id, "000000");
+      expect(await code(s.auth.mfa.verifyCode(u.id, "000000"))).toBe("RATE_LIMITED");
+      expect(await s.auth.mfa.verifyCode(b.id, codeFor(s, enr.secret))).toBe(true);
+    });
+
+    it("does not count successes", async () => {
+      const s = lim(2);
+      const { enr } = await enabledUser(s);
+      for (let i = 0; i < 5; i++) {
+        const ch = await challenge(s);
+        expect(await code(s.auth.mfa.verifySignIn(ch.mfaToken, { code: codeFor(s, enr.secret) }))).toBe("ok");
+        s.clock.advance(31_000);
+      }
+    });
+
+    it("keeps one live challenge per user", async () => {
+      const s = lim(5);
+      const { enr } = await enabledUser(s);
+      const first = await challenge(s);
+      const second = await challenge(s);
+      expect(await code(s.auth.mfa.verifySignIn(first.mfaToken, { code: codeFor(s, enr.secret) }))).toBe("INVALID_TOKEN");
+      expect(await code(s.auth.mfa.verifySignIn(second.mfaToken, { code: codeFor(s, enr.secret) }))).toBe("ok");
+    });
+  });
 });

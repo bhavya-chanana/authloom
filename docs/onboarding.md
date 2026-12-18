@@ -541,6 +541,8 @@ Accounts without a password (social, passkey, magic link) can add one with `POST
 
 `requireVerifiedEmail: true` blocks password sign-in with `EMAIL_NOT_VERIFIED` (403) until the address is verified. Magic links and verified social identities verify the address by themselves.
 
+Completing a password reset on an unverified account first removes everything its registrant set up (second factors, passkeys, linked identities, API keys, sessions), as magic links do.
+
 ### 1.7 Magic links
 
 Passwordless sign-in by email. The hook is configured; set `magicLink.allowSignUp: true` if a link should also create accounts for unknown addresses (off by default). Links last 15 minutes, are single use, and using one verifies the email.
@@ -564,6 +566,8 @@ export async function finishMagicLink(token: string): Promise<Result> {
 ### 1.8 MFA (TOTP and recovery codes)
 
 TOTP (RFC 6238: SHA-1, 6 digits, 30 s, plus or minus one step) with ten single-use recovery codes. It needs `secret` (or `kms`) because the TOTP secret is encrypted at rest. `mfa: { issuer: "YourApp" }` sets the label shown in authenticator apps.
+
+After `rateLimit.limits.mfaFailure` wrong codes (default 20 a day) the user gets `RATE_LIMITED` for the rest of the window, even with a correct code; watch for `rate_limited` events with `action: "mfaFailure"`. A new sign-in replaces the user's pending MFA challenge. A custom limiter must implement `peek`, or wrong codes are counted but never blocked up front.
 
 ```ts
 // file: web/mfa.ts
@@ -1704,7 +1708,7 @@ export const devKms = (secret: string): KeyManagementProvider => localKms(secret
 
 **Rate limiting and proxies**
 
-- [ ] Defaults per action: sign-in 10 per 15 minutes (per IP and per email), sign-up 5 per hour, password reset 5 per hour, email verification 5 per hour, magic link 5 per hour, MFA 10 per 15 minutes, passkey 20 per 15 minutes, client authentication 300 per minute, API key failures 60 per minute, invitation accepts 10 per 15 minutes. Override with `rateLimit.limits`. `limiter: false` turns it off (tests only).
+- [ ] Defaults per action: sign-in 10 per 15 minutes (per IP and per email), sign-up 5 per hour, password reset 5 per hour, email verification 5 per hour, magic link 5 per hour, MFA 10 per 15 minutes (per challenge and per IP), MFA failures 20 per day per user (wrong TOTP or recovery codes, checked before the code; also `mfa.verifyCode`), passkey 20 per 15 minutes, client authentication 300 per minute, API key failures 60 per minute, invitation accepts 10 per 15 minutes. Override with `rateLimit.limits`. `limiter: false` turns it off (tests only).
 - [ ] **Multi-instance deployments need a shared limiter.** The default is in memory, per process, so ten instances allow ten times the attempts. Pass a `RateLimiter` backed by Redis or similar:
 
 ```ts
