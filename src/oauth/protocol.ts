@@ -40,6 +40,7 @@ export interface OidcProtocol {
   exchange(p: OAuthProvider, input: OAuthCallbackInput): Promise<Exchange>;
 }
 
+const FAILED_DISCOVERY_TTL_MS = 30_000;
 const truthy = (v: unknown): boolean => v === true || v === "true" || v === 1 || v === "1";
 const str = (v: unknown): string | null => (typeof v === "string" && v.length > 0 ? v : null);
 
@@ -81,15 +82,18 @@ export function createOidcProtocol(options: OidcProtocolOptions): OidcProtocol {
   const cacheKey = (p: OAuthProvider): string => `${p.id}\0${p.issuer ?? p.tokenEndpoint ?? ""}`;
 
   // ── discovery (cached per provider) ──
-  const asCache = new Map<string, { at: number; promise: Promise<o.AuthorizationServer> }>();
+  const asCache = new Map<string, { at: number; failed?: boolean; promise: Promise<o.AuthorizationServer> }>();
   function getServer(p: OAuthProvider): Promise<o.AuthorizationServer> {
     const key = cacheKey(p);
     const cached = asCache.get(key);
-    if (cached && (ttl === undefined || now().getTime() - cached.at < ttl)) return cached.promise;
-    const entry = { at: now().getTime(), promise: discover(p) };
+    const limit = cached?.failed ? FAILED_DISCOVERY_TTL_MS : ttl;
+    if (cached && (limit === undefined || now().getTime() - cached.at < limit)) return cached.promise;
+    const entry: { at: number; failed?: boolean; promise: Promise<o.AuthorizationServer> } = { at: now().getTime(), promise: discover(p) };
     asCache.set(key, entry);
+    // A failed discovery is remembered briefly so a broken or hostile issuer cannot make every request fetch again.
     entry.promise.catch(() => {
-      if (asCache.get(key) === entry) asCache.delete(key);
+      entry.failed = true;
+      entry.at = now().getTime();
     });
     return entry.promise;
   }
@@ -123,10 +127,12 @@ export function createOidcProtocol(options: OidcProtocolOptions): OidcProtocol {
   const jwksCache = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
   function jwksFor(p: OAuthProvider, as: o.AuthorizationServer) {
     if (!as.jwks_uri) throw new AuthloomError("OAUTH_ERROR", "Provider has no jwks_uri");
+    const uri = new URL(as.jwks_uri);
+    if (uri.protocol !== "https:" && !(allowInsecure && uri.protocol === "http:")) throw new AuthloomError("OAUTH_ERROR", "jwks_uri must use https");
     const key = `${cacheKey(p)}\0${as.jwks_uri}`;
     let jwks = jwksCache.get(key);
     if (!jwks) {
-      jwks = createRemoteJWKSet(new URL(as.jwks_uri), fetchImpl ? { [joseCustomFetch]: fetchImpl as never } : {});
+      jwks = createRemoteJWKSet(uri, { [joseCustomFetch]: doFetch as never });
       jwksCache.set(key, jwks);
     }
     return jwks;

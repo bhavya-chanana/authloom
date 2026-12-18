@@ -30,7 +30,7 @@ export interface RateLimiter {
   peek?(key: string, opts: { limit: number; windowSeconds: number }): Promise<{ allowed: boolean; retryAfterSeconds: number }>;
 }
 
-export type RateLimitAction = "signIn" | "signUp" | "passwordReset" | "emailVerification" | "magicLink" | "mfa" | "mfaFailure" | "passkey" | "clientAuth" | "apiKey" | "invitation";
+export type RateLimitAction = "signIn" | "signUp" | "passwordReset" | "emailVerification" | "magicLink" | "mfa" | "mfaFailure" | "passkey" | "clientAuth" | "apiKey" | "invitation" | "discover";
 
 /** Every event carries the tenant it happened in. */
 export type AuthloomEvent = { tenantId: string } & (
@@ -206,12 +206,17 @@ export interface AuthloomConfig {
     fetch?: typeof fetch;
     /** Allow http:// issuers and endpoints. Tests and local dev only. Default false. */
     allowInsecureRequests?: boolean;
+    /**
+     * Let the default SSO fetch reach loopback, private and link-local addresses (on-prem identity providers).
+     * Default false. Ignored when a custom `fetch` is set, which bypasses the egress guard.
+     */
+    allowPrivateNetwork?: boolean;
   };
   webauthn?: WebAuthnRpConfig | ((tenantId: string) => WebAuthnRpConfig | Promise<WebAuthnRpConfig>);
   rateLimit?: {
     /** Default: in-memory limiter. Pass false to disable. */
     limiter?: RateLimiter | false;
-    /** Per-action limits. Defaults: signIn 10/15min, signUp 5/hour, passwordReset 5/hour, emailVerification 5/hour, magicLink 5/hour, mfa 10/15min, mfaFailure 20/day (per user, failed MFA codes only; needs a limiter with peek), clientAuth 300/min (per IP on every attempt, per client on failures only), apiKey 60/min (per IP, failed verifications only), invitation 10/15min (per IP, every accept attempt). */
+    /** Per-action limits. Defaults: signIn 10/15min, signUp 5/hour, passwordReset 5/hour, emailVerification 5/hour, magicLink 5/hour, mfa 10/15min, mfaFailure 20/day (per user, failed MFA codes only; needs a limiter with peek), clientAuth 300/min (per IP on every attempt, per client on failures only), apiKey 60/min (per IP, failed verifications only), invitation 10/15min (per IP, every accept attempt), discover 30/min (per IP). */
     limits?: Partial<Record<RateLimitAction, { limit: number; windowSeconds: number }>>;
   };
   hooks?: {
@@ -424,6 +429,12 @@ export interface Domains {
   list(): Promise<TenantDomain[]>;
   /** Drops a claim, verified or not. Idempotent. */
   remove(id: string): Promise<void>;
+  /**
+   * Re-checks a claim's TXT record; run it daily for every claim. A pending claim is verified as `verify` does. A
+   * verified claim whose record is definitively gone is deleted (`{ verified: false, domain: null }`), which also
+   * ends enforceSso and auto-join for that domain; a transient DNS error keeps it.
+   */
+  recheck(id: string): Promise<{ verified: boolean; domain: TenantDomain | null }>;
 }
 
 export interface SsoConnectionInput {
@@ -602,7 +613,7 @@ export interface Authloom extends AuthloomTenant {
    * Which tenant owns the domain of this email? Only verified domains count. Resolves null for an unknown
    * domain or an invalid email. Not tenant scoped, so a login page can route the user before they pick a tenant.
    */
-  discover(email: string): Promise<Discovery | null>;
+  discover(email: string, ctx?: RequestContext): Promise<Discovery | null>;
   /** Public JWKS for asymmetric algs (empty keys array for HS256). Shared by all tenants. */
   getJwks(): Promise<{ keys: Record<string, unknown>[] }>;
 }

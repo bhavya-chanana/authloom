@@ -339,7 +339,8 @@ describe("login: just-in-time provisioning", () => {
 
 describe("login: linking an existing user", () => {
   it("links to a verified user by email when the IdP verified it, and keeps their password", async () => {
-    const { acme, connect, login, adapter } = await setup();
+    const { acme, connect, login, adapter, verifyDomain } = await setup();
+    await verifyDomain("acme", "acme.com");
     const u = await acme.signUp({ email: "have@acme.com", password: PW });
     await adapter.updateUser(u.user.id, { emailVerifiedAt: new Date() });
     const c = await connect();
@@ -392,7 +393,8 @@ describe("login: linking an existing user", () => {
   });
 
   it("a second subject of the same connection with the same verified email links to the same user (same tenant, same IdP)", async () => {
-    const { connect, login, adapter } = await setup();
+    const { connect, login, adapter, verifyDomain } = await setup();
+    await verifyDomain("acme", "acme.com");
     const c = await connect();
     const first = await login("acme", c.id, ident("one@acme.com", "sub-a"));
     const second = await login("acme", c.id, ident("one@acme.com", "sub-b"));
@@ -401,9 +403,61 @@ describe("login: linking an existing user", () => {
   });
 });
 
+describe("link policy and egress guard", () => {
+  it("does not link a verified user at a domain this tenant has not verified, even when the IdP asserts the email", async () => {
+    const { acme, connect, loginRaw, adapter } = await setup();
+    const u = await acme.signUp({ email: "victim@gmail.com", password: PW });
+    await adapter.updateUser(u.user.id, { emailVerifiedAt: new Date() });
+    const c = await connect();
+    expect(await code(loginRaw("acme", c.id, ident("victim@gmail.com", "partner-1")))).toBe("ACCOUNT_LINK_DENIED");
+    expect(await adapter.getAccount("acme", `sso:${c.id}`, "partner-1")).toBeNull();
+    expect(await adapter.listAccountsByUser(u.user.id)).toEqual([]);
+  });
+
+  it("still links a verified user at a domain the tenant owns", async () => {
+    const { acme, connect, login, adapter, verifyDomain } = await setup();
+    await verifyDomain("acme", "acme.com");
+    const u = await acme.signUp({ email: "own@acme.com", password: PW });
+    await adapter.updateUser(u.user.id, { emailVerifiedAt: new Date() });
+    const c = await connect();
+    expect((await login("acme", c.id, ident("own@acme.com", "o-1"))).user.id).toBe(u.user.id);
+  });
+
+  it("refuses a jwks_uri on a private address and never requests it", async () => {
+    const seen: string[] = [];
+    const IDP = "https://idp.test";
+    const spy = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      seen.push(url);
+      if (url.startsWith("http://169.254.169.254")) return Response.json({ keys: [] });
+      const res = await fake.fetch(url.replace(IDP, fake.base), init);
+      if (!url.endsWith("/.well-known/openid-configuration")) return res;
+      const doc = (await res.json()) as Record<string, string>;
+      return Response.json({ ...doc, issuer: IDP, authorization_endpoint: `${IDP}/authorize`, token_endpoint: `${IDP}/token`, userinfo_endpoint: `${IDP}/userinfo`, jwks_uri: "http://169.254.169.254/keys" });
+    }) as typeof fetch;
+    const { connect, loginRaw } = await setup({ sso: { fetch: spy, allowInsecureRequests: false } });
+    const c = await connect("acme", { issuer: IDP });
+    expect(await code(loginRaw("acme", c.id, ident("a@acme.com", "u-1", { iss: IDP })))).toBe("OAUTH_ERROR");
+    expect(seen.some((u) => u.includes("169.254.169.254"))).toBe(false);
+  });
+
+  it("does not refetch a failed discovery within 30 seconds", async () => {
+    let discoveryCalls = 0;
+    const failing = (async (input: string | URL | Request) => {
+      if (String(input instanceof Request ? input.url : input).endsWith("/.well-known/openid-configuration")) discoveryCalls++;
+      return new Response("nope", { status: 500 });
+    }) as typeof fetch;
+    const { acme, connect } = await setup({ sso: { fetch: failing, allowInsecureRequests: true } });
+    const c = await connect();
+    for (let i = 0; i < 3; i++) await code(acme.sso.authorizationUrl(c.id, { redirectUri: REDIRECT }));
+    expect(discoveryCalls).toBe(1);
+  });
+});
+
 describe("tenant isolation", () => {
   it("a connection of tenant A cannot be used from tenant B, and a user in B is never linked or created from A's connection", async () => {
-    const { acme, globex, connect, login, begin, adapter } = await setup();
+    const { acme, globex, connect, login, begin, adapter, verifyDomain } = await setup();
+    await verifyDomain("globex", "corp.com");
     const a = await connect("acme");
     const g = await connect("globex");
     const gUser = await globex.signUp({ email: "same@corp.com", password: PW });

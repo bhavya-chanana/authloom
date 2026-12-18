@@ -199,3 +199,42 @@ describe("auth.discover", () => {
     expect(await auth.discover("real@acme.com")).toEqual(await auth.discover("ghost@acme.com"));
   });
 });
+
+describe("domains.recheck", () => {
+  const verified = async () => {
+    const t = await two();
+    const a = await t.acme.domains.add("acme.com");
+    t.records[a.txtRecord.name] = [[a.txtRecord.value]];
+    await t.acme.domains.verify(a.domain.id);
+    return { ...t, a };
+  };
+
+  it("deletes the claim when the record is definitively gone", async () => {
+    const { auth, acme, records, a } = await verified();
+    delete records[a.txtRecord.name];
+    expect(await acme.domains.recheck(a.domain.id)).toEqual({ verified: false, domain: null });
+    expect(await auth.discover("bob@acme.com")).toBeNull();
+    expect(await acme.domains.list()).toEqual([]);
+  });
+
+  it("keeps the claim on a transient DNS error", async () => {
+    const { acme, records, a } = await verified();
+    records[a.txtRecord.name] = Object.assign(new Error("timeout"), { code: "ETIMEOUT" });
+    expect((await acme.domains.recheck(a.domain.id)).verified).toBe(true);
+    expect(await acme.domains.list()).toHaveLength(1);
+  });
+
+  it("keeps a claim whose record still matches", async () => {
+    const { acme, a } = await verified();
+    expect(await acme.domains.recheck(a.domain.id)).toMatchObject({ verified: true });
+  });
+});
+
+describe("auth.discover rate limit", () => {
+  it("returns 429-style RATE_LIMITED after 30 lookups per minute per IP, other IPs unaffected", async () => {
+    const { auth } = await two();
+    for (let i = 0; i < 30; i++) await auth.discover("x@acme.com", { ip: "1.1.1.1" });
+    expect(await code(auth.discover("x@acme.com", { ip: "1.1.1.1" }))).toBe("RATE_LIMITED");
+    expect(await code(auth.discover("x@acme.com", { ip: "2.2.2.2" }))).toBe("ok");
+  });
+});

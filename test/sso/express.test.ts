@@ -129,7 +129,10 @@ describe("express: enterprise SSO routes", () => {
   });
 
   it("MFA users get the mfaToken on the success redirect and no session cookie", async () => {
-    const { app, conn, auth, adapter } = await setup();
+    const { app, conn, auth, adapter, records } = await setup();
+    const { domain, txtRecord } = await auth.tenant("acme").domains.add("acme.com");
+    records[txtRecord.name] = [[txtRecord.value]];
+    await auth.tenant("acme").domains.verify(domain.id);
     const u = await auth.tenant("acme").signUp({ email: "mfa@acme.com", password: PW });
     await adapter.updateUser(u.user.id, { emailVerifiedAt: new Date(), mfaEnabled: true });
     await adapter.createMfaFactor({ id: "f1", userId: u.user.id, type: "totp", secret: "x", label: null, confirmedAt: new Date(), lastUsedStep: null, createdAt: new Date() });

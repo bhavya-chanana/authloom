@@ -7,12 +7,12 @@ import { authloomScimExpress } from "../../src/express/index.js";
 
 const pem = generateKeyPairPem().privateKeyPem;
 
-async function setup(mount: (app: express.Express, h: express.RequestHandler) => void, opts: Parameters<typeof authloomScimExpress>[1] = {}) {
+async function setup(mount: (app: express.Express, h: express.RequestHandler) => void, opts: Partial<Parameters<typeof authloomScimExpress>[1]> = {}) {
   const auth = createAuthloom({ adapter: memoryAdapter(), jwt: { issuer: "https://auth.test", audience: "api", privateKeyPem: pem }, rateLimit: { limiter: false } });
   await auth.tenants.create({ id: "acme", name: "Acme" });
   const { key } = await auth.tenant("acme").apiKeys.create({ name: "scim", scopes: ["scim"] });
   const app = express();
-  mount(app, authloomScimExpress(auth, opts));
+  mount(app, authloomScimExpress(auth, { exposeRole: () => true, ...opts }));
   app.get("/other", (_req, res) => void res.send("other"));
   return { app, key, auth };
 }
@@ -64,7 +64,7 @@ describe("authloomScimExpress", () => {
     });
     await auth.tenants.create({ id: "acme", name: "Acme" });
     const app = express();
-    app.use(authloomScimExpress(auth));
+    app.use(authloomScimExpress(auth, { exposeRole: () => true }));
     const bad = `alk_${"A".repeat(12)}_${"B".repeat(43)}`;
     const codes: number[] = [];
     for (let i = 0; i < 4; i++) codes.push((await request(app).get("/t/acme/scim/v2/Users").set("Authorization", `Bearer ${bad}`)).status);

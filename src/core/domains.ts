@@ -2,7 +2,7 @@
 import { AdapterConflictError } from "../adapter.js";
 import type { Discovery, Domains } from "../config.js";
 import { AuthloomError } from "../errors.js";
-import type { TenantDomain } from "../types.js";
+import type { RequestContext, TenantDomain } from "../types.js";
 import type { AuthloomInternals } from "./context.js";
 import { timingSafeEqualStr } from "./crypto.js";
 import { isValidEmail, normalizeEmail } from "./email.js";
@@ -24,15 +24,16 @@ export function createDomains(internals: AuthloomInternals, tenantId: string): D
     return dns.resolveTxt(name);
   }
 
-  /** Does any TXT record at `_authloom.<domain>` carry the expected value? Fails closed: any lookup error is "no". */
-  async function proves(d: TenantDomain): Promise<boolean> {
+  /** "match", "miss" (the DNS answer definitively lacks the record) or "error" (could not tell). Verifying treats both as "no". */
+  async function proves(d: TenantDomain): Promise<"match" | "miss" | "error"> {
     let records: unknown;
     try {
       records = await resolveTxt(`${RECORD_PREFIX}${d.domain}`);
-    } catch {
-      return false;
+    } catch (e) {
+      const c = (e as { code?: unknown } | null)?.code;
+      return c === "ENOTFOUND" || c === "ENODATA" ? "miss" : "error";
     }
-    if (!Array.isArray(records)) return false;
+    if (!Array.isArray(records)) return "error";
     const expected = txtRecord(d).value;
     let found = false;
     for (const rec of records) {
@@ -40,7 +41,7 @@ export function createDomains(internals: AuthloomInternals, tenantId: string): D
       const value = Array.isArray(rec) && rec.every((c) => typeof c === "string") ? (rec as string[]).join("").trim() : null;
       if (value !== null && timingSafeEqualStr(value, expected)) found = true; // no early exit: same work whichever record matches
     }
-    return found;
+    return found ? "match" : "miss";
   }
 
   async function own(id: string): Promise<TenantDomain | null> {
@@ -81,7 +82,7 @@ export function createDomains(internals: AuthloomInternals, tenantId: string): D
       if (d.verifiedAt) return { verified: true, domain: d };
       // Skip the DNS lookup when someone else already holds the domain.
       if (await adapter.getVerifiedTenantDomain(d.domain)) throw new AuthloomError("DOMAIN_TAKEN", "Domain is already verified by another tenant");
-      if (!(await proves(d))) return { verified: false, domain: d };
+      if ((await proves(d)) !== "match") return { verified: false, domain: d };
       try {
         const marked = await adapter.markTenantDomainVerified(d.id, now());
         if (!marked) throw notFound();
@@ -91,6 +92,18 @@ export function createDomains(internals: AuthloomInternals, tenantId: string): D
         if (e instanceof AdapterConflictError) throw new AuthloomError("DOMAIN_TAKEN", "Domain is already verified by another tenant");
         throw e;
       }
+    },
+
+    async recheck(id) {
+      const d = await own(id);
+      if (!d) throw notFound();
+      if (!d.verifiedAt) return this.verify(id);
+      const r = await proves(d);
+      if (r === "miss") {
+        await adapter.deleteTenantDomain(d.id);
+        return { verified: false, domain: null };
+      }
+      return { verified: true, domain: d };
     },
 
     list: () => adapter.listTenantDomains(tenantId),
@@ -103,8 +116,9 @@ export function createDomains(internals: AuthloomInternals, tenantId: string): D
 }
 
 /** `auth.discover(email)`: the tenant that verified the email's domain, if any. */
-export function createDiscover(internals: AuthloomInternals): (email: string) => Promise<Discovery | null> {
-  return async (email) => {
+export function createDiscover(internals: AuthloomInternals): (email: string, ctx?: RequestContext) => Promise<Discovery | null> {
+  return async (email, ctx) => {
+    await internals.rateLimit("discover", [ctx?.ip ? `discover:ip:${ctx.ip}` : null], internals.defaultTenantId);
     if (typeof email !== "string") return null;
     const normalized = normalizeEmail(email);
     if (!isValidEmail(normalized)) return null;

@@ -348,11 +348,11 @@ export function withToken<C = unknown>(
  * SCIM 2.0 provisioning (`authloom/scim`) for a Next.js route handler:
  *
  *   // app/api/t/[tenantId]/scim/v2/[[...path]]/route.ts
- *   export const { GET, POST, PUT, PATCH, DELETE } = authloomScimNext(auth, { basePath: "/api", ip: (r) => r.headers.get("x-real-ip") });
+ *   export const { GET, POST, PUT, PATCH, DELETE } = authloomScimNext(auth, { basePath: "/api", exposeRole: (r) => r !== "owner", ip: (r) => r.headers.get("x-real-ip") });
  *
  * The tenant comes from the path; `basePath` is the part of the URL before `/t/`.
  */
-export function authloomScimNext(auth: Authloom, options: ScimOptions = {}) {
+export function authloomScimNext(auth: Authloom, options: ScimOptions) {
   const handler: ScimHandler = createScimHandler(auth, options);
   const h = (req: Request): Promise<Response> => handler(req);
   return { handler, GET: h, POST: h, PUT: h, PATCH: h, DELETE: h };
