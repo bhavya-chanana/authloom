@@ -123,7 +123,7 @@ describe("per-account attempt count", () => {
     const s = setup({ hooks: {}, signIn: { onMaxAttempts: "none" } });
     await s.auth.signUp({ email: "v@b.co", password: PW });
     const seen = new Set<string>();
-    for (let i = 0; i < 15; i++) seen.add(await code(s.auth.signIn({ email: "v@b.co", password: "wrong-password-1" }, { ip: `8.8.${i}.1` })));
+    for (let i = 0; i < 15; i++) seen.add(String(await code(s.auth.signIn({ email: "v@b.co", password: "wrong-password-1" }, { ip: `8.8.${i}.1` }))));
     expect(seen.has("RATE_LIMITED")).toBe(true);
     expect((await s.adapter.getUserByEmail("default", "v@b.co"))?.signInLockedAt ?? null).toBeNull();
   });

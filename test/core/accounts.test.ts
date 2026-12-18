@@ -118,11 +118,11 @@ describe("mail hooks do not make existing accounts distinguishable", () => {
 
 describe("sign-in throttles cannot lock a victim out", () => {
   it("per-email rate limit needs the attacker's IP", async () => {
-    const s = setup({ signIn: { onMaxAttempts: "none" } });
+    const s = setup({ hooks: { verifyCaptcha: (a: { token: string }) => a.token === "good" }, signIn: { onMaxAttempts: "none" } });
     await s.auth.signUp({ email: "v@b.co", password: PW });
     for (let i = 0; i < 10; i++) await code(s.auth.signIn({ email: "v@b.co", password: "wrong-password-1" }, { ip: "6.6.6.6" }));
     expect(await code(s.auth.signIn({ email: "v@b.co", password: PW }, { ip: "6.6.6.6" }))).toBe("RATE_LIMITED");
-    expect(await code(s.auth.signIn({ email: "v@b.co", password: PW }, { ip: "1.1.1.1" }))).toBe("ok");
+    expect(await code(s.auth.signIn({ email: "v@b.co", password: PW }, { ip: "1.1.1.1", captchaToken: "good" }))).toBe("ok");
   });
 });
 
