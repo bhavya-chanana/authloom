@@ -11,6 +11,8 @@
  * await adapter.migrate();
  * ```
  *
+ * bun:sqlite (Bun): `new Database("auth.db")` from "bun:sqlite", passed the same way.
+ *
  * better-sqlite3:
  * ```ts
  * import Database from "better-sqlite3";

@@ -22,7 +22,8 @@ const withUser = async (signIn?: object, extra: object = {}) => {
 };
 
 describe("per-account attempt count", () => {
-  it("20 parallel wrong guesses from distinct IPs: at most maxFailedAttempts password checks, account ends locked", async () => {
+  // Bun: vitest's vi.mock does not replace the module there, so the call count cannot be observed.
+  it.skipIf(!!process.versions.bun)("20 parallel wrong guesses from distinct IPs: at most maxFailedAttempts password checks, account ends locked", async () => {
     const s = await withUser({ maxFailedAttempts: 3, onMaxAttempts: "support" });
     vi.mocked(password.verifyPassword).mockClear();
     const r = await wrong(s, 20);

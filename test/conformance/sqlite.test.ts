@@ -6,10 +6,12 @@ import { defaultTenantSettings } from "../../src/settings.js";
 import type { Tenant, User } from "../../src/types.js";
 import { runAdapterConformance } from "./adapter-conformance.js";
 
-// node:sqlite ships with Node 22.5+. On older runtimes (CI still runs Node 20) skip the suite.
+// node:sqlite ships with Node 22.5+; Bun has bun:sqlite instead. Elsewhere (CI still runs Node 20) skip the suite.
 const sqliteModule = await import("node:sqlite").catch(() => null);
-const DatabaseSync = sqliteModule?.DatabaseSync as typeof Db;
-const suite = sqliteModule ? describe : describe.skip;
+const bunSqliteId = "bun:sqlite"; // a variable, so typecheck and Node's resolver leave it alone
+const bunSqlite = sqliteModule ? null : ((await import(bunSqliteId).catch(() => null)) as { Database: typeof Db } | null);
+const DatabaseSync = (sqliteModule?.DatabaseSync ?? bunSqlite?.Database) as typeof Db;
+const suite = DatabaseSync ? describe : describe.skip;
 
 const now = new Date("2026-01-01T00:00:00.000Z");
 const tenant = (id = "t1"): Tenant => ({ id, name: id, metadata: {}, settings: defaultTenantSettings(), createdAt: now, updatedAt: now });

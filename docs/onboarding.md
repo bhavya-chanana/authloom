@@ -31,7 +31,7 @@ What authloom does not do, so you can plan for it:
 
 ## Prerequisites
 
-- Node.js 20 or newer. SQLite through `node:sqlite` needs Node 22.5+. The examples need Node 22.13+.
+- Node.js 20 or newer, or Bun 1.3 or newer. SQLite through `node:sqlite` needs Node 22.5+; on Bun use `bun:sqlite`. The examples need Node 22.13+.
 - A database: Postgres 15+, MongoDB 6+, SQLite 3.35+, or the in-memory adapter for tests.
 - A TypeScript runner for the scripts below, for example `npm install -D tsx typescript @types/node @types/express`.
 
@@ -81,7 +81,7 @@ You will end with an Express (or Next.js) app that has sign-up, sign-in, session
 | --- | --- | --- | --- |
 | Postgres 15+ | `authloom/adapters/postgres` | Production default. Tables in a dedicated schema (`authloom`). | `await adapter.migrate?.()` once per deploy |
 | MongoDB 6+ | `authloom/adapters/mongodb` | If MongoDB is your database. No replica set needed. | `await adapter.migrate?.()` creates the unique indexes |
-| SQLite 3.35+ | `authloom/adapters/sqlite` | Single-node apps, small services, local development. You pass a synchronous driver (`node:sqlite` or `better-sqlite3`). | `await adapter.migrate?.()`, tables prefixed `authloom_` |
+| SQLite 3.35+ | `authloom/adapters/sqlite` | Single-node apps, small services, local development. You pass a synchronous driver (`node:sqlite`, `bun:sqlite` or `better-sqlite3`). | `await adapter.migrate?.()`, tables prefixed `authloom_` |
 | Memory | `authloom/adapters/memory` | Tests and quick local trials. Data is gone on restart. | none |
 
 All four pass the same conformance suite, so you can start on SQLite or memory and move to Postgres later by exporting your own data (there is no built-in cross-adapter migration).
@@ -114,7 +114,7 @@ The other adapters, as drop-in replacements for `lib/adapter.ts`:
 
 ```ts
 // file: lib/adapter.sqlite.ts
-import { DatabaseSync } from "node:sqlite"; // or: import Database from "better-sqlite3"
+import { DatabaseSync } from "node:sqlite"; // or: import Database from "better-sqlite3" / import { Database } from "bun:sqlite"
 import { sqliteAdapter } from "authloom/adapters/sqlite";
 
 export const adapter = sqliteAdapter({ database: new DatabaseSync(process.env.SQLITE_PATH ?? "auth.db") });
@@ -1680,7 +1680,7 @@ void generateKeyPairPem;
 
 **Post-quantum signing (ML-DSA).** `jwt.alg` accepts `ML-DSA-44`, `ML-DSA-65` and `ML-DSA-87` (FIPS 204). Choose it when tokens or ID tokens must stay unforgeable against a future quantum computer, for example long-lived tokens or signatures that others archive. ES256 stays the default because ML-DSA has these costs:
 
-- Node.js 24.7 or later; older runtimes get `CONFIG_ERROR: ML-DSA requires Node.js 24.7 or later`. It does not run on Edge runtimes, so verify those tokens on Node.
+- Node.js 24.7 or later; older runtimes and Bun get `CONFIG_ERROR: ML-DSA requires Node.js 24.7 or later`. It does not run on Bun or Edge runtimes, so verify those tokens on Node.
 - Size: an ML-DSA-65 signature is 3,309 bytes, so a JWT is about 4.5 KB or more (ML-DSA-44 about 3.5 KB). Check proxy header limits and anywhere you put tokens in cookies.
 - Relying parties must support the alg. Discovery advertises only the active key's alg, and the ID token has no `at_hash` (OIDC defines none for ML-DSA).
 

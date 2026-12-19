@@ -10,7 +10,7 @@ export interface SqliteStatement {
 
 /**
  * The minimal synchronous driver surface Authloom needs. Satisfied by `DatabaseSync` from
- * `node:sqlite` (Node 22.5+) and by `better-sqlite3`.
+ * `node:sqlite` (Node 22.5+), by `Database` from `bun:sqlite` and by `better-sqlite3`.
  */
 export interface SqliteDatabase {
   exec(sql: string): unknown;
