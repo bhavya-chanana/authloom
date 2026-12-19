@@ -54,11 +54,23 @@ export function ipBucketKey(key: string): string {
   if (i < 0) return key;
   const ip = key.slice(i + 4).split("%")[0]!.toLowerCase();
   if (isIP(ip) !== 6) return key;
-  const v4 = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(ip); // how Node reports IPv4 clients on a dual-stack socket
-  if (v4) return key.slice(0, i + 4) + v4[1];
+  const g = ipv6Groups(ip);
+  const prefix = key.slice(0, i + 4);
+  // IPv4-mapped (::ffff:0:0/96) in any spelling (dotted, hex, expanded) is the IPv4 client itself.
+  if (g.slice(0, 5).every((x) => x === 0) && g[5] === 0xffff) return `${prefix}${g[6]! >> 8}.${g[6]! & 255}.${g[7]! >> 8}.${g[7]! & 255}`;
+  return `${prefix}${g.slice(0, 4).map((x) => x.toString(16)).join(":")}::/64`;
+}
+
+/** The 8 16-bit groups of a valid IPv6 address (as checked by isIP), including a dotted IPv4 tail. */
+function ipv6Groups(ip: string): number[] {
+  const dotted = /(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(ip);
+  if (dotted) {
+    const [o1, o2, o3, o4] = dotted.slice(1).map(Number) as [number, number, number, number];
+    ip = `${ip.slice(0, dotted.index)}${((o1 << 8) | o2).toString(16)}:${((o3 << 8) | o4).toString(16)}`;
+  }
   const [head = "", tail] = ip.split("::");
   const h = head ? head.split(":") : [];
-  const t = tail === undefined ? [] : tail ? tail.split(":") : [];
-  const groups = [...h, ...Array<string>(Math.max(0, 8 - h.length - t.length)).fill("0"), ...t];
-  return `${key.slice(0, i + 4)}${groups.slice(0, 4).map((g) => parseInt(g, 16).toString(16)).join(":")}::/64`;
+  const t = tail ? tail.split(":") : [];
+  const groups = [...h, ...Array<string>(tail === undefined ? 0 : 8 - h.length - t.length).fill("0"), ...t];
+  return groups.map((x) => parseInt(x, 16));
 }

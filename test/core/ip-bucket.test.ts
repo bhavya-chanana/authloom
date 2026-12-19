@@ -11,6 +11,12 @@ describe("ipBucketKey", () => {
     expect(ipBucketKey("signIn:t:ip:2001:0db8:00aa:00bb::")).toBe("signIn:t:ip:2001:db8:aa:bb::/64");
     expect(ipBucketKey("signIn:t:ip:fe80::1%en0")).toBe("signIn:t:ip:fe80:0:0:0::/64");
     expect(ipBucketKey("signIn:t:ip:::ffff:10.0.0.1")).toBe("signIn:t:ip:10.0.0.1");
+    // Every spelling of an IPv4-mapped address is that IPv4 client, never one shared bucket.
+    for (const v of ["::ffff:a00:1", "0:0:0:0:0:ffff:a00:1", "0000:0000:0000:0000:0000:ffff:0a00:0001", "::FFFF:A00:1", "0:0:0:0:0:ffff:10.0.0.1"]) {
+      expect(ipBucketKey(`signIn:t:ip:${v}`)).toBe("signIn:t:ip:10.0.0.1");
+    }
+    expect(ipBucketKey("signIn:t:ip:::ffff:a00:2")).toBe("signIn:t:ip:10.0.0.2");
+    expect(ipBucketKey("signIn:t:ip:64:ff9b::10.0.0.1")).toBe("signIn:t:ip:64:ff9b:0:0::/64");
     expect(ipBucketKey("signIn:t:email:a@b.co")).toBe("signIn:t:email:a@b.co");
     expect(ipBucketKey("signIn:t:ip:not-an-ip")).toBe("signIn:t:ip:not-an-ip");
   });
