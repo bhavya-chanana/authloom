@@ -35,15 +35,21 @@ What authloom does not do, so you can plan for it:
 - A database: Postgres 15+, MongoDB 6+, SQLite 3.35+, or the in-memory adapter for tests.
 - A TypeScript runner for the scripts below, for example `npm install -D tsx typescript @types/node @types/express`.
 
-authloom is pre-release and not yet published to npm (`npm install authloom pg` works once it is). Until then, install it from a checkout of this repository:
+authloom is pre-release and published to npm under the `next` tag:
+
+```bash
+npm install authloom@next express pg
+```
+
+To try unreleased changes, build and pack a checkout of this repository instead:
 
 ```bash
 git clone https://github.com/bhavya-chanana/authloom && cd authloom
 npm ci && npm run build        # dist/ is not committed, so build before packing
-npm pack                       # writes authloom-0.1.0.tgz
+npm pack                       # writes authloom-<version>.tgz
 
 cd /path/to/your-app
-npm install /path/to/authloom/authloom-0.1.0.tgz express pg
+npm install /path/to/authloom/authloom-*.tgz express pg
 ```
 
 The examples in `examples/` link the checkout with `"authloom": "file:../.."` instead, which also works for local development.
