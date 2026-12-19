@@ -23,6 +23,8 @@ const user = (id: string, tenantId = "t1"): User => ({
   image: null,
   metadata: {},
   mfaEnabled: false,
+  failedSignIns: 0,
+  signInLockedAt: null,
   disabledAt: null,
   externalId: null,
   createdAt: now,

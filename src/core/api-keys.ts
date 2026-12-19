@@ -70,6 +70,8 @@ export function createApiKeys(internals: AuthloomInternals, tenantId: string): A
       if (input.userId !== undefined) {
         const u = typeof input.userId === "string" ? await adapter.getUserById(input.userId) : null;
         if (!u || u.tenantId !== tenantId) throw new AuthloomError("USER_NOT_FOUND", "User not found");
+        // A pre-registrant could otherwise keep a key on an address they never proved.
+        if (!u.emailVerifiedAt) throw new AuthloomError("EMAIL_NOT_VERIFIED", "Email not verified");
       }
       const secret = crypto.randomToken(32);
       for (let attempt = 0; ; attempt++) {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { emailDomain, normalizeDomain } from "../../src/core/org.js";
 import { defaultTenantSettings, resolveTenantSettings } from "../../src/settings.js";
-import { code, PW, setup } from "./helpers.js";
+import { code, PW, setup, signUpOk } from "./helpers.js";
 
 /** A fake DNS that serves one TXT answer per name. */
 const fakeDns = (records: Record<string, string[][]>) => ({
@@ -107,12 +107,12 @@ describe("tenants.updateSettings", () => {
 describe("sign-up policy: password", () => {
   it("invite-only rejects sign-up with SIGNUP_NOT_ALLOWED (403), existing address or not", async () => {
     const s = await withTenant();
-    const existing = await s.acme.signUp({ email: "have@acme.com", password: PW });
+    const existing = await signUpOk(s.acme.signUp({ email: "have@acme.com", password: PW }));
     await s.auth.tenants.updateSettings("acme", { signUpPolicy: "invite-only" });
-    const e = await s.acme.signUp({ email: "new@acme.com", password: PW }).catch((x: unknown) => x);
+    const e = await signUpOk(s.acme.signUp({ email: "new@acme.com", password: PW })).catch((x: unknown) => x);
     expect(e).toMatchObject({ code: "SIGNUP_NOT_ALLOWED", status: 403 });
     // the same answer for an existing address, so sign-up cannot probe accounts
-    expect(await code(s.acme.signUp({ email: "have@acme.com", password: PW }))).toBe("SIGNUP_NOT_ALLOWED");
+    expect(await code(signUpOk(s.acme.signUp({ email: "have@acme.com", password: PW })))).toBe("SIGNUP_NOT_ALLOWED");
     expect((await s.acme.listUsers()).map((u) => u.id)).toEqual([existing.user.id]);
     expect(await code(s.acme.signIn({ email: "have@acme.com", password: PW }))).toBe("ok"); // existing users keep signing in
   });
@@ -120,19 +120,19 @@ describe("sign-up policy: password", () => {
   it("does not leak into another tenant", async () => {
     const s = await withTenant();
     await s.auth.tenants.updateSettings("acme", { signUpPolicy: "invite-only" });
-    expect(await code(s.auth.signUp({ email: "a@acme.com", password: PW }))).toBe("ok"); // the default tenant stays open
+    expect(await code(signUpOk(s.auth.signUp({ email: "a@acme.com", password: PW })))).toBe("ok"); // the default tenant stays open
   });
 
   it("domain policy accepts allowedDomains and verified domains only", async () => {
     const records: Record<string, string[][]> = {};
     const s = await withTenant({ dns: fakeDns(records) });
     await s.auth.tenants.updateSettings("acme", { signUpPolicy: "domain", allowedDomains: ["listed.com"] });
-    expect(await code(s.acme.signUp({ email: "a@listed.com", password: PW }))).toBe("ok");
-    expect(await code(s.acme.signUp({ email: "a@other.com", password: PW }))).toBe("SIGNUP_NOT_ALLOWED");
-    expect(await code(s.acme.signUp({ email: "a@sub.listed.com", password: PW }))).toBe("SIGNUP_NOT_ALLOWED"); // exact match only
+    expect(await code(s.acme.signUp({ email: "a@listed.com", password: PW }))).toBe("ok"); // no session: the address is unproven
+    expect(await code(signUpOk(s.acme.signUp({ email: "a@other.com", password: PW })))).toBe("SIGNUP_NOT_ALLOWED");
+    expect(await code(signUpOk(s.acme.signUp({ email: "a@sub.listed.com", password: PW })))).toBe("SIGNUP_NOT_ALLOWED"); // exact match only
     await verifyDomain(s, records, "verified.com");
     expect(await code(s.acme.signUp({ email: "a@verified.com", password: PW }))).toBe("ok");
-    expect(await code(s.acme.signUp({ email: "a@Verified.com", password: PW }))).toBe("EMAIL_TAKEN");
+    expect(await s.acme.signUp({ email: "a@Verified.com", password: PW })).toEqual({ verificationRequired: true }); // same answer as a new address
   });
 
   it("domain policy ignores a pending claim and another tenant's verified domain", async () => {
@@ -141,12 +141,12 @@ describe("sign-up policy: password", () => {
     await s.auth.tenants.create({ id: "globex", name: "Globex" });
     await s.auth.tenants.updateSettings("acme", { signUpPolicy: "domain" });
     await s.acme.domains.add("pending.com");
-    expect(await code(s.acme.signUp({ email: "a@pending.com", password: PW }))).toBe("SIGNUP_NOT_ALLOWED");
+    expect(await code(signUpOk(s.acme.signUp({ email: "a@pending.com", password: PW })))).toBe("SIGNUP_NOT_ALLOWED");
     const globex = s.auth.tenant("globex");
     const { domain, txtRecord } = await globex.domains.add("theirs.com");
     records[txtRecord.name] = [[txtRecord.value]];
     await globex.domains.verify(domain.id);
-    expect(await code(s.acme.signUp({ email: "a@theirs.com", password: PW }))).toBe("SIGNUP_NOT_ALLOWED");
+    expect(await code(signUpOk(s.acme.signUp({ email: "a@theirs.com", password: PW })))).toBe("SIGNUP_NOT_ALLOWED");
   });
 
   it("removing a verified domain closes the door again", async () => {
@@ -156,7 +156,7 @@ describe("sign-up policy: password", () => {
     await verifyDomain(s, records, "verified.com");
     const [d] = await s.acme.domains.list();
     await s.acme.domains.remove(d!.id);
-    expect(await code(s.acme.signUp({ email: "a@verified.com", password: PW }))).toBe("SIGNUP_NOT_ALLOWED");
+    expect(await code(signUpOk(s.acme.signUp({ email: "a@verified.com", password: PW })))).toBe("SIGNUP_NOT_ALLOWED");
   });
 
   it("an invitation works under the domain policy even for an outside address", async () => {
@@ -191,7 +191,7 @@ describe("sign-up policy: magic links", () => {
 
   it("existing users keep using magic links under invite-only", async () => {
     const s = await withTenant(cfg);
-    await s.acme.signUp({ email: "have@acme.com", password: PW });
+    await signUpOk(s.acme.signUp({ email: "have@acme.com", password: PW }));
     await s.auth.tenants.updateSettings("acme", { signUpPolicy: "invite-only" });
     await s.acme.magicLinks.request("have@acme.com");
     expect(s.magic).toHaveLength(1);
@@ -220,7 +220,7 @@ describe("auto-join", () => {
 
   it("password sign-up gets the roles when the email is verified, not before", async () => {
     const s = await autoJoinTenant();
-    const { user } = await s.acme.signUp({ email: "n@acme.com", password: PW });
+    const { user } = await signUpOk(s.acme.signUp({ email: "n@acme.com", password: PW }));
     expect(await s.acme.rbac.getUserRoles(user.id)).toEqual([]); // unproven address: no access
     await s.acme.verifyEmail(lastToken(s, "verify"));
     expect(await s.acme.rbac.getUserRoles(user.id)).toEqual(["member"]);
@@ -228,7 +228,7 @@ describe("auto-join", () => {
 
   it("password reset proves the inbox too", async () => {
     const s = await autoJoinTenant();
-    const { user } = await s.acme.signUp({ email: "n@acme.com", password: PW });
+    const { user } = await signUpOk(s.acme.signUp({ email: "n@acme.com", password: PW }));
     await s.acme.requestPasswordReset("n@acme.com");
     await s.acme.resetPassword(lastToken(s, "reset"), "another long password");
     expect(await s.acme.rbac.getUserRoles(user.id)).toEqual(["member"]);
@@ -244,7 +244,7 @@ describe("auto-join", () => {
 
   it("an existing unverified user is joined when a magic link verifies them", async () => {
     const s = await autoJoinTenant();
-    const { user } = await s.acme.signUp({ email: "e@acme.com", password: PW });
+    const { user } = await signUpOk(s.acme.signUp({ email: "e@acme.com", password: PW }));
     await s.acme.magicLinks.request("e@acme.com");
     await s.acme.magicLinks.verify(s.magic[0]!.token);
     expect(await s.acme.rbac.getUserRoles(user.id)).toEqual(["member"]);
@@ -257,7 +257,7 @@ describe("auto-join", () => {
     const a = await s.acme.invitations.accept(s.invites.at(-1)!.token, { password: PW });
     expect((await s.acme.rbac.getUserRoles(a.user.id)).sort()).toEqual(["admin", "member"]);
 
-    const { user } = await s.acme.signUp({ email: "old@acme.com", password: PW });
+    const { user } = await signUpOk(s.acme.signUp({ email: "old@acme.com", password: PW }));
     await s.acme.invitations.create({ email: "old@acme.com", roles: [] });
     await s.acme.invitations.accept(s.invites.at(-1)!.token);
     expect(await s.acme.rbac.getUserRoles(user.id)).toEqual(["member"]);
@@ -266,12 +266,12 @@ describe("auto-join", () => {
   it("does nothing when disabled, or when the domain is only in allowedDomains and not verified", async () => {
     const s = await autoJoinTenant();
     await s.auth.tenants.updateSettings("acme", { autoJoin: { enabled: false } });
-    const a = await s.acme.signUp({ email: "a@acme.com", password: PW });
+    const a = await signUpOk(s.acme.signUp({ email: "a@acme.com", password: PW }));
     await s.acme.verifyEmail(lastToken(s, "verify"));
     expect(await s.acme.rbac.getUserRoles(a.user.id)).toEqual([]);
 
     await s.auth.tenants.updateSettings("acme", { autoJoin: { enabled: true }, allowedDomains: ["listed.com"] });
-    const b = await s.acme.signUp({ email: "b@listed.com", password: PW });
+    const b = await signUpOk(s.acme.signUp({ email: "b@listed.com", password: PW }));
     await s.acme.verifyEmail(lastToken(s, "verify"));
     expect(await s.acme.rbac.getUserRoles(b.user.id)).toEqual([]); // allowed to sign up is not proven ownership
   });
@@ -281,11 +281,11 @@ describe("auto-join", () => {
     await s.acme.rbac.createRole("temp", { permissions: [] });
     await s.auth.tenants.updateSettings("acme", { autoJoin: { roles: ["member", "temp"] } });
     await s.acme.rbac.deleteRole("temp");
-    const { user } = await s.acme.signUp({ email: "n@acme.com", password: PW });
+    const { user } = await signUpOk(s.acme.signUp({ email: "n@acme.com", password: PW }));
     await s.acme.verifyEmail(lastToken(s, "verify"));
     expect(await s.acme.rbac.getUserRoles(user.id)).toEqual(["member"]);
     // the same domain in the default tenant: no claim there, so no roles
-    const other = await s.auth.signUp({ email: "n@acme.com", password: PW });
+    const other = await signUpOk(s.auth.signUp({ email: "n@acme.com", password: PW }));
     await s.auth.verifyEmail(lastToken(s, "verify"));
     expect(await s.auth.rbac.getUserRoles(other.user.id)).toEqual([]);
   });

@@ -10,6 +10,7 @@ export type AuthloomErrorCode =
   | "TOKEN_EXPIRED"
   | "TOKEN_REUSED"
   | "RATE_LIMITED"
+  | "CAPTCHA_REQUIRED"
   | "FORBIDDEN"
   | "ROLE_NOT_FOUND"
   | "ROLE_EXISTS"
@@ -53,6 +54,7 @@ export const errorStatus: Record<AuthloomErrorCode, number> = {
   TOKEN_EXPIRED: 401,
   TOKEN_REUSED: 401,
   RATE_LIMITED: 429,
+  CAPTCHA_REQUIRED: 401,
   FORBIDDEN: 403,
   ROLE_NOT_FOUND: 404,
   ROLE_EXISTS: 409,

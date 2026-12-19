@@ -46,6 +46,10 @@ export interface User {
   metadata: Record<string, Json>;
   /** True once a confirmed MFA factor exists. */
   mfaEnabled: boolean;
+  /** Password sign-in attempts counted since the last success or reset (reserved before the password is checked). */
+  failedSignIns: number;
+  /** Set when password sign-in is locked (signIn.onMaxAttempts); null otherwise. */
+  signInLockedAt: Date | null;
   disabledAt: Date | null;
   /** Id of the user in an external directory (SCIM). Unique per tenant when not null. */
   externalId: string | null;
@@ -329,4 +333,6 @@ export type PublicSsoConnection = Omit<SsoConnection, "clientSecret"> & { hasCli
 export interface RequestContext {
   ip?: string | null;
   userAgent?: string | null;
+  /** CAPTCHA response token from the client; checked by hooks.verifyCaptcha when sign-in requires it. */
+  captchaToken?: string | null;
 }

@@ -21,6 +21,7 @@ Invariants that must hold (a break is HIGH unless stated):
 - Every path that sets emailVerifiedAt on an existing unverified user (reset, magic link, invite, OAuth/SSO/SCIM link) calls scrubUnverifiedCredentials first; verifyEmail is the documented exception (the registrant is the clicker).
 - MFA and passkey checks cannot be skipped by calling a later step directly; RBAC/permission checks run
   server-side on every protected operation, including SCIM.
+- Every sign-in path goes through `completeSignIn`, which enforces `verificationRequired`; mail hooks on enumeration-sensitive paths use `sendDetached`.
 - Cookies: HttpOnly, Secure (in production), SameSite set; CSRF checked on state-changing cookie routes
   (http/csrf.ts); signed values verified before use (http/signed.ts).
 - Password hashing stays argon2id with the configured cost; KDFs and randomness come from node:crypto.

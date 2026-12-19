@@ -12,6 +12,7 @@ import type {
   MfaChallenge,
   RateLimitAction,
   RateLimiter,
+  RateLimitWindow,
   SessionResult,
   SignInResult,
 } from "../config.js";
@@ -19,7 +20,7 @@ import { AuthloomError } from "../errors.js";
 import type { AuthMethod, PublicUser, RefreshToken, RequestContext, User } from "../types.js";
 import { defaultTenantSettings } from "../settings.js";
 import { generateId, randomToken, sha256Hex } from "./crypto.js";
-import { assertSsoNotRequired } from "./org.js";
+import { assertSsoNotRequired, verificationRequired } from "./org.js";
 import { createJwtService, type JwtService } from "./jwt.js";
 import { DEFAULT_LIMITS, memoryRateLimiter } from "./rate-limit.js";
 
@@ -64,6 +65,12 @@ export interface AuthloomInternals {
    * A no-op when the limiter has no `peek`.
    */
   rateLimitPeek(action: RateLimitAction, keys: Array<string | null>, tenantId: string): Promise<void>;
+  /** CAPTCHA counter: true once `limit` failures were counted in the window. Uses `peek` (no count); a consume-only limiter counts the attempt here instead. False without a limiter. */
+  captchaNeeded(key: string, limit: number, windowSeconds: number): Promise<boolean>;
+  /** Counts one failed attempt on the CAPTCHA counter. A no-op without a limiter, or with a consume-only one (it counted in captchaNeeded). */
+  captchaFailed(key: string, limit: number, windowSeconds: number): Promise<void>;
+  /** Runs a mail hook without awaiting it, so the response time does not depend on whether the account exists. Failures are logged. */
+  sendDetached(label: string, send: () => unknown): void;
   /** Lazily built JWT service; rejects with CONFIG_ERROR when `jwt` is not configured or invalid. */
   jwtService(): Promise<JwtService>;
   /** Issuer for a tenant's tokens: the base issuer for the default tenant, `${issuer}/t/${id}` otherwise. Null without jwt config. */
@@ -104,6 +111,23 @@ export function createInternals(config: AuthloomConfig): AuthloomInternals {
   const limiter: RateLimiter | null =
     config.rateLimit?.limiter === false ? null : (config.rateLimit?.limiter ?? memoryRateLimiter(now));
 
+  const windowsOf = (action: RateLimitAction): RateLimitWindow[] => {
+    const o = config.rateLimit?.limits?.[action] ?? DEFAULT_LIMITS[action];
+    return Array.isArray(o) ? o : [o];
+  };
+
+  const si = config.signIn;
+  for (const [k, v] of [["captchaAfter", si?.captchaAfter], ["captchaWindowSeconds", si?.captchaWindowSeconds], ["maxFailedAttempts", si?.maxFailedAttempts]] as const) {
+    if (v !== undefined && (!Number.isInteger(v) || v < 1)) throw new AuthloomError("CONFIG_ERROR", `signIn.${k} must be an integer >= 1`);
+  }
+  if (si?.onMaxAttempts !== undefined && !["reset", "support", "none"].includes(si.onMaxAttempts)) {
+    throw new AuthloomError("CONFIG_ERROR", 'signIn.onMaxAttempts must be "reset", "support" or "none"');
+  }
+  // "reset" without a way to send the reset link would be a lock nobody can lift by email.
+  if (si?.onMaxAttempts === "reset" && !config.hooks?.sendSignInLockedEmail && !config.hooks?.sendPasswordResetEmail) {
+    throw new AuthloomError("CONFIG_ERROR", 'signIn.onMaxAttempts "reset" needs hooks.sendSignInLockedEmail or hooks.sendPasswordResetEmail');
+  }
+
   const verified = new Set<string>();
   const pending = new Map<string, Promise<void>>();
 
@@ -124,27 +148,52 @@ export function createInternals(config: AuthloomConfig): AuthloomInternals {
 
     async rateLimit(action, keys, tenantId) {
       if (!limiter) return;
-      const opts = config.rateLimit?.limits?.[action] ?? DEFAULT_LIMITS[action];
       for (const key of keys) {
         if (!key) continue;
-        const r = await limiter.consume(key, opts);
-        if (!r.allowed) {
-          await self.emit({ type: "rate_limited", tenantId, action, key });
-          throw new AuthloomError("RATE_LIMITED", "Too many requests", { retryAfterSeconds: r.retryAfterSeconds });
+        for (const w of windowsOf(action)) {
+          const r = await limiter.consume(`${key}:w${w.windowSeconds}`, w);
+          if (!r.allowed) {
+            await self.emit({ type: "rate_limited", tenantId, action, key });
+            throw new AuthloomError("RATE_LIMITED", "Too many requests", { retryAfterSeconds: r.retryAfterSeconds });
+          }
         }
       }
     },
 
     async rateLimitPeek(action, keys, tenantId) {
       if (!limiter?.peek) return;
-      const opts = config.rateLimit?.limits?.[action] ?? DEFAULT_LIMITS[action];
       for (const key of keys) {
         if (!key) continue;
-        const r = await limiter.peek(key, opts);
-        if (!r.allowed) {
-          await self.emit({ type: "rate_limited", tenantId, action, key });
-          throw new AuthloomError("RATE_LIMITED", "Too many requests", { retryAfterSeconds: r.retryAfterSeconds });
+        for (const w of windowsOf(action)) {
+          const r = await limiter.peek(`${key}:w${w.windowSeconds}`, w);
+          if (!r.allowed) {
+            await self.emit({ type: "rate_limited", tenantId, action, key });
+            throw new AuthloomError("RATE_LIMITED", "Too many requests", { retryAfterSeconds: r.retryAfterSeconds });
+          }
         }
+      }
+    },
+
+    async captchaNeeded(key, limit, windowSeconds) {
+      if (!limiter) return false;
+      return !(await (limiter.peek ? limiter.peek(key, { limit, windowSeconds }) : limiter.consume(key, { limit, windowSeconds }))).allowed;
+    },
+
+    async captchaFailed(key, limit, windowSeconds) {
+      if (limiter?.peek) await limiter.consume(key, { limit, windowSeconds });
+    },
+
+    sendDetached(label, send) {
+      const warn = (err: unknown) => console.warn(`[authloom] ${label} failed:`, err);
+      try {
+        const p = Promise.resolve(send()).catch(warn);
+        try {
+          hooks.waitUntil?.(p); // serverless: keep the runtime alive until the mail is sent
+        } catch (err) {
+          warn(err);
+        }
+      } catch (err) {
+        warn(err);
       }
     },
 
@@ -211,6 +260,8 @@ export function createInternals(config: AuthloomConfig): AuthloomInternals {
       const user = await adapter.getUserById(userId);
       if (!user || user.tenantId !== tenantId) throw new AuthloomError("USER_NOT_FOUND", "User not found");
       if (user.disabledAt) throw new AuthloomError("USER_DISABLED", "Account disabled");
+      // Every sign-in path ends here, so an unproven address cannot get in through a path that skips the password check.
+      if (!user.emailVerifiedAt && (await verificationRequired(self, tenantId))) throw new AuthloomError("EMAIL_NOT_VERIFIED", "Email not verified");
       await assertSsoNotRequired(self, tenantId, user.email, amr); // before the MFA gate: no challenge for a blocked user
       if (user.mfaEnabled && !amr.includes("hwk")) {
         const mfaToken = randomToken();

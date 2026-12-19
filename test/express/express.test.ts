@@ -10,6 +10,7 @@ import { authloomExpress } from "../../src/express/index.js";
 import type { AuthloomExpressOptions } from "../../src/express/index.js";
 import type { OAuth, OAuthCallbackInput } from "../../src/oauth/types.js";
 import { fakeProvider } from "../next/fakes.js";
+import { signUpOk } from "../core/helpers.js";
 
 const SECRET = "s".repeat(40);
 const PW = "correct horse battery";
@@ -137,12 +138,30 @@ describe("auth routes", () => {
     const { cookie } = await signedUp(s.app);
     s.mails.length = 0;
     expect((await request(s.app).post("/auth/email/verify-request")).status).toBe(401);
+    s.mails.length = 0;
+    expect((await request(s.app).post("/auth/email/verify-request").send({ email: "a@b.co" })).status).toBe(204);
+    expect((await request(s.app).post("/auth/email/verify-request").send({ email: "nobody@b.co" })).status).toBe(204);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(s.mails.filter((m) => m.kind === "verify")).toHaveLength(1);
+    s.mails.length = 0;
     expect((await request(s.app).post("/auth/email/verify-request").set("Cookie", cookie)).status).toBe(204);
     const token = s.mails[0]!.token;
     const v = await request(s.app).post("/auth/email/verify").send({ token });
     expect(v.status).toBe(200);
     expect(v.body.user.emailVerifiedAt).toBeTruthy();
     expect((await request(s.app).post("/auth/email/verify").send({ token: "nope" })).status).toBe(401);
+  });
+  it("email verification in the signed-in browser keeps that session", async () => {
+    const { cookie } = await signedUp(s.app);
+    const token = s.mails.filter((m) => m.kind === "verify").at(-1)!.token;
+    expect((await request(s.app).post("/auth/email/verify").set("Cookie", cookie).send({ token })).status).toBe(200);
+    expect((await request(s.app).get("/auth/session").set("Cookie", cookie)).status).toBe(200);
+  });
+  it("email verification from another browser ends the signed-up session", async () => {
+    const { cookie } = await signedUp(s.app);
+    const token = s.mails.filter((m) => m.kind === "verify").at(-1)!.token;
+    expect((await request(s.app).post("/auth/email/verify").send({ token })).status).toBe(200);
+    expect((await request(s.app).get("/auth/session").set("Cookie", cookie)).status).toBe(401);
   });
   it("password reset and change", async () => {
     const { cookie } = await signedUp(s.app);
@@ -342,7 +361,7 @@ function fakeOAuth(auth: Authloom, opts: { mfa?: boolean } = {}) {
     async handleCallback(provider, input, ctx) {
       calls.push({ provider, input, ctx });
       if (input.callbackUrl.toString().includes("error=")) throw new AuthloomError("OAUTH_ERROR", "provider said: super secret detail");
-      const user = await auth.signUp({ email: "o@b.co", password: PW });
+      const user = await signUpOk(auth.signUp({ email: "o@b.co", password: PW }));
       const profile = { id: "1", email: "o@b.co", emailVerified: true, name: null, image: null, raw: {} };
       if (opts.mfa) {
         return { mfaRequired: true, mfaToken: "mfa-tok", userId: user.user.id, methods: ["totp", "recovery_code"], expiresAt: new Date(), isNewUser: false, profile };

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { decodeJwt } from "jose";
 import { sha256Hex } from "../../src/core/crypto.js";
 import { defaultTenantSettings } from "../../src/settings.js";
-import { code, ok, PW, setup } from "./helpers.js";
+import { code, ok, PW, setup, signUpOk } from "./helpers.js";
 
 async function twoTenants() {
   const s = setup();
@@ -13,12 +13,12 @@ async function twoTenants() {
 describe("tenant isolation", () => {
   it("the same email in two tenants is two unrelated users", async () => {
     const { auth, acme } = await twoTenants();
-    const a = await auth.signUp({ email: "x@b.co", password: PW });
-    const b = await acme.signUp({ email: "x@b.co", password: "another password" });
+    const a = await signUpOk(auth.signUp({ email: "x@b.co", password: PW }));
+    const b = await signUpOk(acme.signUp({ email: "x@b.co", password: "another password" }));
     expect(a.user.id).not.toBe(b.user.id);
     expect(a.user.tenantId).toBe("default");
     expect(b.user.tenantId).toBe("acme");
-    expect(await code(auth.signUp({ email: "x@b.co", password: PW }))).toBe("EMAIL_TAKEN");
+    expect(await code(signUpOk(auth.signUp({ email: "x@b.co", password: PW })))).toBe("EMAIL_TAKEN");
     // passwords are per tenant user
     expect(await code(acme.signIn({ email: "x@b.co", password: PW }))).toBe("INVALID_CREDENTIALS");
     expect(await code(acme.signIn({ email: "x@b.co", password: "another password" }))).toBe("ok");
@@ -29,7 +29,7 @@ describe("tenant isolation", () => {
 
   it("getUser and user operations across tenants fail closed", async () => {
     const { auth, acme } = await twoTenants();
-    const a = await auth.signUp({ email: "x@b.co", password: PW });
+    const a = await signUpOk(auth.signUp({ email: "x@b.co", password: PW }));
     expect(await acme.getUser(a.user.id)).toBeNull();
     expect(await code(acme.disableUser(a.user.id))).toBe("USER_NOT_FOUND");
     expect(await code(acme.deleteUser(a.user.id))).toBe("USER_NOT_FOUND");
@@ -44,7 +44,7 @@ describe("tenant isolation", () => {
 
   it("sessions are tenant-bound", async () => {
     const { auth, acme } = await twoTenants();
-    const a = await auth.signUp({ email: "x@b.co", password: PW });
+    const a = await signUpOk(auth.signUp({ email: "x@b.co", password: PW }));
     expect(a.session.tenantId).toBe("default");
     expect(await acme.validateSession(a.sessionToken)).toBeNull();
     await acme.signOut(a.sessionToken); // must not delete another tenant's session
@@ -53,7 +53,7 @@ describe("tenant isolation", () => {
 
   it("refresh tokens are tenant-bound and a cross-tenant attempt does not revoke the family", async () => {
     const { auth, acme } = await twoTenants();
-    const a = await auth.signUp({ email: "x@b.co", password: PW });
+    const a = await signUpOk(auth.signUp({ email: "x@b.co", password: PW }));
     const t = await auth.issueTokens(a.user.id);
     expect(await code(acme.refresh(t.refreshToken))).toBe("INVALID_TOKEN");
     await acme.revokeRefreshToken(t.refreshToken);
@@ -63,8 +63,8 @@ describe("tenant isolation", () => {
 
   it("access tokens carry tid/amr, use a per-tenant issuer, and are rejected elsewhere", async () => {
     const { auth, acme } = await twoTenants();
-    const a = await auth.signUp({ email: "x@b.co", password: PW });
-    const b = await acme.signUp({ email: "x@b.co", password: PW });
+    const a = await signUpOk(auth.signUp({ email: "x@b.co", password: PW }));
+    const b = await signUpOk(acme.signUp({ email: "x@b.co", password: PW }));
     const ta = await auth.issueTokens(a.user.id, { role: "x", tid: "forged", amr: ["hwk"] }, { amr: ["pwd"] });
     const tb = await acme.issueTokens(b.user.id, undefined, { amr: ["pwd", "otp"] });
     const ca = decodeJwt(ta.accessToken);
@@ -81,7 +81,7 @@ describe("tenant isolation", () => {
 
   it("amr is carried through refresh rotation", async () => {
     const { auth } = await twoTenants();
-    const a = await auth.signUp({ email: "x@b.co", password: PW });
+    const a = await signUpOk(auth.signUp({ email: "x@b.co", password: PW }));
     const t1 = await auth.issueTokens(a.user.id, undefined, { amr: ["pwd", "otp"] });
     const t2 = await auth.refresh(t1.refreshToken);
     expect(decodeJwt(t2.accessToken).amr).toEqual(["pwd", "otp"]);
@@ -91,7 +91,7 @@ describe("tenant isolation", () => {
 
   it("verification and reset tokens do not work in another tenant (and are not burned by the attempt)", async () => {
     const { auth, acme, mails } = await twoTenants();
-    await auth.signUp({ email: "x@b.co", password: PW });
+    await signUpOk(auth.signUp({ email: "x@b.co", password: PW }));
     expect(mails[0]).toMatchObject({ kind: "verify", tenantId: "default" });
     const token = mails[0]!.token;
     expect(await code(acme.verifyEmail(token))).toBe("INVALID_TOKEN");
@@ -110,7 +110,7 @@ describe("tenant isolation", () => {
     expect(await code(s.auth.signIn({ email: "x@b.co", password: "whatever-pw" }))).toBe("RATE_LIMITED");
     // the same email in another tenant has its own budget
     expect(await code(acme.signIn({ email: "x@b.co", password: "whatever-pw" }))).toBe("INVALID_CREDENTIALS");
-    expect(s.events.find((e) => e.type === "rate_limited")).toMatchObject({ tenantId: "default", key: "signIn:default:email:x@b.co" });
+    expect(s.events.find((e) => e.type === "rate_limited")).toMatchObject({ tenantId: "default", key: "signIn:default:email:x@b.co:ip:-" });
     expect(s.events.find((e) => e.type === "user.sign_in_failed" && e.tenantId === "acme")).toBeTruthy();
   });
 });
@@ -123,7 +123,7 @@ describe("tenant admin", () => {
     // idempotent with a pre-existing default tenant
     const s2 = setup();
     await s2.adapter.createTenant({ id: "default", name: "Mine", metadata: {}, settings: defaultTenantSettings(), createdAt: new Date(), updatedAt: new Date() });
-    await s2.auth.signUp({ email: "a@b.co", password: PW });
+    await signUpOk(s2.auth.signUp({ email: "a@b.co", password: PW }));
     expect((await s2.auth.tenants.get("default"))?.name).toBe("Mine");
   });
 
@@ -159,11 +159,11 @@ describe("tenant admin", () => {
     const { auth, adapter } = setup();
     await auth.tenants.create({ id: "acme", name: "Acme" });
     const acme = auth.tenant("acme");
-    const u = await acme.signUp({ email: "x@b.co", password: PW });
+    const u = await signUpOk(acme.signUp({ email: "x@b.co", password: PW }));
     await acme.rbac.createRole("admin", { permissions: ["*"] });
     await acme.rbac.assignRole(u.user.id, "admin");
     const tokens = await acme.issueTokens(u.user.id);
-    const keep = await auth.signUp({ email: "x@b.co", password: PW });
+    const keep = await signUpOk(auth.signUp({ email: "x@b.co", password: PW }));
     await auth.tenants.delete("acme");
     expect(await auth.tenants.get("acme")).toBeNull();
     expect(await adapter.getUserById(u.user.id)).toBeNull();
@@ -178,7 +178,7 @@ describe("tenant admin", () => {
 
   it("honours a custom defaultTenantId", async () => {
     const s = setup({ defaultTenantId: "main" });
-    const r = await s.auth.signUp({ email: "a@b.co", password: PW });
+    const r = await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }));
     expect(r.user.tenantId).toBe("main");
     expect(s.auth.tenantId).toBe("main");
     expect(await code(s.auth.tenants.delete("main"))).toBe("CONFIG_ERROR");
@@ -189,7 +189,7 @@ describe("tenant admin", () => {
 describe("MFA gate", () => {
   async function mfaUser() {
     const s = setup();
-    const r = await s.auth.signUp({ email: "a@b.co", password: PW });
+    const r = await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }));
     await s.adapter.updateUser(r.user.id, { mfaEnabled: true });
     s.events.length = 0;
     return { ...s, userId: r.user.id };
@@ -210,7 +210,7 @@ describe("MFA gate", () => {
 
   it("offers passkey as a method when the user has one, and honours pendingTtlSeconds", async () => {
     const s = setup({ mfa: { pendingTtlSeconds: 60 } });
-    const u = (await s.auth.signUp({ email: "a@b.co", password: PW })).user;
+    const u = (await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }))).user;
     await s.adapter.updateUser(u.id, { mfaEnabled: true });
     await s.adapter.createPasskey({
       id: "cred", userId: u.id, tenantId: "default", publicKey: "k", counter: 0, transports: [], deviceType: "singleDevice",
@@ -234,7 +234,7 @@ describe("MFA gate", () => {
 
   it("without MFA, sign-in yields a session with amr and a signed_in event", async () => {
     const s = setup();
-    await s.auth.signUp({ email: "a@b.co", password: PW });
+    await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }));
     const r = await ok(s.auth.signIn({ email: "a@b.co", password: PW }));
     expect(r.session.amr).toEqual(["pwd"]);
     expect(s.events.find((e) => e.type === "user.signed_in")).toMatchObject({ amr: ["pwd"] });
@@ -251,7 +251,7 @@ describe("MFA gate", () => {
 describe("user admin", () => {
   it("setPassword only works for users without a password and applies the policy", async () => {
     const s = setup();
-    const u = (await s.auth.signUp({ email: "a@b.co", password: PW })).user;
+    const u = (await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }))).user;
     expect(await code(s.auth.setPassword(u.id, "brand new password"))).toBe("INVALID_REQUEST");
     await s.adapter.updateUser(u.id, { passwordHash: null });
     expect(await code(s.auth.setPassword(u.id, "short"))).toBe("WEAK_PASSWORD");
@@ -262,8 +262,8 @@ describe("user admin", () => {
 
   it("updateUser, getUserByEmail and listUsers", async () => {
     const s = setup();
-    const a = (await s.auth.signUp({ email: "a@b.co", password: PW })).user;
-    await s.auth.signUp({ email: "b@b.co", password: PW });
+    const a = (await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }))).user;
+    await signUpOk(s.auth.signUp({ email: "b@b.co", password: PW }));
     const up = await s.auth.updateUser(a.id, { name: "Ann", image: "http://i", metadata: { k: 1 } });
     expect(up).toMatchObject({ name: "Ann", image: "http://i", metadata: { k: 1 } });
     expect(up).not.toHaveProperty("passwordHash");
@@ -274,7 +274,7 @@ describe("user admin", () => {
 
   it("disableUser kills sessions and refresh tokens; enableUser restores sign-in", async () => {
     const s = setup();
-    const r = await s.auth.signUp({ email: "a@b.co", password: PW });
+    const r = await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }));
     const t = await s.auth.issueTokens(r.user.id);
     await s.auth.disableUser(r.user.id);
     expect((await s.auth.getUser(r.user.id))?.disabledAt).not.toBeNull();
@@ -289,19 +289,19 @@ describe("user admin", () => {
 
   it("deleteUser removes the user and everything hanging off it", async () => {
     const s = setup();
-    const r = await s.auth.signUp({ email: "a@b.co", password: PW });
+    const r = await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }));
     await s.auth.deleteUser(r.user.id);
     expect(await s.auth.getUser(r.user.id)).toBeNull();
     expect(await s.auth.validateSession(r.sessionToken)).toBeNull();
     expect(await code(s.auth.deleteUser(r.user.id))).toBe("USER_NOT_FOUND");
-    await s.auth.signUp({ email: "a@b.co", password: PW }); // email is free again
+    await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW })); // email is free again
   });
 });
 
 describe("validateSession.extended", () => {
   it("is false until the session is due for extension, then true once", async () => {
     const s = setup();
-    const r = await s.auth.signUp({ email: "a@b.co", password: PW });
+    const r = await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }));
     s.clock.advance(DAYMS / 2);
     expect((await s.auth.validateSession(r.sessionToken))?.extended).toBe(false);
     s.clock.advance(DAYMS);

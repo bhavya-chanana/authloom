@@ -3,6 +3,7 @@ import { memoryAdapter } from "../../src/adapters/memory/index.js";
 import { createAuthloom } from "../../src/index.js";
 import { permissionMatches } from "../../src/core/rbac.js";
 import type { Authloom, Rbac } from "../../src/index.js";
+import { signUpOk } from "./helpers.js";
 
 describe("permissionMatches", () => {
   it.each([
@@ -27,9 +28,9 @@ describe("rbac", () => {
   beforeEach(async () => {
     auth = createAuthloom({ adapter: memoryAdapter(), rateLimit: { limiter: false } });
     rbac = auth.rbac;
-    u = (await auth.signUp({ email: "u@b.co", password: PW })).user.id;
-    u1 = (await auth.signUp({ email: "u1@b.co", password: PW })).user.id;
-    u2 = (await auth.signUp({ email: "u2@b.co", password: PW })).user.id;
+    u = (await signUpOk(auth.signUp({ email: "u@b.co", password: PW }))).user.id;
+    u1 = (await signUpOk(auth.signUp({ email: "u1@b.co", password: PW }))).user.id;
+    u2 = (await signUpOk(auth.signUp({ email: "u2@b.co", password: PW }))).user.id;
   });
 
   it("creates roles with permissions and rejects duplicates", async () => {
@@ -95,7 +96,7 @@ describe("rbac", () => {
   it("roles are per tenant and users from other tenants never pass", async () => {
     await auth.tenants.create({ id: "acme", name: "Acme" });
     const acme = auth.tenant("acme");
-    const au = (await acme.signUp({ email: "u@b.co", password: PW })).user.id; // same email, other tenant
+    const au = (await signUpOk(acme.signUp({ email: "u@b.co", password: PW }))).user.id; // same email, other tenant
     expect(au).not.toBe(u);
     await rbac.createRole("admin", { permissions: ["*"] });
     await acme.rbac.createRole("admin", { permissions: ["only:acme"] }); // same name allowed

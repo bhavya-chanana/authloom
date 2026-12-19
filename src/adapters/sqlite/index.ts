@@ -164,9 +164,9 @@ export function sqliteAdapter(opts: SqliteAdapterOptions): DatabaseAdapter {
     // ── users
     createUser: async (u) =>
       insert(
-        `INSERT INTO ${T("users")} (id, tenant_id, email, email_verified_at, password_hash, name, image, metadata, mfa_enabled, disabled_at, external_id, created_at, updated_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *`,
-        [u.id, u.tenantId, u.email, ms(u.emailVerifiedAt), u.passwordHash, u.name, u.image, jsonText(u.metadata), bit(u.mfaEnabled), ms(u.disabledAt), u.externalId ?? null, ms(u.createdAt), ms(u.updatedAt)],
+        `INSERT INTO ${T("users")} (id, tenant_id, email, email_verified_at, password_hash, name, image, metadata, mfa_enabled, failed_sign_ins, sign_in_locked_at, disabled_at, external_id, created_at, updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *`,
+        [u.id, u.tenantId, u.email, ms(u.emailVerifiedAt), u.passwordHash, u.name, u.image, jsonText(u.metadata), bit(u.mfaEnabled), u.failedSignIns, ms(u.signInLockedAt), ms(u.disabledAt), u.externalId ?? null, ms(u.createdAt), ms(u.updatedAt)],
         mapUser,
       ),
     getUserById: async (id) => one(`SELECT * FROM ${T("users")} WHERE id = ?`, [id], mapUser),
@@ -187,12 +187,18 @@ export function sqliteAdapter(opts: SqliteAdapterOptions): DatabaseAdapter {
           image: ["image", plain],
           metadata: ["metadata", json],
           mfaEnabled: ["mfa_enabled", flag],
+          failedSignIns: ["failed_sign_ins", plain],
+          signInLockedAt: ["sign_in_locked_at", date],
           disabledAt: ["disabled_at", date],
           externalId: ["external_id", plain],
           updatedAt: ["updated_at", date],
         },
         mapUser,
       ),
+    async incrementFailedSignIns(userId) {
+      const r = one(`UPDATE ${T("users")} SET failed_sign_ins = failed_sign_ins + 1 WHERE id = ? RETURNING failed_sign_ins`, [userId], (x) => Number(x.failed_sign_ins));
+      return r ?? 0;
+    },
     async deleteUser(id) {
       write(`DELETE FROM ${T("users")} WHERE id = ?`, [id]);
     },

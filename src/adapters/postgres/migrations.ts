@@ -308,6 +308,13 @@ CREATE TABLE IF NOT EXISTS ${S}.sso_connections (
 CREATE INDEX IF NOT EXISTS sso_connections_tenant_id_idx ON ${S}.sso_connections (tenant_id);
 `,
   },
+  {
+    id: "0006_sign_in_attempts",
+    sql: (S) => `
+ALTER TABLE ${S}.users ADD COLUMN IF NOT EXISTS failed_sign_ins integer NOT NULL DEFAULT 0;
+ALTER TABLE ${S}.users ADD COLUMN IF NOT EXISTS sign_in_locked_at timestamptz;
+`,
+  },
 ];
 
 export interface RunMigrationsOptions {

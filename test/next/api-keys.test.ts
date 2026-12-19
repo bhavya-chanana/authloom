@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { memoryAdapter } from "../../src/adapters/memory/index.js";
 import { createAuthloom, generateKeyPairPem } from "../../src/index.js";
 import { authloomNext } from "../../src/next/index.js";
+import { verifiedSignUp } from "../core/helpers.js";
 
 const SECRET = "s".repeat(40);
 const pem = generateKeyPairPem().privateKeyPem;
@@ -13,7 +14,7 @@ async function setup() {
     rateLimit: { limiter: false },
   });
   const kw = authloomNext(auth, { secret: SECRET });
-  const { user } = await auth.signUp({ email: "a@b.co", password: "correct horse battery" });
+  const { user } = await verifiedSignUp(auth.adapter, auth.signUp({ email: "a@b.co", password: "correct horse battery" }));
   const echo = (_req: Request, ctx: { apiKey?: unknown; authloom?: unknown }) => Response.json({ apiKey: ctx.apiKey ?? null, authloom: ctx.authloom ?? null });
   return { auth, kw, user, echo };
 }

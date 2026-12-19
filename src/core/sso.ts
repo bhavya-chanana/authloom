@@ -367,6 +367,8 @@ export function createSso(internals: AuthloomInternals, tenantId: string): Sso {
           image: profile.image,
           metadata: {},
           mfaEnabled: false,
+          failedSignIns: 0,
+          signInLockedAt: null,
           disabledAt: null,
           externalId: null,
           createdAt: t,

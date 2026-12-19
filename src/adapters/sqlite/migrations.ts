@@ -303,6 +303,13 @@ CREATE TABLE ${t("sso_connections")} (
 CREATE INDEX ${p}sso_connections_tenant_id_idx ON ${t("sso_connections")} (tenant_id);
 `,
   },
+  {
+    id: "0006_sign_in_attempts",
+    sql: (t) => `
+ALTER TABLE ${t("users")} ADD COLUMN failed_sign_ins INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE ${t("users")} ADD COLUMN sign_in_locked_at INTEGER;
+`,
+  },
 ];
 
 /**

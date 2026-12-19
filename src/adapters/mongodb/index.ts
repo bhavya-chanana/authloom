@@ -332,9 +332,17 @@ export function mongodbAdapter(opts: MongodbAdapterOptions): DatabaseAdapter {
         users,
         id,
         patch,
-        ["email", "emailVerifiedAt", "passwordHash", "name", "image", "metadata", "mfaEnabled", "disabledAt", "externalId", "updatedAt"],
+        ["email", "emailVerifiedAt", "passwordHash", "name", "image", "metadata", "mfaEnabled", "failedSignIns", "signInLockedAt", "disabledAt", "externalId", "updatedAt"],
         mapUser,
       ),
+    async incrementFailedSignIns(userId) {
+      try {
+        const d = await users.findOneAndUpdate({ _id: userId }, { $inc: { failedSignIns: 1 } } as Record<string, unknown>, { returnDocument: "after" });
+        return d ? Number(d.failedSignIns ?? 0) : 0;
+      } catch (err) {
+        return rethrow(err);
+      }
+    },
     async deleteUser(id) {
       for (const col of [accounts, sessions, refreshTokens, userRoles, mfaFactors, recoveryCodes, passkeys, authCodes, consents, apiKeys]) {
         await col.deleteMany({ userId: id });

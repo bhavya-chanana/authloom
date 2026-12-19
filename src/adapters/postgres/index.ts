@@ -116,9 +116,9 @@ export function postgresAdapter(opts: PostgresAdapterOptions): DatabaseAdapter {
     // ── users
     createUser: (u) =>
       insert(
-        `INSERT INTO ${T("users")} (id, tenant_id, email, email_verified_at, password_hash, name, image, metadata, mfa_enabled, disabled_at, external_id, created_at, updated_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,$13) RETURNING *`,
-        [u.id, u.tenantId, u.email, u.emailVerifiedAt, u.passwordHash, u.name, u.image, json(u.metadata), u.mfaEnabled, u.disabledAt, u.externalId ?? null, u.createdAt, u.updatedAt],
+        `INSERT INTO ${T("users")} (id, tenant_id, email, email_verified_at, password_hash, name, image, metadata, mfa_enabled, failed_sign_ins, sign_in_locked_at, disabled_at, external_id, created_at, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,$13,$14,$15) RETURNING *`,
+        [u.id, u.tenantId, u.email, u.emailVerifiedAt, u.passwordHash, u.name, u.image, json(u.metadata), u.mfaEnabled, u.failedSignIns, u.signInLockedAt,u.disabledAt, u.externalId ?? null, u.createdAt, u.updatedAt],
         mapUser,
       ),
     getUserById: (id) => one(`SELECT * FROM ${T("users")} WHERE id = $1`, [id], mapUser),
@@ -139,6 +139,8 @@ export function postgresAdapter(opts: PostgresAdapterOptions): DatabaseAdapter {
           image: "image",
           metadata: "metadata",
           mfaEnabled: "mfa_enabled",
+          failedSignIns: "failed_sign_ins",
+          signInLockedAt: "sign_in_locked_at",
           disabledAt: "disabled_at",
           externalId: "external_id",
           updatedAt: "updated_at",
@@ -146,6 +148,10 @@ export function postgresAdapter(opts: PostgresAdapterOptions): DatabaseAdapter {
         mapUser,
         ["metadata"],
       ),
+    async incrementFailedSignIns(userId) {
+      const r = await q(`UPDATE ${T("users")} SET failed_sign_ins = failed_sign_ins + 1 WHERE id = $1 RETURNING failed_sign_ins`, [userId]);
+      return r.rows[0] ? Number(r.rows[0].failed_sign_ins) : 0;
+    },
     async deleteUser(id) {
       await q(`DELETE FROM ${T("users")} WHERE id = $1`, [id]);
     },

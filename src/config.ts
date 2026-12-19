@@ -30,6 +30,8 @@ export interface RateLimiter {
   peek?(key: string, opts: { limit: number; windowSeconds: number }): Promise<{ allowed: boolean; retryAfterSeconds: number }>;
 }
 
+export type RateLimitWindow = { limit: number; windowSeconds: number };
+
 export type RateLimitAction = "signIn" | "signUp" | "passwordReset" | "emailVerification" | "magicLink" | "mfa" | "mfaFailure" | "passkey" | "clientAuth" | "apiKey" | "invitation" | "discover";
 
 /** Every event carries the tenant it happened in. */
@@ -37,6 +39,8 @@ export type AuthloomEvent = { tenantId: string } & (
   | { type: "user.signed_up"; userId: string; method: "password" | "oauth" | "magic_link" | "invitation" | "sso"; ctx: RequestContext }
   | { type: "user.signed_in"; userId: string; amr: AuthMethod[]; ctx: RequestContext }
   | { type: "user.sign_in_failed"; email: string; reason: string; ctx: RequestContext }
+  | { type: "user.sign_in_locked"; userId: string; onMaxAttempts: "reset" | "support"; ctx: RequestContext }
+  | { type: "user.sign_in_unlocked"; userId: string; via: "reset" | "admin" }
   | { type: "user.mfa_challenged"; userId: string }
   | { type: "user.signed_out"; userId: string; everywhere: boolean }
   | { type: "user.email_verified"; userId: string }
@@ -174,7 +178,7 @@ export interface AuthloomConfig {
     reuseIntervalSeconds?: number;
   };
   password?: {
-    /** Default 8. */
+    /** Default 15, counted in Unicode code points after NFKC. Values below 8 are raised to 8. */
     minLength?: number;
     /** Default 256. */
     maxLength?: number;
@@ -221,16 +225,48 @@ export interface AuthloomConfig {
   rateLimit?: {
     /** Default: in-memory limiter. Pass false to disable. */
     limiter?: RateLimiter | false;
-    /** Per-action limits. Defaults: signIn 10/15min, signUp 5/hour, passwordReset 5/hour, emailVerification 5/hour, magicLink 5/hour, mfa 10/15min, mfaFailure 20/day (per user, failed MFA codes only; needs a limiter with peek), clientAuth 300/min (per IP on every attempt, per client on failures only), apiKey 60/min (per IP, failed verifications only), invitation 10/15min (per IP, every accept attempt), discover 30/min (per IP). */
-    limits?: Partial<Record<RateLimitAction, { limit: number; windowSeconds: number }>>;
+    /**
+     * Per-action limits (request speed). Each action takes one `{ limit, windowSeconds }` or an array of them: every window is
+     * enforced separately, e.g. `[{ limit: 2, windowSeconds: 1 }, { limit: 10, windowSeconds: 900 }]`.
+     * Defaults: signIn 10/15min (per IP, and per email and IP), signUp 5/hour, passwordReset 5/hour, emailVerification 5/hour, magicLink 5/hour, mfa 10/15min, mfaFailure 20/day (per user, failed MFA codes only; needs a limiter with peek), clientAuth 300/min (per IP on every attempt, per client on failures only), apiKey 60/min (per IP, failed verifications only), invitation 10/15min (per IP, every accept attempt), discover 30/min (per IP).
+     */
+    limits?: Partial<Record<RateLimitAction, RateLimitWindow | RateLimitWindow[]>>;
+  };
+  /**
+   * Password sign-in attempt count per account (separate from `rateLimit`, which limits request speed).
+   * Every attempt for an existing account is counted before the password is checked; a success resets the count.
+   */
+  signIn?: {
+    /** Attempts after which sign-in needs a CAPTCHA token (needs hooks.verifyCaptcha). Integer >= 1, default 5. May exceed maxFailedAttempts: CAPTCHA then never shows. */
+    captchaAfter?: number;
+    /** Window of the per-email CAPTCHA failure counter (same for registered and unknown emails; needs a rate limiter). Integer >= 1, default 86400. */
+    captchaWindowSeconds?: number;
+    /** Counted attempts after which `onMaxAttempts` applies. Integer >= 1, default 10. */
+    maxFailedAttempts?: number;
+    /**
+     * What happens at maxFailedAttempts. Default: "reset" when a mail hook below (or sendPasswordResetEmail) is set, else "none";
+     * "reset" without one is a CONFIG_ERROR. "reset": password sign-in is locked and one email with a reset link goes out
+     * (hooks.sendSignInLockedEmail, else hooks.sendPasswordResetEmail); completing the reset unlocks. "support": locked until
+     * `unlockSignIn`. "none": never locked (CAPTCHA only). Passkeys, magic links and SSO are never blocked by the lock.
+     */
+    onMaxAttempts?: "reset" | "support" | "none";
   };
   hooks?: {
     sendVerificationEmail?: (args: { tenantId: string; user: PublicUser; token: string }) => Promise<void> | void;
     sendPasswordResetEmail?: (args: { tenantId: string; user: PublicUser; token: string }) => Promise<void> | void;
+    /** Serverless: called with the promise of each detached mail so the runtime stays alive until it is sent (Vercel `waitUntil`, Next 15 `(p) => after(() => p)`, Cloudflare `ctx.waitUntil`). The promise never rejects. */
+    waitUntil?: (promise: Promise<unknown>) => void;
     /** `user` is null when the link would sign up a new email (allowSignUp). */
     sendMagicLink?: (args: { tenantId: string; email: string; user: PublicUser | null; token: string }) => Promise<void> | void;
     /** Deliver an invitation. `token` is the single-use secret for `invitations.accept`; it is never stored or put in events, so this is the only place to read it. */
     sendInvitation?: (args: { tenantId: string; invitation: PublicInvitation; token: string }) => Promise<void> | void;
+    /** Sent once when password sign-in is locked with `signIn.onMaxAttempts: "reset"`. `token` is a password-reset token (same as sendPasswordResetEmail). Falls back to sendPasswordResetEmail when absent. */
+    sendSignInLockedEmail?: (args: { tenantId: string; user: PublicUser; token: string }) => Promise<void> | void;
+    /**
+     * CAPTCHA check (Turnstile, hCaptcha, reCAPTCHA...); the library makes no network call. Return true for a valid token.
+     * With it, sign-in asks for `ctx.captchaToken` after `signIn.captchaAfter` failed attempts for an email in `signIn.captchaWindowSeconds` (CAPTCHA_REQUIRED). A throw counts as invalid.
+     */
+    verifyCaptcha?: (args: { tenantId: string; token: string; ip: string | null; action: "signIn" }) => Promise<boolean> | boolean;
     onEvent?: (event: AuthloomEvent) => Promise<void> | void;
   };
   /**
@@ -259,6 +295,12 @@ export interface MfaChallenge {
   methods: Array<"totp" | "recovery_code" | "passkey">;
   expiresAt: Date;
 }
+
+/**
+ * Sign-up outcome. Where sign-in needs a verified email (`emailVerification.requireVerifiedEmail`, or a `domain` sign-up policy)
+ * there is no session and the answer is the same for new and registered addresses; otherwise a session, and EMAIL_TAKEN for a registered one.
+ */
+export type SignUpResult = (SessionResult & { verificationRequired?: false }) | { verificationRequired: true };
 
 export type SignInResult = (SessionResult & { mfaRequired: false }) | MfaChallenge;
 
@@ -396,7 +438,10 @@ export interface InvitationCreateInput {
 }
 
 /** What `invitations.accept` returns: the session (or an MFA challenge for an existing user with MFA on) plus whether the user was created. */
-export type AcceptInvitationResult = SignInResult & { user: PublicUser; created: boolean };
+/** An existing, already verified user who accepts joins the tenant but gets no session (`signInRequired`): an invitation link is not a sign-in link. */
+export type AcceptInvitationResult =
+  | (SignInResult & { user: PublicUser; created: boolean; signInRequired?: false })
+  | { signInRequired: true; mfaRequired: false; user: PublicUser; created: false };
 
 export interface Invitations {
   /** Throws CONFIG_ERROR without hooks.sendInvitation. The token goes to that hook only; it is not returned. Throws INVITATION_EXISTS while a pending invitation for the email exists. */
@@ -527,7 +572,7 @@ export interface AuthloomTenant {
   /** Issuer used for this tenant's tokens. */
   readonly issuer: string | null;
 
-  signUp(input: { email: string; password: string; name?: string }, ctx?: RequestContext): Promise<SessionResult>;
+  signUp(input: { email: string; password: string; name?: string }, ctx?: RequestContext): Promise<SignUpResult>;
   /** Returns an MfaChallenge instead of a session when the user has MFA on. */
   signIn(input: { email: string; password: string }, ctx?: RequestContext): Promise<SignInResult>;
   /** Validates and (if due) extends the session. `extended` tells adapters to re-set the cookie. */
@@ -551,7 +596,16 @@ export interface AuthloomTenant {
   verifyAccessToken(accessToken: string, opts?: { audience?: string | string[] }): Promise<AccessTokenClaims>;
 
   requestEmailVerification(userId: string): Promise<void>;
-  verifyEmail(token: string): Promise<PublicUser>;
+  /**
+   * Resends the verification email without a session (a user whose first email was lost). Resolves the same way for unknown,
+   * verified and unverified emails; mail goes only to an existing unverified user. Rate limited per email and per `ctx.ip`.
+   */
+  requestEmailVerificationByEmail(email: string, ctx?: RequestContext): Promise<void>;
+  /**
+   * Marks the email verified. The first verification ends the user's sessions and refresh tokens, except
+   * `keepSessionId` (the session of the browser or app that opened the link, when it is this user's).
+   */
+  verifyEmail(token: string, opts?: { keepSessionId?: string }): Promise<PublicUser>;
   /** Always resolves (no user enumeration), even for unknown emails. */
   requestPasswordReset(email: string, ctx?: RequestContext): Promise<void>;
   /** Resets the password, revokes all sessions and refresh tokens. */
@@ -566,6 +620,8 @@ export interface AuthloomTenant {
   getUserByEmail(email: string): Promise<PublicUser | null>;
   listUsers(opts?: { limit?: number; after?: string }): Promise<PublicUser[]>;
   updateUser(userId: string, patch: { name?: string | null; image?: string | null; metadata?: Record<string, Json> }): Promise<PublicUser>;
+  /** Clears the password sign-in lock and attempt count (see `signIn.onMaxAttempts`). */
+  unlockSignIn(userId: string): Promise<void>;
   disableUser(userId: string): Promise<void>;
   enableUser(userId: string): Promise<void>;
   deleteUser(userId: string): Promise<void>;

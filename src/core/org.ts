@@ -76,6 +76,11 @@ async function signUpAllowed(
   return verified?.tenantId === tenantId;
 }
 
+/** True when a sign-in needs a verified email: the app asks for it, or the tenant admits people by email domain. */
+export async function verificationRequired(internals: AuthloomInternals, tenantId: string): Promise<boolean> {
+  return !!internals.config.emailVerification?.requireVerifiedEmail || (await loadSettings(internals, tenantId)).signUpPolicy === "domain";
+}
+
 /** Non-throwing form of assertSignUpAllowed, for flows that must stay silent (magic-link request). */
 export const isSignUpAllowed = signUpAllowed;
 

@@ -172,7 +172,7 @@ export function createInvitations(internals: AuthloomInternals, tenantId: string
       // Done before consuming so a weak password does not burn the single-use token.
       let passwordHash: string | undefined;
       if (password !== undefined && !existing?.emailVerifiedAt) {
-        await checkPasswordPolicy(password, config.password);
+        await checkPasswordPolicy(password, config.password, { email: peek.email });
         passwordHash = await hashPassword(password);
       }
 
@@ -195,6 +195,8 @@ export function createInvitations(internals: AuthloomInternals, tenantId: string
             image: null,
             metadata: {},
             mfaEnabled: false,
+            failedSignIns: 0,
+            signInLockedAt: null,
             disabledAt: null,
             externalId: null,
             createdAt: t,
@@ -229,6 +231,8 @@ export function createInvitations(internals: AuthloomInternals, tenantId: string
       await adapter.setInvitationAcceptedUser(row.id, user.id);
       await emit({ type: "invitation.accepted", tenantId, invitationId: row.id, userId: user.id, created });
 
+      // An existing verified user keeps their own credentials: an invitation link must not double as a sign-in link.
+      if (!created && !verifiedNow) return { signInRequired: true, mfaRequired: false, user: toPublicUser(user), created: false };
       const result = await internals.completeSignIn(tenantId, user.id, ["email"], ctx);
       return { ...result, user: toPublicUser(user), created };
     },

@@ -353,10 +353,15 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
   post("/sign-up", async (c) => {
     const name = bodyOf(c).name;
     const r = await c.auth.signUp({ email: str(c, "email"), password: str(c, "password"), ...(typeof name === "string" ? { name } : {}) }, rctx(c));
+    if (r.verificationRequired) return json(202, { verificationRequired: true });
     setSession(c.cookies, r.sessionToken, r.session);
     return json(201, { user: r.user });
   });
-  post("/sign-in", async (c) => respondSignIn(c, await c.auth.signIn({ email: str(c, "email"), password: str(c, "password") }, rctx(c)), 200));
+  post("/sign-in", async (c) => {
+    const captchaToken = bodyOf(c).captchaToken;
+    const r = await c.auth.signIn({ email: str(c, "email"), password: str(c, "password") }, { ...rctx(c), ...(typeof captchaToken === "string" ? { captchaToken } : {}) });
+    return respondSignIn(c, r, 200);
+  });
   post("/mfa/verify", async (c) => {
     const rc = optStr(c, "recoveryCode");
     const proof = rc ? { recoveryCode: rc } : { code: str(c, "code") };
@@ -373,6 +378,7 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
     const name = optStr(c, "name");
     const password = optStr(c, "password");
     const r = await c.auth.invitations.accept(str(c, "token"), { ...(password ? { password } : {}), ...(name ? { name } : {}) }, rctx(c));
+    if (r.signInRequired) return json(200, { created: false, signInRequired: true, user: r.user });
     if (r.mfaRequired) return json(200, { created: r.created, mfaRequired: true, mfaToken: r.mfaToken, methods: r.methods, expiresAt: r.expiresAt });
     setSession(c.cookies, r.sessionToken, r.session);
     return json(r.created ? 201 : 200, { created: r.created, mfaRequired: false, user: r.user });
@@ -418,10 +424,19 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
   }
 
   post("/email/verify-request", async (c) => {
-    await c.auth.requestEmailVerification((await needAuth(c)).userId);
+    // Signed in: resend to that user. Otherwise `{ email }` resends by address, with the same answer whatever the account.
+    const id = await authenticate(c.req, c.urlTenant ?? c.tenantId, false, c.cookies);
+    if (id) await c.auth.requestEmailVerification(id.userId);
+    else if (typeof bodyOf(c).email === "string") await c.auth.requestEmailVerificationByEmail(str(c, "email"), rctx(c));
+    else await needAuth(c); // neither: the usual 401
     return empty();
   });
-  post("/email/verify", async (c) => json(200, { user: await c.auth.verifyEmail(str(c, "token")) }));
+  post("/email/verify", async (c) => {
+    // Same browser that is signed in: keep that session (verifyEmail ignores it unless it is this user's).
+    const id = await authenticate(c.req, c.urlTenant ?? c.tenantId, false, c.cookies);
+    const keep = id?.session?.id;
+    return json(200, { user: await c.auth.verifyEmail(str(c, "token"), keep ? { keepSessionId: keep } : {}) });
+  });
 
   post("/password/reset-request", async (c) => {
     await c.auth.requestPasswordReset(str(c, "email"), rctx(c));

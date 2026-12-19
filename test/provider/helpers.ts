@@ -4,6 +4,7 @@ import { createAuthloom, generateKeyPairPem } from "../../src/index.js";
 import type { Authloom, AuthloomConfig, AuthloomEvent } from "../../src/index.js";
 import { createProvider } from "../../src/provider/index.js";
 import type { CreateClientInput, EndpointResponse, ProviderOptions, ProviderSessionInfo } from "../../src/provider/index.js";
+import { signUpOk } from "../core/helpers.js";
 
 export const ISS = "https://auth.test";
 export const PW = "correct horse battery";
@@ -40,7 +41,7 @@ export const code = (p: Promise<unknown>) => p.then(() => "ok", (e: { code?: str
 
 export async function signedUp(h: Harness, email = "ann@example.com", tenant?: string) {
   const a = tenant ? h.auth.tenant(tenant) : h.auth;
-  const r = await a.signUp({ email, password: PW, name: "Ann Lee" });
+  const r = await signUpOk(a.signUp({ email, password: PW, name: "Ann Lee" }));
   const session: ProviderSessionInfo = { userId: r.user.id, authTime: r.session.createdAt, amr: r.session.amr };
   return { user: r.user, session };
 }

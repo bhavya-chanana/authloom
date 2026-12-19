@@ -1,14 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { Passkeys } from "../../src/index.js";
 import { sha256Hex } from "../../src/core/crypto.js";
-import { code, PW, setup } from "./helpers.js";
+import { code, PW, setup, signUpOk, verifiedSignUp } from "./helpers.js";
 import { FLAG, SoftAuthenticator, userHandleFor, type Overrides } from "./webauthn-fixtures.js";
 
 const RP = { rpId: "example.com", rpName: "Example", origins: ["https://app.example.com"] };
 
 async function world(over: Parameters<typeof setup>[0] = {}) {
   const s = setup({ webauthn: RP, ...over });
-  const user = (await s.auth.signUp({ email: "a@b.co", password: PW, name: "Ann" })).user;
+  const user = (await verifiedSignUp(s.adapter, s.auth.signUp({ email: "a@b.co", password: PW, name: "Ann" }))).user;
   const device = new SoftAuthenticator();
   const register = async (dev = device, uid = user.id, api: { passkeys: Passkeys } = s.auth, name?: string, o: Overrides = {}) => {
     const { challengeId, options } = await api.passkeys.startRegistration(uid);
@@ -103,7 +103,7 @@ describe("passkeys", () => {
     }
     expect(await w.auth.passkeys.list(w.user.id)).toHaveLength(0);
     // someone else's registration challenge is rejected
-    const other = (await w.auth.signUp({ email: "o@b.co", password: PW })).user;
+    const other = (await verifiedSignUp(w.adapter, w.auth.signUp({ email: "o@b.co", password: PW }))).user;
     const { challengeId, options } = await w.auth.passkeys.startRegistration(other.id);
     expect(await code(w.auth.passkeys.finishRegistration(w.user.id, challengeId, w.device.register(options) as never))).toBe("INVALID_TOKEN");
   });
@@ -133,7 +133,7 @@ describe("passkeys", () => {
     const w = await world();
     await w.auth.tenants.create({ id: "acme", name: "Acme" });
     const acme = w.auth.tenant("acme");
-    const au = (await acme.signUp({ email: "a@b.co", password: PW })).user;
+    const au = (await verifiedSignUp(w.adapter, acme.signUp({ email: "a@b.co", password: PW }))).user;
     const dev = new SoftAuthenticator();
     await w.register(dev, au.id, acme);
     expect(await code(w.login(dev, au.id))).toBe("PASSKEY_ERROR"); // default tenant
@@ -145,7 +145,7 @@ describe("passkeys", () => {
 
   it("a challenge bound to user A cannot be used with user B's passkey", async () => {
     const w = await world();
-    const b = (await w.auth.signUp({ email: "b@b.co", password: PW })).user;
+    const b = (await verifiedSignUp(w.adapter, w.auth.signUp({ email: "b@b.co", password: PW }))).user;
     const devB = new SoftAuthenticator();
     await w.register();
     await w.register(devB, b.id);
@@ -153,13 +153,13 @@ describe("passkeys", () => {
     expect(await code(w.auth.passkeys.finishAuthentication(challengeId, devB.authenticate(options, null) as never))).toBe("PASSKEY_ERROR");
   });
 
-  it("by-email options list that user's credentials; unknown email does not reveal existence", async () => {
+  it("by-email options are the same for known and unknown emails and never list credentials", async () => {
     const w = await world();
     await w.register();
     const known = await w.auth.passkeys.startAuthentication({ email: "a@b.co" });
-    expect((known.options.allowCredentials as { id: string }[]).map((c) => c.id)).toEqual([w.device.id]);
+    expect(known.options.allowCredentials).toBeUndefined();
     const unknown = await w.auth.passkeys.startAuthentication({ email: "ghost@b.co" });
-    expect(unknown.options.allowCredentials).toEqual([]);
+    expect(unknown.options.allowCredentials).toBeUndefined();
     expect(Object.keys(unknown.options).sort()).toEqual(Object.keys(known.options).sort());
     expect(unknown.options.rpId).toBe("example.com");
     const anon = await w.auth.passkeys.startAuthentication();
@@ -179,7 +179,7 @@ describe("passkeys", () => {
 
   it("rename and remove require ownership", async () => {
     const w = await world();
-    const other = (await w.auth.signUp({ email: "o@b.co", password: PW })).user;
+    const other = (await verifiedSignUp(w.adapter, w.auth.signUp({ email: "o@b.co", password: PW }))).user;
     await w.register();
     await w.auth.passkeys.rename(w.user.id, w.device.id, "  Phone ");
     expect((await w.auth.passkeys.list(w.user.id))[0]!.name).toBe("Phone");
@@ -198,7 +198,7 @@ describe("passkeys", () => {
     });
     await w.auth.tenants.create({ id: "acme", name: "Acme" });
     const acme = w.auth.tenant("acme");
-    const au = (await acme.signUp({ email: "a@b.co", password: PW })).user;
+    const au = (await verifiedSignUp(w.adapter, acme.signUp({ email: "a@b.co", password: PW }))).user;
     const dev = new SoftAuthenticator("acme.test", "https://acme.test");
     const { challengeId, options } = await acme.passkeys.startRegistration(au.id);
     expect(options).toMatchObject({ rp: { id: "acme.test", name: "Acme" } });
@@ -211,7 +211,7 @@ describe("passkeys", () => {
 
   it("missing webauthn config is a CONFIG_ERROR", async () => {
     const s = setup();
-    const u = (await s.auth.signUp({ email: "a@b.co", password: PW })).user;
+    const u = (await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }))).user;
     expect(await code(s.auth.passkeys.startRegistration(u.id))).toBe("CONFIG_ERROR");
     expect(await code(s.auth.passkeys.startAuthentication())).toBe("CONFIG_ERROR");
     expect(await code(s.auth.passkeys.finishAuthentication("x", {}))).toBe("CONFIG_ERROR");

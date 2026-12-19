@@ -1,16 +1,19 @@
 import { describe, expect, it } from "vitest";
 import { base32Decode, hotp, totpStep } from "../../src/core/totp.js";
-import { code, ok, PW, setup } from "./helpers.js";
+import { code, ok, PW, setup, signUpOk } from "./helpers.js";
 
 const mk = () => setup({ secret: "k".repeat(40), rateLimit: { limiter: false } });
 type S = ReturnType<typeof mk>;
 const codeFor = (s: S, b32: string) => hotp(base32Decode(b32), totpStep(s.clock.now()));
 
 async function enrolled(s: S, email = "a@b.co") {
-  const u = (await s.auth.signUp({ email, password: PW })).user;
+  const u = (await signUpOk(s.auth.signUp({ email, password: PW }))).user;
+  // Enrolling now needs a verified email; mark it only while setting up, to model rows that predate that rule.
+  await s.adapter.updateUser(u.id, { emailVerifiedAt: new Date() });
   const enr = await s.auth.mfa.enrollTotp(u.id);
   await s.auth.mfa.confirmTotp(u.id, enr.factorId, codeFor(s, enr.secret));
   const { key } = await s.auth.apiKeys.create({ name: "mine", userId: u.id });
+  await s.adapter.updateUser(u.id, { emailVerifiedAt: null });
   return { u, key };
 }
 async function reset(s: S, email: string, pw: string) {
@@ -62,7 +65,7 @@ describe("password reset vs. pre-registered credentials", () => {
 
   it("verifyEmail keeps the registrant's own password (documented non-scrub)", async () => {
     const s = mk();
-    await s.auth.signUp({ email: "a@b.co", password: PW });
+    await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }));
     await s.auth.verifyEmail(s.mails[0]!.token);
     await ok(s.auth.signIn({ email: "a@b.co", password: PW }));
   });

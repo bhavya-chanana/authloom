@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { memoryAdapter } from "../../src/adapters/memory/index.js";
 import { createAuthloom, generateKeyPairPem } from "../../src/index.js";
 import { authloomNext } from "../../src/next/index.js";
+import { signUpOk } from "../core/helpers.js";
 
 const SECRET = "s".repeat(40);
 const PW = "correct horse battery";
@@ -45,6 +46,18 @@ describe("next: POST invitations/accept", () => {
     expect(sessionCookie(again)).toBe("");
     const noToken = await kw.handler(post("/invitations/accept", {}, "acme"));
     expect(noToken.status).toBe(400);
+  });
+
+  it("an existing verified user joins but gets no cookie", async () => {
+    const { auth, kw, sent } = await setup();
+    const acme = auth.tenant("acme");
+    const u = await signUpOk(acme.signUp({ email: "have@acme.com", password: PW }));
+    await auth.adapter.updateUser(u.user.id, { emailVerifiedAt: new Date() });
+    await acme.invitations.create({ email: "have@acme.com" });
+    const res = await kw.handler(post("/invitations/accept", { token: sent[0] }, "acme"));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ created: false, signInRequired: true });
+    expect(sessionCookie(res)).toBe("");
   });
 });
 

@@ -5,6 +5,7 @@ import { memoryAdapter } from "../../src/adapters/memory/index.js";
 import { createAuthloom, generateKeyPairPem } from "../../src/index.js";
 import type { AuthloomConfig } from "../../src/index.js";
 import { authloomExpress } from "../../src/express/index.js";
+import { verifiedSignUp } from "../core/helpers.js";
 
 const SECRET = "s".repeat(40);
 const PW = "correct horse battery";
@@ -28,7 +29,7 @@ async function setup(cfg: Partial<AuthloomConfig> = {}) {
   app.get("/any-read", kw.requireApiAuth({ scopes: ["posts:read"] }), whoami);
   app.get("/session-only", kw.requireAuth(), whoami);
   app.use(kw.errorHandler());
-  const { user } = await auth.signUp({ email: "a@b.co", password: PW });
+  const { user } = await verifiedSignUp(auth.adapter, auth.signUp({ email: "a@b.co", password: PW }));
   return { auth, app, user };
 }
 

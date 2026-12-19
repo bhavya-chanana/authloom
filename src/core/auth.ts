@@ -1,11 +1,11 @@
 /** Password auth, sessions, token mode, verification/reset flows and user admin for one tenant. */
 import { AdapterConflictError } from "../adapter.js";
-import type { AccessTokenClaims, AuthloomTenant, TokenPair } from "../config.js";
+import type { AccessTokenClaims, AuthloomTenant, SignUpResult, TokenPair } from "../config.js";
 import { AuthloomError } from "../errors.js";
-import type { AuthMethod, Json, Session, User, VerificationToken, VerificationTokenType } from "../types.js";
+import type { AuthMethod, Json, RequestContext, Session, User, VerificationToken, VerificationTokenType } from "../types.js";
 import { addSeconds, claimRefreshToken, DAY, toPublicUser, type AuthloomInternals } from "./context.js";
 import { normalizeEmail, parseEmail } from "./email.js";
-import { applyAutoJoin, assertSignUpAllowed, assertSsoNotRequired, scrubUnverifiedCredentials, ssoConnectionRequiredFor } from "./org.js";
+import { applyAutoJoin, assertSignUpAllowed, assertSsoNotRequired, scrubUnverifiedCredentials, ssoConnectionRequiredFor, verificationRequired } from "./org.js";
 import { checkPasswordPolicy, hashPassword, needsRehash, verifyDummy, verifyPassword } from "./password.js";
 
 const MAX_SIGNIN_PASSWORD_LENGTH = 1024;
@@ -37,6 +37,22 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
     return u;
   }
 
+  /** Locks password sign-in. "reset" also sends one email (a password-reset link); "support" waits for unlockSignIn. */
+  async function lockSignIn(user: User, ctx: RequestContext): Promise<void> {
+    const onMax = config.signIn?.onMaxAttempts ?? "reset";
+    if (onMax === "none") return;
+    await adapter.updateUser(user.id, { signInLockedAt: now() });
+    await emit({ type: "user.sign_in_locked", tenantId, userId: user.id, onMaxAttempts: onMax, ctx });
+    const send = hooks.sendSignInLockedEmail ?? hooks.sendPasswordResetEmail;
+    if (onMax !== "reset" || !send) return;
+    try {
+      const token = await createVerification(user.id, "password_reset", resetTtl);
+      internals.sendDetached("sendSignInLockedEmail", () => send({ tenantId, user: toPublicUser(user), token }));
+    } catch (err) {
+      console.warn("[authloom] sign-in lock email failed:", err);
+    }
+  }
+
   // ── verification tokens ──
   async function createVerification(userId: string, type: VerificationTokenType, ttl: number): Promise<string> {
     await adapter.deleteVerificationTokens(tenantId, userId, type);
@@ -55,12 +71,17 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
     return token;
   }
 
+  /** Reads a token without consuming it (null when unknown or of another tenant). */
+  async function peekVerification(token: string, type: VerificationTokenType): Promise<VerificationToken | null> {
+    if (typeof token !== "string" || !token) return null;
+    const peek = await adapter.getVerificationToken(crypto.sha256Hex(token), type);
+    return peek && peek.tenantId === tenantId ? peek : null;
+  }
+
   async function consumeVerification(token: string, type: VerificationTokenType): Promise<VerificationToken> {
-    if (typeof token !== "string" || !token) throw new AuthloomError("INVALID_TOKEN", "Invalid token");
-    const hash = crypto.sha256Hex(token);
     // Look first so a token of another tenant is not burned by a request that cannot use it.
-    const peek = await adapter.getVerificationToken(hash, type);
-    if (!peek || peek.tenantId !== tenantId) throw new AuthloomError("INVALID_TOKEN", "Invalid token");
+    if (!(await peekVerification(token, type))) throw new AuthloomError("INVALID_TOKEN", "Invalid token");
+    const hash = crypto.sha256Hex(token);
     const row = await adapter.consumeVerificationToken(hash, type);
     if (!row || row.tenantId !== tenantId) throw new AuthloomError("INVALID_TOKEN", "Invalid token");
     if (row.expiresAt.getTime() <= now().getTime()) throw new AuthloomError("TOKEN_EXPIRED", "Token expired");
@@ -121,15 +142,20 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
   }
 
   const api: AuthApi = {
-    async signUp(input, ctx = {}) {
+    async signUp(input, ctx = {}): Promise<SignUpResult> {
       await internals.rateLimit("signUp", [ipKey("signUp", ctx.ip)], tenantId);
       const email = parseEmail(input.email);
       // A password account at an SSO-enforced domain would be one the tenant never allows to sign in.
       await assertSsoNotRequired(internals, tenantId, email);
       // Before the EMAIL_TAKEN lookup, so a closed tenant answers the same whether or not the address is registered.
       await assertSignUpAllowed(internals, tenantId, email, "password");
-      await checkPasswordPolicy(input.password, config.password);
-      if (await adapter.getUserByEmail(tenantId, email)) throw new AuthloomError("EMAIL_TAKEN", "Email already registered");
+      await checkPasswordPolicy(input.password, config.password, { email });
+      const mustVerify = await verificationRequired(internals, tenantId);
+      if (await adapter.getUserByEmail(tenantId, email)) {
+        if (!mustVerify) throw new AuthloomError("EMAIL_TAKEN", "Email already registered");
+        await hashPassword(input.password); // same work as a new address, so timing does not tell them apart
+        return { verificationRequired: true };
+      }
       const passwordHash = await hashPassword(input.password);
       const t = now();
       let user: User;
@@ -144,35 +170,66 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
           image: null,
           metadata: {},
           mfaEnabled: false,
+          failedSignIns: 0,
+          signInLockedAt: null,
           disabledAt: null,
           externalId: null,
           createdAt: t,
           updatedAt: t,
         });
       } catch (e) {
-        if (e instanceof AdapterConflictError) throw new AuthloomError("EMAIL_TAKEN", "Email already registered");
+        if (e instanceof AdapterConflictError) {
+          if (mustVerify) return { verificationRequired: true };
+          throw new AuthloomError("EMAIL_TAKEN", "Email already registered");
+        }
         throw e;
       }
-      // A brand-new user cannot have MFA, so no gate: sign straight in.
-      const result = await internals.createSessionFor(tenantId, user, ["pwd"], ctx);
+      // A brand-new user cannot have MFA, so no gate. Where verification is required, no session until the inbox is proven.
+      const result = mustVerify ? null : await internals.createSessionFor(tenantId, user, ["pwd"], ctx);
       await emit({ type: "user.signed_up", tenantId, userId: user.id, method: "password", ctx });
       if (hooks.sendVerificationEmail && config.emailVerification?.sendOnSignUp !== false) {
+        // Token write awaited, mail hook not: a slow mailer must not tell new addresses from registered ones.
         try {
-          await sendVerification(user);
+          const token = await createVerification(user.id, "email_verification", verifyTtl);
+          internals.sendDetached("sendVerificationEmail", () => hooks.sendVerificationEmail!({ tenantId, user: toPublicUser(user), token }));
         } catch (err) {
           console.warn("[authloom] sendVerificationEmail failed:", err);
         }
       }
-      return result;
+      return result ?? { verificationRequired: true };
     },
 
     async signIn(input, ctx = {}) {
       const email = normalizeEmail(typeof input.email === "string" ? input.email : "");
-      await internals.rateLimit("signIn", [ipKey("signIn", ctx.ip), emailKey("signIn", email)], tenantId);
+      // Request speed only: per IP, and per (email, IP) so a stranger's guesses cannot lock the owner out. The per-account attempt count is below.
+      const si = config.signIn ?? {};
+      const captchaAfter = si.captchaAfter ?? 5;
+      const maxFailed = si.maxFailedAttempts ?? 10;
+      // Default "reset" only when a reset link can be sent; otherwise a stranger could cause a lock nothing lifts.
+      const onMax = si.onMaxAttempts ?? (hooks.sendSignInLockedEmail || hooks.sendPasswordResetEmail ? "reset" : "none");
+      // With neither a lock nor a CAPTCHA the count stops nothing, so a per-email window caps guessing (a stranger can delay, not lock).
+      const perEmail = onMax === "none" && !hooks.verifyCaptcha ? emailKey("signIn", email) : null;
+      await internals.rateLimit("signIn", [ipKey("signIn", ctx.ip), `signIn:${tenantId}:email:${email}:ip:${ctx.ip ?? "-"}`, perEmail], tenantId);
+      const captchaKey = emailKey("signInCaptcha", email);
+      const captchaWindow = si.captchaWindowSeconds ?? DAY;
       const fail = async (reason: string): Promise<never> => {
         await emit({ type: "user.sign_in_failed", tenantId, email, reason, ctx });
+        if (hooks.verifyCaptcha) await internals.captchaFailed(captchaKey, captchaAfter, captchaWindow); // same counter for every email
         throw new AuthloomError("INVALID_CREDENTIALS", "Invalid email or password");
       };
+      const requireCaptcha = async (): Promise<void> => {
+        let valid = false;
+        if (typeof ctx.captchaToken === "string" && ctx.captchaToken) {
+          try {
+            valid = (await hooks.verifyCaptcha!({ tenantId, token: ctx.captchaToken, ip: ctx.ip ?? null, action: "signIn" })) === true;
+          } catch (err) {
+            console.warn("[authloom] verifyCaptcha hook threw:", err instanceof Error ? err.name : "error");
+          }
+        }
+        if (!valid) throw new AuthloomError("CAPTCHA_REQUIRED", "CAPTCHA required");
+      };
+      // One CAPTCHA counter per email, the same for existing and unknown addresses; decided before any account work, and an attempt refused here is not counted toward the lock.
+      if (hooks.verifyCaptcha && (await internals.captchaNeeded(captchaKey, captchaAfter, captchaWindow))) await requireCaptcha();
       // Before any password work, so the answer cannot depend on whether the account exists or the password was right.
       const ssoConnection = await ssoConnectionRequiredFor(internals, tenantId, email);
       if (ssoConnection) {
@@ -184,20 +241,28 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
         return fail("bad_input");
       }
       const user = await adapter.getUserByEmail(tenantId, email);
-      if (!user) {
+      if (!user || !user.passwordHash) {
         await verifyDummy(password);
-        return fail("unknown_user");
+        return fail(user ? "no_password" : "unknown_user");
       }
-      if (!user.passwordHash) {
-        await verifyDummy(password);
-        return fail("no_password");
+      // Reserve the attempt atomically BEFORE checking the password: parallel guesses each get their own number, so at most
+      // maxFailedAttempts of them ever reach the password check.
+      const n = await adapter.incrementFailedSignIns(user.id);
+      // The count may run past the lock (the lock flag is written after the failing attempt): treat it as locked too.
+      if (user.signInLockedAt || (onMax !== "none" && n > maxFailed)) {
+        await verifyDummy(password); // same work as a wrong password
+        return fail("bad_password");
       }
-      if (!(await verifyPassword(user.passwordHash, password))) return fail("bad_password");
+      if (!(await verifyPassword(user.passwordHash, password))) {
+        if (onMax !== "none" && n === maxFailed) await lockSignIn(user, ctx);
+        return fail("bad_password");
+      }
+      await adapter.updateUser(user.id, { failedSignIns: 0 });
       if (user.disabledAt) {
         await emit({ type: "user.sign_in_failed", tenantId, email, reason: "disabled", ctx });
         throw new AuthloomError("USER_DISABLED", "Account disabled");
       }
-      if (config.emailVerification?.requireVerifiedEmail && !user.emailVerifiedAt) {
+      if (!user.emailVerifiedAt && (await verificationRequired(internals, tenantId))) {
         await emit({ type: "user.sign_in_failed", tenantId, email, reason: "email_not_verified", ctx });
         throw new AuthloomError("EMAIL_NOT_VERIFIED", "Email not verified");
       }
@@ -329,14 +394,30 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
       await sendVerification(user);
     },
 
-    async verifyEmail(token) {
+    async requestEmailVerificationByEmail(email, ctx = {}) {
+      if (!hooks.sendVerificationEmail) throw new AuthloomError("CONFIG_ERROR", "hooks.sendVerificationEmail is not configured");
+      const normalized = normalizeEmail(typeof email === "string" ? email : "");
+      await internals.rateLimit("emailVerification", [ipKey("emailVerification", ctx.ip), emailKey("emailVerification", normalized)], tenantId);
+      const user = await adapter.getUserByEmail(tenantId, normalized);
+      // Silent for unknown, verified and disabled accounts: the answer reveals nothing about them.
+      if (!user || user.emailVerifiedAt || user.disabledAt) return;
+      const token = await createVerification(user.id, "email_verification", verifyTtl);
+      internals.sendDetached("sendVerificationEmail", () => hooks.sendVerificationEmail!({ tenantId, user: toPublicUser(user), token }));
+    },
+
+    async verifyEmail(token, opts) {
       const row = await consumeVerification(token, "email_verification");
       const user = await findUser(row.identifier);
       if (!user) throw new AuthloomError("INVALID_TOKEN", "Invalid token");
       const t = now();
       const updated = user.emailVerifiedAt ? user : ((await adapter.updateUser(user.id, { emailVerifiedAt: t, updatedAt: t })) ?? user);
       await emit({ type: "user.email_verified", tenantId, userId: user.id });
-      if (!user.emailVerifiedAt) await applyAutoJoin(internals, tenantId, updated);
+      if (!user.emailVerifiedAt) {
+        // Whatever signed in before the inbox was proven (a pre-registrant's session or tokens) ends here, except the
+        // session that opened the link: whoever proved the inbox holds it. Only this user's sessions are ever matched.
+        await revokeAllCredentials(user.id, opts?.keepSessionId);
+        await applyAutoJoin(internals, tenantId, updated);
+      }
       return toPublicUser(updated);
     },
 
@@ -349,14 +430,17 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
       const user = await adapter.getUserByEmail(tenantId, normalized);
       if (!user || user.disabledAt) return;
       const token = await createVerification(user.id, "password_reset", resetTtl);
-      await hooks.sendPasswordResetEmail({ tenantId, user: toPublicUser(user), token });
+      internals.sendDetached("sendPasswordResetEmail", () => hooks.sendPasswordResetEmail!({ tenantId, user: toPublicUser(user), token }));
       await emit({ type: "user.password_reset_requested", tenantId, userId: user.id });
     },
 
     async resetPassword(token, newPassword) {
-      // Policy first so a weak password does not burn the single-use token.
+      // Full policy before the token is consumed, so a rejected password does not burn the single-use link.
       await checkPasswordPolicy(newPassword, config.password);
-      const row = await consumeVerification(token, "password_reset");
+      const peek = await peekVerification(token, "password_reset");
+      const peekUser = peek && (await findUser(peek.identifier));
+      if (peekUser) await checkPasswordPolicy(newPassword, config.password, { email: peekUser.email }); // the email-context rule needs the user
+      const row = await consumeVerification(token, "password_reset"); // still atomic: fails if used concurrently
       const user = await findUser(row.identifier);
       if (!user) throw new AuthloomError("INVALID_TOKEN", "Invalid token");
       if (user.disabledAt) throw new AuthloomError("USER_DISABLED", "Account disabled");
@@ -371,16 +455,20 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
         // Completing a reset proves control of the inbox.
         emailVerifiedAt: user.emailVerifiedAt ?? t,
         ...(user.emailVerifiedAt ? {} : { mfaEnabled: false }),
+        failedSignIns: 0,
+        signInLockedAt: null,
         updatedAt: t,
       });
       await revokeAllCredentials(user.id);
       if (!user.emailVerifiedAt && updated) await applyAutoJoin(internals, tenantId, updated);
+      if (user.signInLockedAt) await emit({ type: "user.sign_in_unlocked", tenantId, userId: user.id, via: "reset" });
       await emit({ type: "user.password_changed", tenantId, userId: user.id, via: "reset" });
       return toPublicUser(updated ?? user);
     },
 
     async changePassword(userId, currentPassword, newPassword, opts) {
       const user = await requireUser(userId);
+      await internals.rateLimit("signIn", [`changePassword:${tenantId}:user:${userId}`], tenantId);
       await assertSsoNotRequired(internals, tenantId, user.email);
       if (
         !user.passwordHash ||
@@ -390,7 +478,7 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
       ) {
         throw new AuthloomError("INVALID_CREDENTIALS", "Current password is incorrect");
       }
-      await checkPasswordPolicy(newPassword, config.password);
+      await checkPasswordPolicy(newPassword, config.password, { email: user.email });
       await adapter.updateUser(userId, { passwordHash: await hashPassword(newPassword), updatedAt: now() });
       await revokeAllCredentials(userId, opts?.keepSessionId);
       await emit({ type: "user.password_changed", tenantId, userId, via: "change" });
@@ -400,7 +488,7 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
       const user = await requireUser(userId);
       await assertSsoNotRequired(internals, tenantId, user.email);
       if (user.passwordHash) throw new AuthloomError("INVALID_REQUEST", "A password is already set; use changePassword");
-      await checkPasswordPolicy(newPassword, config.password);
+      await checkPasswordPolicy(newPassword, config.password, { email: user.email });
       await adapter.updateUser(userId, { passwordHash: await hashPassword(newPassword), updatedAt: now() });
       await emit({ type: "user.password_changed", tenantId, userId, via: "change" });
     },
@@ -434,6 +522,12 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
       const updated = await adapter.updateUser(userId, { ...next, updatedAt: now() });
       if (!updated) throw notFound();
       return toPublicUser(updated);
+    },
+
+    async unlockSignIn(userId) {
+      const user = await requireUser(userId);
+      await adapter.updateUser(userId, { failedSignIns: 0, signInLockedAt: null });
+      if (user.signInLockedAt) await emit({ type: "user.sign_in_unlocked", tenantId, userId, via: "admin" });
     },
 
     async disableUser(userId) {

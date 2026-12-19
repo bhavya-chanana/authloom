@@ -55,7 +55,7 @@ const auth = createAuthloom({
   webauthn: { rpId: "example.com", rpName: "Example", origins: ["https://app.example.com"] },
 });
 
-const { user, sessionToken } = await auth.signUp({ email, password });
+const signedUp = await auth.signUp({ email, password }); // { user, sessionToken, ... }, or { verificationRequired: true } where sign-in needs a verified email
 const result = await auth.signIn({ email, password });
 if (result.mfaRequired) await auth.mfa.verifySignIn(result.mfaToken, { code });
 
@@ -108,7 +108,8 @@ await acme.invitations.list({ status: "pending" });
 await acme.invitations.resend(id); // new token and expiry, the old token stops working
 await acme.invitations.revoke(id);
 // Single use and atomic. Creates a user with a verified email, or adds the roles to the existing one.
-const result = await acme.invitations.accept(token, { password, name }); // like signIn: may return an MFA challenge
+// An existing verified user joins and gets { signInRequired: true } with no session: an invitation link is not a sign-in link.
+const result = await acme.invitations.accept(token, { password, name });
 
 // Settings. signUpPolicy: "open" (default) | "invite-only" | "domain"
 await auth.tenants.updateSettings("acme", {
@@ -252,6 +253,8 @@ export { handler as GET, handler as POST, handler as PATCH, handler as DELETE, h
 // Server components
 const session = await authHttp.getSession({ cookies: (await cookies()).toString() });
 ```
+
+Sign-in CAPTCHA: set `hooks.verifyCaptcha({ tenantId, token, ip, action })` (Turnstile, hCaptcha, reCAPTCHA; return `true` when valid). After `signIn.captchaAfter` (default 5) failed attempts for an email within `signIn.captchaWindowSeconds` (default 86400), `signIn` needs `ctx.captchaToken` (HTTP: a `captchaToken` field in the `/sign-in` body) and otherwise throws `CAPTCHA_REQUIRED` (401) before the password is checked. The CAPTCHA counter is one rate-limiter counter per email, identical for registered and unknown addresses (with `rateLimit.limiter: false` the step-up is off for everyone); it expires with the window, so after a success the next sign-in may still ask for a CAPTCHA. Attempts rejected for CAPTCHA do not count toward the lock. The lock uses a separate per-account count (atomic, before the password check; a success resets it). At `signIn.maxFailedAttempts` (default 10) `signIn.onMaxAttempts` applies: `"reset"` (default when a reset email can be sent, else `"none"`; locks password sign-in and emails a reset link via `hooks.sendSignInLockedEmail` or `hooks.sendPasswordResetEmail`; a completed reset unlocks), `"support"` (locked until `auth.unlockSignIn(userId)`) or `"none"` (never locks). Passkeys, magic links and SSO are not blocked. `rateLimit.limits[action]` takes one `{ limit, windowSeconds }` or an array of windows. Serverless: set `hooks.waitUntil` so detached mails finish after the response (Vercel: `waitUntil` from `@vercel/functions`; Next 15: `(p) => after(() => p)`; Cloudflare: `ctx.waitUntil`). See `docs/onboarding.md`.
 
 Both adapters mount the same routes: `/sign-up`, `/sign-in`, `/mfa/*`, `/magic-link/*`, `/passkeys/*`, `/password/*`, `/email/*`, `/session`, `/token*`, `/oauth/:provider` and its callback, and `/sso/:connectionId` and its callback. Cookies are `__Host-` prefixed when secure, and state-changing requests need a same-origin `Origin` header or a Bearer token.
 

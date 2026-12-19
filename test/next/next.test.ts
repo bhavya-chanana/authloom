@@ -7,6 +7,8 @@ import type { AuthloomNextOptions } from "../../src/next/index.js";
 import type { OAuth } from "../../src/oauth/types.js";
 import type { AuthorizeResult } from "../../src/provider/types.js";
 import { fakeProvider } from "./fakes.js";
+import { signUpOk } from "../core/helpers.js";
+import { memoryRateLimiter } from "../../src/core/rate-limit.js";
 
 const SECRET = "s".repeat(40);
 const PW = "correct horse battery";
@@ -90,6 +92,17 @@ describe("auth routes", () => {
     expect((await s.kw.handler(req("/sign-in", { body: "{nope" }))).status).toBe(400);
     const big = await s.kw.handler(req("/sign-in", { body: { email: "a".repeat(200_000) } }));
     expect(big.status).toBe(413);
+  });
+  it("sign-in passes captchaToken to the CAPTCHA hook", async () => {
+    const seen: string[] = [];
+    const c = setup({}, { rateLimit: { limiter: memoryRateLimiter() }, signIn: { captchaAfter: 1 }, hooks: { verifyCaptcha: ({ token }) => (seen.push(token), token === "good") } });
+    await signUp(c.kw);
+    await c.kw.handler(req("/sign-in", { body: { email: "a@b.co", password: "wrong-password" } }));
+    const need = await c.kw.handler(req("/sign-in", { body: { email: "a@b.co", password: PW } }));
+    expect(need.status).toBe(401);
+    expect((await j(need)).error.code).toBe("CAPTCHA_REQUIRED");
+    expect((await c.kw.handler(req("/sign-in", { body: { email: "a@b.co", password: PW, captchaToken: "good" } }))).status).toBe(200);
+    expect(seen).toEqual(["good"]);
   });
   it("sign-in / session / sign-out", async () => {
     await signUp(s.kw);
@@ -223,7 +236,7 @@ describe("OAuth client routes", () => {
       async handleCallback(provider, input) {
         calls.push({ provider, input });
         if (input.callbackUrl.toString().includes("error=")) throw new AuthloomError("OAUTH_ERROR", "secret detail");
-        const u = await auth.signUp({ email: "o@b.co", password: PW });
+        const u = await signUpOk(auth.signUp({ email: "o@b.co", password: PW }));
         const profile = { id: "1", email: "o@b.co", emailVerified: true, name: null, image: null, raw: {} };
         if (mfa) return { mfaRequired: true, mfaToken: "mfa-tok", userId: u.user.id, methods: ["totp"], expiresAt: new Date(), isNewUser: false, profile };
         return { ...u, mfaRequired: false, isNewUser: true, profile };

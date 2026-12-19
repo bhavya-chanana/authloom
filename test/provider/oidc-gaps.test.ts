@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { sha256Hex } from "../../src/core/crypto.js";
 import type { ProviderSessionInfo } from "../../src/provider/index.js";
 import { authorizeUrl, basic, form, getCode, ISS, newClient, pkce, REDIRECT, setup, signedUp, type Harness } from "./helpers.js";
+import { signUpOk } from "../core/helpers.js";
 
 let h: Harness;
 beforeEach(() => void (h = setup()));
@@ -50,7 +51,7 @@ describe("auth_time on refreshed ID tokens", () => {
     expect(decodeJwt((r.body as unknown as { id_token: string }).id_token)).not.toHaveProperty("auth_time");
   });
   it("first-party token issuing records the session start", async () => {
-    const r = await h.auth.signUp({ email: "fp@example.com", password: "correct horse battery" });
+    const r = await signUpOk(h.auth.signUp({ email: "fp@example.com", password: "correct horse battery" }));
     h.clock.advance(5_000);
     const tokens = await h.auth.issueTokens(r.user.id, undefined, { amr: r.session.amr, authTime: r.session.createdAt });
     const row = await h.adapter.getRefreshTokenByHash(sha256Hex(tokens.refreshToken));

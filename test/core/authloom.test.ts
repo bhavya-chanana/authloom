@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { memoryAdapter } from "../../src/adapters/memory/index.js";
 import { createAuthloom, generateKeyPairPem, memoryRateLimiter, hashPassword } from "../../src/index.js";
 import type { Authloom, AuthloomConfig, AuthloomEvent, SessionResult, SignInResult } from "../../src/index.js";
+import { signUpOk } from "./helpers.js";
 
 const PW = "correct horse battery";
 const DAY = 86_400_000;
@@ -38,7 +39,7 @@ describe("sign up / in / out", () => {
   beforeEach(() => void (s = setup()));
 
   it("signs up, normalizes email, never leaks the hash, sends verification", async () => {
-    const r = await s.auth.signUp({ email: " Foo@Example.com ", password: PW, name: "Foo" });
+    const r = await signUpOk(s.auth.signUp({ email: " Foo@Example.com ", password: PW, name: "Foo" }));
     expect(r.user.email).toBe("foo@example.com");
     expect(r.user).not.toHaveProperty("passwordHash");
     expect(r.sessionToken).toBeTruthy();
@@ -50,18 +51,18 @@ describe("sign up / in / out", () => {
     expect(await s.auth.getUser("nope")).toBeNull();
   });
   it("validates input and rejects duplicates", async () => {
-    expect(await code(s.auth.signUp({ email: "bad", password: PW }))).toBe("INVALID_EMAIL");
-    expect(await code(s.auth.signUp({ email: "a@b.co", password: "short" }))).toBe("WEAK_PASSWORD");
-    await s.auth.signUp({ email: "a@b.co", password: PW });
-    expect(await code(s.auth.signUp({ email: "A@B.co", password: PW }))).toBe("EMAIL_TAKEN");
+    expect(await code(signUpOk(s.auth.signUp({ email: "bad", password: PW })))).toBe("INVALID_EMAIL");
+    expect(await code(signUpOk(s.auth.signUp({ email: "a@b.co", password: "short" })))).toBe("WEAK_PASSWORD");
+    await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }));
+    expect(await code(signUpOk(s.auth.signUp({ email: "A@B.co", password: PW })))).toBe("EMAIL_TAKEN");
   });
   it("sendOnSignUp=false skips email", async () => {
     const s2 = setup({ emailVerification: { sendOnSignUp: false } });
-    await s2.auth.signUp({ email: "a@b.co", password: PW });
+    await signUpOk(s2.auth.signUp({ email: "a@b.co", password: PW }));
     expect(s2.mails).toHaveLength(0);
   });
   it("signs in; wrong password and unknown email give the same error", async () => {
-    await s.auth.signUp({ email: "a@b.co", password: PW });
+    await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }));
     const first = await ok(s.auth.signIn({ email: "A@b.co", password: PW }, { ip: "1.1.1.1", userAgent: "ua" }));
     expect(first.session).toMatchObject({ ip: "1.1.1.1", userAgent: "ua" });
     const bad = await s.auth.signIn({ email: "a@b.co", password: "wrong-password" }).catch((e) => e);
@@ -73,12 +74,12 @@ describe("sign up / in / out", () => {
     expect(s.events.some((e) => e.type === "user.signed_in")).toBe(true);
   });
   it("users without a password cannot sign in", async () => {
-    const { user } = await s.auth.signUp({ email: "a@b.co", password: PW });
+    const { user } = await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }));
     await s.adapter.updateUser(user.id, { passwordHash: null });
     expect(await code(s.auth.signIn({ email: "a@b.co", password: PW }))).toBe("INVALID_CREDENTIALS");
   });
   it("disabled users cannot sign in or validate", async () => {
-    const r = await s.auth.signUp({ email: "a@b.co", password: PW });
+    const r = await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }));
     await s.adapter.updateUser(r.user.id, { disabledAt: s.clock.now() });
     expect(await code(s.auth.signIn({ email: "a@b.co", password: PW }))).toBe("USER_DISABLED");
     expect(await s.auth.validateSession(r.sessionToken)).toBeNull();
@@ -87,13 +88,13 @@ describe("sign up / in / out", () => {
   });
   it("requireVerifiedEmail blocks until verified", async () => {
     const s2 = setup({ emailVerification: { requireVerifiedEmail: true } });
-    await s2.auth.signUp({ email: "a@b.co", password: PW });
+    expect(await s2.auth.signUp({ email: "a@b.co", password: PW })).toEqual({ verificationRequired: true });
     expect(await code(s2.auth.signIn({ email: "a@b.co", password: PW }))).toBe("EMAIL_NOT_VERIFIED");
     await s2.auth.verifyEmail(s2.mails[0]!.token);
     expect(await code(s2.auth.signIn({ email: "a@b.co", password: PW }))).toBe("ok");
   });
   it("rehashes weak hashes on sign in", async () => {
-    const { user } = await s.auth.signUp({ email: "a@b.co", password: PW });
+    const { user } = await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }));
     const { hash } = await import("@node-rs/argon2");
     const weak = await hash(PW, { memoryCost: 8192, timeCost: 1, parallelism: 1 });
     await s.adapter.updateUser(user.id, { passwordHash: weak });
@@ -103,7 +104,7 @@ describe("sign up / in / out", () => {
     expect(after!.passwordHash!.includes("m=19456,t=2,p=1")).toBe(true);
   });
   it("signOut and signOutEverywhere", async () => {
-    const a = await s.auth.signUp({ email: "a@b.co", password: PW });
+    const a = await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }));
     const b = await ok(s.auth.signIn({ email: "a@b.co", password: PW }));
     await s.auth.signOut(a.sessionToken);
     expect(await s.auth.validateSession(a.sessionToken)).toBeNull();
@@ -120,7 +121,7 @@ describe("sign up / in / out", () => {
 describe("session lifetime", () => {
   it("slides expiry only after updateAge, and expires", async () => {
     const s = setup();
-    const r = await s.auth.signUp({ email: "a@b.co", password: PW });
+    const r = await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }));
     const initialExpiry = r.session.expiresAt.getTime();
     s.clock.advance(DAY / 2);
     const v1 = await s.auth.validateSession(r.sessionToken);
@@ -141,7 +142,7 @@ describe("token mode", () => {
   let userId: string;
   beforeEach(async () => {
     s = setup();
-    userId = (await s.auth.signUp({ email: "a@b.co", password: PW })).user.id;
+    userId = (await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }))).user.id;
   });
 
   it("issues, verifies and exposes JWKS", async () => {
@@ -197,7 +198,7 @@ describe("token mode", () => {
     const graced = () => setup({ refreshToken: { reuseIntervalSeconds: 5 } });
     it("a repeat within the interval gets a fresh sibling rotation and revokes nothing", async () => {
       const g = graced();
-      const uid = (await g.auth.signUp({ email: "g@b.co", password: PW })).user.id;
+      const uid = (await signUpOk(g.auth.signUp({ email: "g@b.co", password: PW }))).user.id;
       const t1 = await g.auth.issueTokens(uid);
       const t2 = await g.auth.refresh(t1.refreshToken);
       g.clock.advance(4_000);
@@ -214,7 +215,7 @@ describe("token mode", () => {
     });
     it("concurrent refreshes within the interval all succeed and leave live tokens", async () => {
       const g = graced();
-      const uid = (await g.auth.signUp({ email: "g@b.co", password: PW })).user.id;
+      const uid = (await signUpOk(g.auth.signUp({ email: "g@b.co", password: PW }))).user.id;
       const t1 = await g.auth.issueTokens(uid);
       const results = await Promise.all(Array.from({ length: 5 }, () => g.auth.refresh(t1.refreshToken)));
       expect(new Set(results.map((r) => r.refreshToken)).size).toBe(5);
@@ -223,7 +224,7 @@ describe("token mode", () => {
     });
     it("a repeat after the interval is reuse and revokes the family", async () => {
       const g = graced();
-      const uid = (await g.auth.signUp({ email: "g@b.co", password: PW })).user.id;
+      const uid = (await signUpOk(g.auth.signUp({ email: "g@b.co", password: PW }))).user.id;
       const t1 = await g.auth.issueTokens(uid);
       const t2 = await g.auth.refresh(t1.refreshToken);
       g.clock.advance(5_000);
@@ -233,7 +234,7 @@ describe("token mode", () => {
     });
     it("a revoked family is not revived inside the interval", async () => {
       const g = graced();
-      const uid = (await g.auth.signUp({ email: "g@b.co", password: PW })).user.id;
+      const uid = (await signUpOk(g.auth.signUp({ email: "g@b.co", password: PW }))).user.id;
       const t1 = await g.auth.issueTokens(uid);
       await g.auth.refresh(t1.refreshToken);
       await g.auth.revokeRefreshToken(t1.refreshToken);
@@ -250,7 +251,7 @@ describe("token mode", () => {
       s.clock.advance(-100);
       expect(await code(s.auth.refresh(t1.refreshToken))).toBe("TOKEN_REUSED");
       const g = graced();
-      const uid = (await g.auth.signUp({ email: "g@b.co", password: PW })).user.id;
+      const uid = (await signUpOk(g.auth.signUp({ email: "g@b.co", password: PW }))).user.id;
       const g1 = await g.auth.issueTokens(uid);
       await g.auth.refresh(g1.refreshToken);
       g.clock.advance(-6_000);
@@ -276,7 +277,7 @@ describe("token mode", () => {
 describe("email verification", () => {
   it("verifies once, expires, and missing hook is CONFIG_ERROR", async () => {
     const s = setup();
-    const { user } = await s.auth.signUp({ email: "a@b.co", password: PW });
+    const { user } = await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }));
     const first = s.mails[0]!.token;
     await s.auth.requestEmailVerification(user.id);
     expect(s.mails).toHaveLength(2);
@@ -289,7 +290,7 @@ describe("email verification", () => {
     expect(await code(s.auth.requestEmailVerification("missing"))).toBe("USER_NOT_FOUND");
 
     const s2 = setup();
-    const u2 = (await s2.auth.signUp({ email: "x@y.co", password: PW })).user;
+    const u2 = (await signUpOk(s2.auth.signUp({ email: "x@y.co", password: PW }))).user;
     s2.clock.advance(25 * 3600 * 1000);
     expect(await code(s2.auth.verifyEmail(s2.mails[0]!.token))).toBe("TOKEN_EXPIRED");
     const s3 = setup({ hooks: {} });
@@ -302,7 +303,7 @@ describe("password reset", () => {
   let sess: { sessionToken: string; user: { id: string } };
   beforeEach(async () => {
     s = setup();
-    sess = await s.auth.signUp({ email: "a@b.co", password: PW });
+    sess = await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }));
   });
 
   it("is silent for unknown emails and sends for known ones", async () => {
@@ -344,7 +345,7 @@ describe("password reset", () => {
 describe("changePassword", () => {
   it("verifies current password, keeps chosen session, revokes the rest", async () => {
     const s = setup();
-    const a = await s.auth.signUp({ email: "a@b.co", password: PW });
+    const a = await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }));
     const b = await ok(s.auth.signIn({ email: "a@b.co", password: PW }));
     const tokens = await s.auth.issueTokens(a.user.id);
     expect(await code(s.auth.changePassword(a.user.id, "wrong", "brand new password"))).toBe("INVALID_CREDENTIALS");
@@ -361,34 +362,33 @@ describe("changePassword", () => {
 describe("rate limiting", () => {
   it("limits sign-in by ip and by email, emits event, reports retryAfter", async () => {
     const s = setup({ rateLimit: { limits: { signIn: { limit: 2, windowSeconds: 60 } } } });
-    await s.auth.signUp({ email: "a@b.co", password: PW });
+    await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }));
     const attempt = (email: string, ip?: string) => s.auth.signIn({ email, password: "wrong-password" }, { ip }).catch((e) => e);
     expect((await attempt("a@b.co", "9.9.9.9")).code).toBe("INVALID_CREDENTIALS");
-    expect((await attempt("a@b.co", "8.8.8.8")).code).toBe("INVALID_CREDENTIALS");
-    const blocked = await attempt("a@b.co", "7.7.7.7"); // email key exhausted
+    expect((await attempt("a@b.co", "9.9.9.9")).code).toBe("INVALID_CREDENTIALS");
+    const blocked = await attempt("a@b.co", "9.9.9.9"); // this address's budget for the email is spent
     expect(blocked.code).toBe("RATE_LIMITED");
     expect(blocked.details.retryAfterSeconds).toBeGreaterThan(0);
-    expect(s.events.some((e) => e.type === "rate_limited" && e.key === "signIn:default:email:a@b.co")).toBe(true);
-    expect((await attempt("c@b.co", "9.9.9.9")).code).toBe("INVALID_CREDENTIALS");
-    expect((await attempt("d@b.co", "9.9.9.9")).code).toBe("RATE_LIMITED"); // ip exhausted
+    expect(s.events.some((e) => e.type === "rate_limited" && e.key === "signIn:default:ip:9.9.9.9")).toBe(true);
+    expect((await attempt("a@b.co", "7.7.7.7")).code).toBe("INVALID_CREDENTIALS"); // another address is not locked out
     s.clock.advance(61_000);
-    expect((await attempt("a@b.co", "7.7.7.7")).code).toBe("INVALID_CREDENTIALS");
+    expect((await attempt("a@b.co", "9.9.9.9")).code).toBe("INVALID_CREDENTIALS");
   });
   it("limits sign-up per ip, skips when ip is missing, and can be disabled", async () => {
     const s = setup({ rateLimit: { limits: { signUp: { limit: 1, windowSeconds: 60 } } } });
-    await s.auth.signUp({ email: "a@b.co", password: PW }, { ip: "1.1.1.1" });
-    expect(await code(s.auth.signUp({ email: "b@b.co", password: PW }, { ip: "1.1.1.1" }))).toBe("RATE_LIMITED");
-    expect(await code(s.auth.signUp({ email: "c@b.co", password: PW }))).toBe("ok");
-    expect(await code(s.auth.signUp({ email: "d@b.co", password: PW }))).toBe("ok");
+    await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }, { ip: "1.1.1.1" }));
+    expect(await code(signUpOk(s.auth.signUp({ email: "b@b.co", password: PW }, { ip: "1.1.1.1" })))).toBe("RATE_LIMITED");
+    expect(await code(signUpOk(s.auth.signUp({ email: "c@b.co", password: PW })))).toBe("ok");
+    expect(await code(signUpOk(s.auth.signUp({ email: "d@b.co", password: PW })))).toBe("ok");
     const off = setup({ rateLimit: { limiter: false, limits: { signUp: { limit: 1, windowSeconds: 60 } } } });
-    await off.auth.signUp({ email: "a@b.co", password: PW }, { ip: "1.1.1.1" });
-    expect(await code(off.auth.signUp({ email: "b@b.co", password: PW }, { ip: "1.1.1.1" }))).toBe("ok");
+    await signUpOk(off.auth.signUp({ email: "a@b.co", password: PW }, { ip: "1.1.1.1" }));
+    expect(await code(signUpOk(off.auth.signUp({ email: "b@b.co", password: PW }, { ip: "1.1.1.1" })))).toBe("ok");
   });
   it("limits password reset and verification requests", async () => {
     const s = setup({
       rateLimit: { limits: { passwordReset: { limit: 1, windowSeconds: 60 }, emailVerification: { limit: 1, windowSeconds: 60 } } },
     });
-    const { user } = await s.auth.signUp({ email: "a@b.co", password: PW });
+    const { user } = await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }));
     await s.auth.requestPasswordReset("a@b.co");
     expect(await code(s.auth.requestPasswordReset("a@b.co"))).toBe("RATE_LIMITED");
     await s.auth.requestEmailVerification(user.id);
@@ -418,26 +418,26 @@ describe("hooks", () => {
         },
       },
     });
-    const r = await s.auth.signUp({ email: "a@b.co", password: PW });
+    const r = await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }));
     expect(r.user.email).toBe("a@b.co");
     expect(await code(s.auth.signIn({ email: "a@b.co", password: PW }))).toBe("ok");
     expect(await code(s.auth.signIn({ email: "a@b.co", password: "wrong-password" }))).toBe("INVALID_CREDENTIALS");
   });
   it("password validate hook is applied on sign-up", async () => {
     const s = setup({ password: { validate: (p) => (p.includes("password") ? "too common" : null) } });
-    expect(await code(s.auth.signUp({ email: "a@b.co", password: "my password 123" }))).toBe("WEAK_PASSWORD");
+    expect(await code(signUpOk(s.auth.signUp({ email: "a@b.co", password: "my password 123" })))).toBe("WEAK_PASSWORD");
   });
   it("maps adapter conflicts to EMAIL_TAKEN (race)", async () => {
     const adapter = memoryAdapter();
     const racy = { ...adapter, getUserByEmail: async () => null };
     const auth: Authloom = createAuthloom({ adapter: racy, now: () => new Date() });
-    await auth.signUp({ email: "a@b.co", password: PW });
-    expect(await code(auth.signUp({ email: "a@b.co", password: PW }))).toBe("EMAIL_TAKEN");
+    await signUpOk(auth.signUp({ email: "a@b.co", password: PW }));
+    expect(await code(signUpOk(auth.signUp({ email: "a@b.co", password: PW })))).toBe("EMAIL_TAKEN");
   });
   it("exposes rbac on the instance", async () => {
     const s = setup();
     await s.auth.rbac.createRole("r", { permissions: ["a:*"] });
-    const { user } = await s.auth.signUp({ email: "a@b.co", password: PW });
+    const { user } = await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }));
     await s.auth.rbac.assignRole(user.id, "r");
     expect(await s.auth.rbac.can(user.id, "a:b")).toBe(true);
   });

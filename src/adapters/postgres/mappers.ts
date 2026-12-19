@@ -80,6 +80,8 @@ export const mapUser = (r: Row): User => ({
   image: str(r.image),
   metadata: (r.metadata ?? {}) as User["metadata"],
   mfaEnabled: r.mfa_enabled as boolean,
+  failedSignIns: Number(r.failed_sign_ins ?? 0),
+  signInLockedAt: date(r.sign_in_locked_at),
   disabledAt: date(r.disabled_at),
   externalId: str(r.external_id),
   createdAt: r.created_at as Date,
