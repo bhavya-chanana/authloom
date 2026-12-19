@@ -12,7 +12,7 @@ Self-hosted authentication and authorization for Node.js. Use it for in-house au
 - Isolated multi-tenancy: one deployment, many apps or orgs, each with its own users, roles and issuer
 - OAuth login with Google, GitHub, Microsoft or any OIDC provider (PKCE, state, nonce, safe account linking)
 - OAuth 2.1 / OIDC provider: authorization code + PKCE, refresh, client credentials, userinfo, revocation, introspection, logout, consent
-- Databases: Postgres (15+), MongoDB (6+), SQLite (3.35+, via node:sqlite or better-sqlite3), in-memory for tests
+- Databases: Postgres (15+), MongoDB (6+), SQLite (3.35+, via node:sqlite, bun:sqlite or better-sqlite3), in-memory for tests
 - Frameworks: Express, Next.js App Router (any Fetch API runtime)
 - API security: resource server for verifying access tokens in any API, signing key rotation, secret rotation with optional KMS envelope encryption
 
@@ -26,7 +26,7 @@ Self-hosted authentication and authorization for Node.js. Use it for in-house au
 npm install authloom@next pg   # or: npm install authloom@next mongodb
 ```
 
-Requires Node.js 20+ (24.7+ for post-quantum ML-DSA signing). authloom is pre-release: versions below 1.0 are published under the `next` tag and may change between minor versions.
+Requires Node.js 20+ or Bun 1.5+. Post-quantum ML-DSA signing needs Node.js 24.7+ or Bun 1.5+. authloom is pre-release: versions below 1.0 are published under the `next` tag and may change between minor versions.
 
 ## Core
 
@@ -81,8 +81,8 @@ await client.connect();
 const adapter = mongodbAdapter({ client, dbName: "app" });
 await adapter.migrate?.(); // creates the unique indexes; run before first use
 
-// SQLite: pass a synchronous driver. No extra dependency; node:sqlite (Node 22.5+) or better-sqlite3 both work.
-import { DatabaseSync } from "node:sqlite"; // or: import Database from "better-sqlite3"
+// SQLite: pass a synchronous driver. No extra dependency; node:sqlite (Node 22.5+), bun:sqlite (Bun) or better-sqlite3 all work.
+import { DatabaseSync } from "node:sqlite"; // or: import Database from "better-sqlite3" / import { Database } from "bun:sqlite"
 import { sqliteAdapter } from "authloom/adapters/sqlite";
 const sqlite = sqliteAdapter({ database: new DatabaseSync("auth.db") }); // tables prefixed "authloom_"
 await sqlite.migrate(); // run before first use

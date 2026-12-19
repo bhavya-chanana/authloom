@@ -14,7 +14,8 @@
   },
   "type": "module",
   "engines": {
-    "node": ">=20"
+    "node": ">=20",
+    "bun": ">=1.5"
   },
   "sideEffects": false,
   "files": [
@@ -82,7 +83,8 @@
     "lint": "eslint .",
     "test": "vitest run",
     "test:watch": "vitest",
-    "e2e": "npm --prefix examples/e2e test"
+    "e2e": "npm --prefix examples/e2e test",
+    "test:bun": "bun --bun vitest run"
   },
   "dependencies": {
     "@node-rs/argon2": "^2.0.2",

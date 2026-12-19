@@ -89,7 +89,7 @@ export async function createJwtService(cfg: JwtConfig, now: () => Date): Promise
         try {
           generateKeyPairSync("ml-dsa-44" as "x448");
         } catch {
-          throw new AuthloomError("CONFIG_ERROR", `ML-DSA requires Node.js 24.7 or later (${(e as Error).message})`);
+          throw new AuthloomError("CONFIG_ERROR", `ML-DSA requires Node.js 24.7+ or Bun 1.5+ (${(e as Error).message})`);
         }
       }
       throw new AuthloomError("CONFIG_ERROR", `Invalid private key for ${alg}: ${(e as Error).message}`);
