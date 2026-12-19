@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import type { RateLimiter, RateLimitAction, RateLimitWindow } from "../config.js";
 
 export const DEFAULT_LIMITS: Record<RateLimitAction, RateLimitWindow> = {
@@ -42,4 +43,22 @@ export function memoryRateLimiter(now: () => Date = () => new Date()): RateLimit
       return { allowed: false, retryAfterSeconds: Math.max(1, Math.ceil((b.resetAt - t) / 1000)) };
     },
   };
+}
+
+/**
+ * Per-IP limit keys end in `:ip:<address>`. An IPv6 client usually controls a whole /64, so IPv6 addresses
+ * count by their /64 network; IPv4-mapped IPv6 counts as the IPv4 address.
+ */
+export function ipBucketKey(key: string): string {
+  const i = key.lastIndexOf(":ip:");
+  if (i < 0) return key;
+  const ip = key.slice(i + 4).split("%")[0]!.toLowerCase();
+  if (isIP(ip) !== 6) return key;
+  const v4 = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(ip); // how Node reports IPv4 clients on a dual-stack socket
+  if (v4) return key.slice(0, i + 4) + v4[1];
+  const [head = "", tail] = ip.split("::");
+  const h = head ? head.split(":") : [];
+  const t = tail === undefined ? [] : tail ? tail.split(":") : [];
+  const groups = [...h, ...Array<string>(Math.max(0, 8 - h.length - t.length)).fill("0"), ...t];
+  return `${key.slice(0, i + 4)}${groups.slice(0, 4).map((g) => parseInt(g, 16).toString(16)).join(":")}::/64`;
 }

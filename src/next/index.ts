@@ -24,8 +24,9 @@
  * Notes
  * - Client IP: Fetch requests carry no IP. Pass `ip: (req) => req.headers.get("x-real-ip")` (or your
  *   platform's trusted header) so rate limiting sees it. authloom never reads X-Forwarded-* itself.
+ *   Without it per-IP limits are off and authloomNext warns once. IPv6 clients are counted per /64.
  * - CSRF: same rule as the Express adapter (Origin must be same-origin or in allowedOrigins; no Origin or a
- *   Bearer token passes). The own origin comes from `req.url`.
+ *   Bearer token without a session cookie passes). The own origin comes from `req.url`.
  * - Step-up: MFA enroll/remove/regenerate and /password/set need a session cookie created less than 10 minutes
  *   ago (a second factor of any age no longer counts), else 403 REAUTH_REQUIRED; so do passkey register and
  *   DELETE /passkeys/:id, which no longer accept Bearer tokens.
@@ -137,6 +138,26 @@ function errResponse(e: unknown, cookies: string[] = []): Response {
   return toResponse({ status: er.status, headers: { ...er.headers, "Cache-Control": "no-store" }, cookies, json: er.body });
 }
 
+/** Reads the body as text, stopping at MAX_BODY bytes: Content-Length can be absent (chunked) or wrong. */
+async function readCapped(req: Request): Promise<string> {
+  if (!req.body) return "";
+  const reader = req.body.getReader();
+  const dec = new TextDecoder();
+  let text = "";
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > MAX_BODY) {
+      await reader.cancel().catch(() => {});
+      throw new HttpError(413, "BAD_REQUEST", "Payload too large");
+    }
+    text += dec.decode(value, { stream: true });
+  }
+  return text + dec.decode();
+}
+
 async function readBody(req: Request): Promise<Record<string, unknown>> {
   const m = req.method.toUpperCase();
   if (m === "GET" || m === "HEAD" || m === "OPTIONS") return {};
@@ -146,8 +167,7 @@ async function readBody(req: Request): Promise<Record<string, unknown>> {
   if (!isJson && !isForm) return {};
   const len = Number(req.headers.get("content-length") ?? "0");
   if (len > MAX_BODY) throw new HttpError(413, "BAD_REQUEST", "Payload too large");
-  const text = await req.text();
-  if (text.length > MAX_BODY) throw new HttpError(413, "BAD_REQUEST", "Payload too large");
+  const text = await readCapped(req);
   if (!text) return {};
   if (isForm) {
     const out: Record<string, unknown> = {};
@@ -166,6 +186,12 @@ async function readBody(req: Request): Promise<Record<string, unknown>> {
 export function authloomNext(auth: Authloom, options: AuthloomNextOptions): AuthloomNext {
   if (typeof options?.secret !== "string" || options.secret.length < 32) {
     throw new AuthloomError("CONFIG_ERROR", "authloomNext: `secret` must be at least 32 characters");
+  }
+  if (!options.ip) {
+    console.warn(
+      "[authloom] authloomNext: no `ip` option, so per-IP rate limits are off (sign-up has no other limit). " +
+        'Pass e.g. `ip: (req) => req.headers.get("x-real-ip")` set by your proxy.',
+    );
   }
   const core = createCore(auth, options);
   const basePath = ("/" + (options.basePath ?? "/api/auth").replace(/^\/+|\/+$/g, "")).replace(/^\/$/, "");
