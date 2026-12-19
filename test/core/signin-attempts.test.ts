@@ -187,6 +187,16 @@ describe("per-account attempt count", () => {
 });
 
 describe("rate limits", () => {
+  it("a class-based limiter keeps its receiver on the CAPTCHA path", async () => {
+    class Limiter {
+      inner = memoryRateLimiter();
+      consume(key: string, o: { limit: number; windowSeconds: number }) { return this.inner.consume(key, o); }
+      peek(key: string, o: { limit: number; windowSeconds: number }) { return this.inner.peek!(key, o); }
+    }
+    const s = setup({ hooks: { verifyCaptcha: () => true, sendPasswordResetEmail: () => undefined }, rateLimit: { limiter: new Limiter() } });
+    await s.auth.signUp({ email: "v@b.co", password: PW });
+    expect(await code(s.auth.signIn({ email: "v@b.co", password: PW }, { ip: "1.1.1.1" }))).toBe("ok");
+  });
   it("a consume-only limiter does not lock the owner out via per-email limits", async () => {
     const s = setup({ hooks: { verifyCaptcha: (a: { token: string }) => a.token === "good" }, signIn: { onMaxAttempts: "none" }, rateLimit: { limiter: { consume: memoryRateLimiter().consume } } });
     await s.auth.signUp({ email: "v@b.co", password: PW });

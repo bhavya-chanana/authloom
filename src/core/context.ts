@@ -176,7 +176,7 @@ export function createInternals(config: AuthloomConfig): AuthloomInternals {
 
     async captchaNeeded(key, limit, windowSeconds) {
       if (!limiter) return false;
-      return !(await (limiter.peek ?? limiter.consume)(key, { limit, windowSeconds })).allowed;
+      return !(await (limiter.peek ? limiter.peek(key, { limit, windowSeconds }) : limiter.consume(key, { limit, windowSeconds }))).allowed;
     },
 
     async captchaFailed(key, limit, windowSeconds) {
