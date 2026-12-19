@@ -80,7 +80,7 @@ You will end with an Express (or Next.js) app that has sign-up, sign-in, session
 | Adapter | Import | Use it for | Setup |
 | --- | --- | --- | --- |
 | Postgres 15+ | `authloom/adapters/postgres` | Production default. Tables in a dedicated schema (`authloom`). | `await adapter.migrate?.()` once per deploy |
-| MongoDB 6+ | `authloom/adapters/mongodb` | If MongoDB is your database. No replica set needed. | `await adapter.migrate?.()` creates the unique indexes |
+| MongoDB 6+ | `authloom/adapters/mongodb` | If MongoDB is your database. No replica set needed. Needs the `mongodb` driver 7.8+ (Node.js 20.19+); earlier drivers have a critical SRV-validation advisory. | `await adapter.migrate?.()` creates the unique indexes |
 | SQLite 3.35+ | `authloom/adapters/sqlite` | Single-node apps, small services, local development. You pass a synchronous driver (`node:sqlite`, `bun:sqlite` or `better-sqlite3`). | `await adapter.migrate?.()`, tables prefixed `authloom_` |
 | Memory | `authloom/adapters/memory` | Tests and quick local trials. Data is gone on restart. | none |
 
