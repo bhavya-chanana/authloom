@@ -83,7 +83,7 @@ describe("createSafeFetch", () => {
     await new Promise<void>((r) => raw.listen(0, "127.0.0.1", r));
     try {
       const f = createSafeFetch({ allowPrivate: true });
-      await expect(f(`http://127.0.0.1:${(raw.address() as AddressInfo).port}/`)).rejects.toThrow(process.versions.bun ? /Upgrade/ : /protocol upgrade/); // Bun's client refuses it itself (UnrequestedUpgrade)
+      await expect(f(`http://127.0.0.1:${(raw.address() as AddressInfo).port}/`)).rejects.toThrow(/protocol upgrade/);
     } finally {
       raw.close(); // not awaited: the server-side socket of the upgraded connection lingers half-open
     }

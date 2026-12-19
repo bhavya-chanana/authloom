@@ -328,12 +328,15 @@ export function authloomScimExpress(auth: Authloom, options: ScimExpressOptions)
       } else {
         const chunks: Buffer[] = [];
         let total = 0;
-        // Past the cap, keep reading but drop the bytes: leaving the loop early makes Bun discard the 413 and send an empty 200.
         for await (const c of req) {
-          total += (c as Buffer).length;
-          if (total <= MAX_BODY_BYTES) chunks.push(c as Buffer);
+          const b = c as Buffer;
+          total += b.length;
+          if (total > MAX_BODY_BYTES) {
+            req.resume();
+            throw new ScimBodyTooLarge();
+          }
+          chunks.push(b);
         }
-        if (total > MAX_BODY_BYTES) throw new ScimBodyTooLarge();
         body = new Uint8Array(Buffer.concat(chunks));
       }
       headers.delete("content-length");
