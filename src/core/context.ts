@@ -22,7 +22,7 @@ import { defaultTenantSettings } from "../settings.js";
 import { generateId, randomToken, sha256Hex } from "./crypto.js";
 import { assertSsoNotRequired, verificationRequired } from "./org.js";
 import { createJwtService, type JwtService } from "./jwt.js";
-import { DEFAULT_LIMITS, memoryRateLimiter } from "./rate-limit.js";
+import { DEFAULT_LIMITS, ipBucketKey, memoryRateLimiter } from "./rate-limit.js";
 
 export const DAY = 86_400;
 
@@ -148,8 +148,9 @@ export function createInternals(config: AuthloomConfig): AuthloomInternals {
 
     async rateLimit(action, keys, tenantId) {
       if (!limiter) return;
-      for (const key of keys) {
-        if (!key) continue;
+      for (const k of keys) {
+        if (!k) continue;
+        const key = ipBucketKey(k);
         for (const w of windowsOf(action)) {
           const r = await limiter.consume(`${key}:w${w.windowSeconds}`, w);
           if (!r.allowed) {
@@ -162,8 +163,9 @@ export function createInternals(config: AuthloomConfig): AuthloomInternals {
 
     async rateLimitPeek(action, keys, tenantId) {
       if (!limiter?.peek) return;
-      for (const key of keys) {
-        if (!key) continue;
+      for (const k of keys) {
+        if (!k) continue;
+        const key = ipBucketKey(k);
         for (const w of windowsOf(action)) {
           const r = await limiter.peek(`${key}:w${w.windowSeconds}`, w);
           if (!r.allowed) {

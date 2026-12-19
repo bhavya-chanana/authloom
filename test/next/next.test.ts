@@ -221,6 +221,44 @@ describe("cookies and CSRF", () => {
     expect(b.status).toBe(204);
     const c = await s.kw.handler(req("/sign-out-everywhere", { method: "POST", cookie, headers: { origin: "https://evil.test" } }));
     expect(c.status).toBe(403);
+    // A Bearer header doesn't excuse a request that also carries the session cookie.
+    const both = await s.kw.handler(req("/sign-out-everywhere", { method: "POST", cookie, headers: { origin: "https://evil.test", authorization: `Bearer ${tok.accessToken}` } }));
+    expect(both.status).toBe(403);
+  });
+  it("cookies are Secure unless NODE_ENV is development or test", async () => {
+    const prev = process.env.NODE_ENV;
+    try {
+      for (const [env, secure] of [[undefined, true], ["staging", true], ["production", true], ["development", false], ["test", false]] as const) {
+        if (env === undefined) delete process.env.NODE_ENV;
+        else process.env.NODE_ENV = env;
+        const c = cookiesOf((await signUp(setup().kw)).res)[0]!;
+        expect([env, /; Secure/.test(c)]).toEqual([env, secure]);
+      }
+    } finally {
+      process.env.NODE_ENV = prev;
+    }
+  });
+  it("stops reading a body past 100 KB even without Content-Length", async () => {
+    const s = setup();
+    let pulled = 0;
+    const chunk = new TextEncoder().encode("x".repeat(16_384));
+    const body = new ReadableStream<Uint8Array>({ pull: (ctl) => void (pulled++ < 1000 ? ctl.enqueue(chunk) : ctl.close()) });
+    const r = new Request(`${O}/api/auth/sign-in`, { method: "POST", headers: { "content-type": "application/json" }, body, duplex: "half" } as RequestInit);
+    expect((await s.kw.handler(r)).status).toBe(413);
+    expect(pulled).toBeLessThan(10);
+  });
+  it("warns once at setup when no ip option is given", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      setup();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0]![0])).toMatch(/no `ip` option/);
+      warn.mockClear();
+      setup({ ip: () => "1.2.3.4" });
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 
@@ -639,10 +677,20 @@ describe("OIDC provider routes", () => {
     expect((await kw.handler(pr("/session", { cookie }))).status).toBe(401);
     const other = await signUp(kw, "o@b.co");
     const keep = await kw.handler(pr("/oauth2/logout?sign_out_user=someone-else", { cookie: other.cookie }));
+    // No matching id_token_hint: ask instead of claiming a sign-out that didn't happen (OIDC RP-Initiated Logout §2).
     expect(keep.status).toBe(200);
-    expect(await keep.text()).toContain("Signed out");
+    const page = await keep.text();
+    expect(page).toContain("Sign out?");
+    expect(page).toContain('<form method="post" action="/api/auth/oauth2/logout?sign_out_user=someone-else">');
     expect(cookiesOf(keep)).toEqual([]);
     expect((await kw.handler(pr("/session", { cookie: other.cookie }))).status).toBe(200);
+    const confirmed = await kw.handler(pr("/oauth2/logout?sign_out_user=someone-else", { cookie: other.cookie, method: "POST" }));
+    expect(confirmed.status).toBe(200);
+    expect(await confirmed.text()).toContain("You have been signed out.");
+    expect(cookiesOf(confirmed)[0]).toMatch(/Max-Age=0/);
+    expect((await kw.handler(pr("/session", { cookie: other.cookie }))).status).toBe(401);
+    const forged = await kw.handler(pr("/oauth2/logout", { cookie: other.cookie, method: "POST", headers: { origin: "https://evil.test" } }));
+    expect(forged.status).toBe(403);
   });
   it("consent helpers require the matching user", async () => {
     const { kw, calls } = mkProvider();
