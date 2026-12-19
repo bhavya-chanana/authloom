@@ -23,10 +23,10 @@ Self-hosted authentication and authorization for Node.js. Use it for in-house au
 ## Install
 
 ```bash
-npm install authloom pg        # or: npm install authloom mongodb
+npm install authloom@next pg   # or: npm install authloom@next mongodb
 ```
 
-Requires Node.js 20+.
+Requires Node.js 20+ (24.7+ for post-quantum ML-DSA signing). authloom is pre-release: versions below 1.0 are published under the `next` tag and may change between minor versions.
 
 ## Core
 

@@ -1,6 +1,6 @@
 # Authloom: product and technical spec
 
-Status: v0.7 implemented (2026-12-17), pre-release and not published to npm (package version is still 0.1.0). Phases 1 to 4, 6 and 7 are built and tested, plus the SQLite adapter, OAuth token encryption at rest and post-quantum ML-DSA signing (P6.6). Memory and SQLite tests run locally; Postgres tests run when `DATABASE_URL` is set and MongoDB tests when `MONGODB_URL` is set (CI sets both); ML-DSA tests run on Node.js 24.7+ (CI includes Node 24). Items marked **[default]** were decided without input and are easy to revisit.
+Status: v0.7 implemented (2026-12-17), pre-release; package version 0.8.0, published to npm under the `next` dist-tag (`npm install authloom@next`). Phases 1 to 4, 6 and 7 are built and tested, plus the SQLite adapter, OAuth token encryption at rest and post-quantum ML-DSA signing (P6.6). Memory and SQLite tests run locally; Postgres tests run when `DATABASE_URL` is set and MongoDB tests when `MONGODB_URL` is set (CI sets both); ML-DSA tests run on Node.js 24.7+ (CI includes Node 24). Items marked **[default]** were decided without input and are easy to revisit.
 
 ## 1. What Authloom is
 

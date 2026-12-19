@@ -1,7 +1,7 @@
 {
   "name": "authloom",
-  "version": "0.1.0",
-  "private": true,
+  "version": "0.8.0",
+  "private": false,
   "description": "Framework-agnostic authentication and authorization for Node.js: local auth, sessions, JWT, RBAC, OAuth/OIDC and pluggable database adapters.",
   "license": "Apache-2.0",
   "repository": {
@@ -23,6 +23,9 @@
     "README.md",
     "NOTICE"
   ],
+  "publishConfig": {
+    "tag": "next"
+  },
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
