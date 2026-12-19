@@ -143,7 +143,7 @@ console.log("authloom migrations applied");
 Postgres also offers two other ways to migrate. Pick one and stick with it:
 
 - `runMigrations(pool, { schema })`, exported from `authloom/adapters/postgres`, applies the same pending migrations.
-- `migrations/*.sql` in the package mirror each migration, for teams that run SQL through their own tooling (Flyway, Atlas, Prisma Migrate). Apply them in order (`0001_init.sql` to `0005_sso_connections.sql`); they are written with `IF NOT EXISTS` so replays are harmless.
+- `migrations/*.sql` in the package mirror each migration, for teams that run SQL through their own tooling (Flyway, Atlas, Prisma Migrate). Apply them in order (`0001_init.sql` to `0006_sign_in_attempts.sql`); they are written with `IF NOT EXISTS` so replays are harmless.
 
 ### 1.2 Create the authloom instance
 
