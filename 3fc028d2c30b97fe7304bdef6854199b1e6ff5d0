@@ -1,0 +1,6 @@
+ship-review merge-queue
+pr: #55
+pr-head: a5b17590898672de13d16f15099cec38e5ed3533
+ci: https://github.com/bhavya-chanana/authloom/commit/3fc028d2c30b97fe7304bdef6854199b1e6ff5d0/checks
+security-log: claude pass
+merged-by: bhavya.chanana2021@vitstudent.ac.in
