@@ -142,7 +142,8 @@ export function createMfa(internals: AuthloomInternals, tenantId: string): Mfa {
 
     async verifySignIn(mfaToken, proof, ctx: RequestContext = {}): Promise<SessionResult> {
       const tokenHash = internals.crypto.sha256Hex(String(mfaToken ?? ""));
-      await internals.rateLimit("mfa", [`${tenantId}:mfa:${tokenHash}`, ctx.ip ? `${tenantId}:mfa:ip:${ctx.ip}` : null], tenantId);
+      // Per-IP first: an IP over its limit must not keep creating per-token counters.
+      await internals.rateLimit("mfa", [ctx.ip ? `${tenantId}:mfa:ip:${ctx.ip}` : null, `${tenantId}:mfa:${tokenHash}`], tenantId);
       const now = internals.now();
       const row = await adapter.getVerificationToken(tokenHash, "mfa_pending");
       if (!row || row.tenantId !== tenantId) throw new AuthloomError("INVALID_TOKEN", "Invalid token");
