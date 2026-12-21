@@ -1784,7 +1784,7 @@ export const devKms = (secret: string): KeyManagementProvider => localKms(secret
   Serverless runtimes can cut off the detached mails (reset, verification, magic link) once the response returns. Set `hooks.waitUntil` to keep them alive: Vercel `waitUntil` from `@vercel/functions` (`hooks: { waitUntil }`), Next 15 `hooks: { waitUntil: (p) => after(() => p) }` with `after` from `next/server`, Cloudflare `hooks: { waitUntil: (p) => ctx.waitUntil(p) }`.
 
   On `CAPTCHA_REQUIRED`, show the widget and resend the sign-in with the token. Per-IP and per-(email, IP) sign-in rate limits still block.
-- [ ] **Multi-instance deployments need a shared limiter.** The default is in memory, per process, so ten instances allow ten times the attempts. It holds at most 100,000 counters (the oldest window is dropped first), so a flood of new keys can reset old counters early. Pass a `RateLimiter` backed by Redis or similar:
+- [ ] **Multi-instance deployments need a shared limiter.** The default is in memory, per process, so ten instances allow ten times the attempts. It holds at most 100,000 counters: past that the oldest counter with attempts left is dropped (exhausted counters never are), and if every counter is exhausted new keys are refused (429) until windows expire. Pass a `RateLimiter` backed by Redis or similar:
 
 ```ts
 // file: lib/rate-limit.ts

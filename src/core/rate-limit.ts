@@ -17,25 +17,42 @@ export const DEFAULT_LIMITS: Record<RateLimitAction, RateLimitWindow> = {
 };
 
 /**
- * Fixed-window in-memory limiter. Single-process only. Expired windows are swept at most every 10 s, and past
- * `maxKeys` the oldest window is evicted (Map order is insertion order), so memory and CPU stay bounded.
+ * Fixed-window in-memory limiter. Single-process only. Expired windows are swept at most every 10 s. Past `maxKeys`
+ * the oldest counter that is expired or not yet exhausted is evicted; exhausted counters are never dropped (that
+ * would reopen brute force), and if every counter is exhausted new keys are refused until the next sweep.
  */
 export function memoryRateLimiter(now: () => Date = () => new Date(), maxKeys = 100_000): RateLimiter {
-  const buckets = new Map<string, { count: number; resetAt: number }>();
+  const buckets = new Map<string, { count: number; limit: number; resetAt: number }>();
   let nextSweep = 0;
+  let full = false;
+  /** Rotates exhausted counters to the back (Map order is insertion order); false when all are exhausted. */
+  const evictOne = (t: number): boolean => {
+    for (let n = buckets.size; n > 0; n--) {
+      const [k, b] = buckets.entries().next().value!;
+      buckets.delete(k);
+      if (b.resetAt <= t || b.count < b.limit) return true;
+      buckets.set(k, b);
+    }
+    return false;
+  };
   return {
     async consume(key, { limit, windowSeconds }) {
       const t = now().getTime();
       if (t >= nextSweep) {
         nextSweep = t + 10_000;
+        full = false;
         for (const [k, b] of buckets) if (b.resetAt <= t) buckets.delete(k);
       }
       let b = buckets.get(key);
       if (!b || b.resetAt <= t) {
-        b = { count: 0, resetAt: t + windowSeconds * 1000 };
-        buckets.delete(key); // re-insert at the end: eviction order follows window start
-        buckets.set(key, b);
-        if (buckets.size > maxKeys) buckets.delete(buckets.keys().next().value!);
+        buckets.delete(key);
+        if (buckets.size >= maxKeys) {
+          if (!full) full = !evictOne(t);
+          // Fail closed: every counter is live and exhausted, so none can be dropped safely.
+          if (full) return { allowed: false, retryAfterSeconds: Math.max(1, Math.ceil((nextSweep - t) / 1000)) };
+        }
+        b = { count: 0, limit, resetAt: t + windowSeconds * 1000 };
+        buckets.set(key, b); // at the end: eviction order follows window start
       }
       if (b.count >= limit) {
         return { allowed: false, retryAfterSeconds: Math.max(1, Math.ceil((b.resetAt - t) / 1000)) };
