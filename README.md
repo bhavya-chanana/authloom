@@ -327,7 +327,7 @@ A retired verify-only key can carry `verifyUntil` (a Date or ISO string): after 
 
 Rotate in four steps: (1) add the new key as `verify-only` and deploy, so the JWKS publishes it; (2) wait for JWKS caches to refresh (resource servers cache the key set); (3) make the new key `active` and the old one `verify-only`; (4) after the longest token lifetime has passed, remove the old key. `kid` defaults to the key's JWK thumbprint, so you don't need to name keys. The single `privateKeyPem` config keeps working.
 
-**Stored secrets (TOTP secrets, OAuth provider tokens).** `secret` accepts `[current, ...previous]`. New values are written with the first secret; values written with an older one still decrypt and are re-encrypted with the current one the next time they are written (OAuth tokens on sign-in and refresh). Drop a previous secret only after its values have been rewritten.
+**Stored secrets (TOTP secrets, OAuth provider tokens).** `secret` accepts `[current, ...previous]`. New values are written with the first secret; values written with an older one still decrypt and are re-encrypted with the current one the next time they are written (OAuth tokens on sign-in and refresh). Drop a previous secret only after its values have been rewritten. Values written by 0.8.0 keep decrypting after an upgrade and are rewritten in the current format the same way (TOTP secrets after the user's next successful code); newly written TOTP ciphertexts are bound to its tenant, user and factor.
 
 ```ts
 createAuthloom({ adapter, secret: [process.env.SECRET_NEW!, process.env.SECRET_OLD!], jwt });

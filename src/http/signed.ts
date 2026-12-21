@@ -15,8 +15,11 @@ export function fromB64u(s: string): Uint8Array {
   return out;
 }
 
-function hmacKey(secret: string, usage: "sign" | "verify"): Promise<Awaited<ReturnType<typeof crypto.subtle.importKey>>> {
-  return crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, [usage]);
+/** HMAC key derived from `secret` (HKDF, fixed salt, own info label) so it is never the raw secret or another purpose's key. */
+async function hmacKey(secret: string, usage: "sign" | "verify"): Promise<Awaited<ReturnType<typeof crypto.subtle.importKey>>> {
+  const ikm = await crypto.subtle.importKey("raw", enc.encode(secret), "HKDF", false, ["deriveKey"]);
+  const params = { name: "HKDF", hash: "SHA-256", salt: enc.encode("authloom:kdf-salt:v1"), info: enc.encode("authloom:signed-state:v1") };
+  return crypto.subtle.deriveKey(params, ikm, { name: "HMAC", hash: "SHA-256", length: 256 }, false, [usage]);
 }
 
 /** `base64url(json).base64url(hmac)` */

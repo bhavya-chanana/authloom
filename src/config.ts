@@ -133,7 +133,7 @@ export interface JwtConfig {
   keys?: JwtSigningKey[];
   /** Access token lifetime in seconds. Default 900 (15 min). */
   accessTokenTtlSeconds?: number;
-  /** Allowed clock skew when verifying, seconds. Default 30. */
+  /** Allowed clock skew when verifying, seconds. Default 30, at most 300 (larger values are a CONFIG_ERROR). */
   clockToleranceSeconds?: number;
 }
 
@@ -149,8 +149,9 @@ export interface WebAuthnRpConfig {
 export interface AuthloomConfig {
   adapter: DatabaseAdapter;
   /**
-   * App secret, >= 32 characters. Used to encrypt TOTP secrets and stored OAuth tokens at rest (AES-256-GCM,
-   * key derived with HKDF). Required for MFA. To rotate, pass `[current, ...previous]`: new values use the
+   * App secret, >= 32 characters; use a random value (e.g. `openssl rand -base64 48`), not a passphrase. Used to
+   * encrypt TOTP secrets and stored OAuth tokens at rest (AES-256-GCM, a separate key per purpose derived with
+   * salted HKDF). Required for MFA. To rotate, pass `[current, ...previous]`: new values use the
    * first secret, old values still decrypt and are re-encrypted the next time they are written.
    */
   secret?: string | string[];

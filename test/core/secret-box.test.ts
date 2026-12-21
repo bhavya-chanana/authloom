@@ -21,10 +21,10 @@ function legacyV1(secret: string, info: string, plain: string, aad?: string): st
 const flip = (s: string) => (s[0] === "A" ? "B" : "A") + s.slice(1);
 
 describe("secret box (secrets)", () => {
-  it("round-trips with random IVs in v2 format", async () => {
+  it("round-trips with random IVs in v3 format", async () => {
     const b = createSecretBox(S1);
     const a1 = await b.encrypt("hello");
-    expect(a1).toMatch(/^v2\.[\w-]{11}\.[\w-]+\.[\w-]+\.[\w-]+$/);
+    expect(a1).toMatch(/^v3\.[\w-]{11}\.[\w-]+\.[\w-]+\.[\w-]+$/);
     expect(await b.encrypt("hello")).not.toBe(a1);
     expect(await b.decrypt(a1)).toBe("hello");
     expect(b.needsReencrypt(a1)).toBe(false);
@@ -60,7 +60,7 @@ describe("secret box (secrets)", () => {
       parts[i] = flip(parts[i]!);
       await expect(b.decrypt(parts.join("."))).rejects.toThrow("cannot decrypt");
     }
-    // a v2 keyRef that points at a different configured secret does not decrypt either
+    // a v3 keyRef that points at a different configured secret does not decrypt either
     const other = (await createSecretBox(S2).encrypt("x")).split(".");
     const mixed = [...tok.split(".")];
     mixed[1] = other[1]!;

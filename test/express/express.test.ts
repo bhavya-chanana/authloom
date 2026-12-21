@@ -434,13 +434,12 @@ describe("oauth routes", () => {
     const [name, val] = [pair.split("=")[0]!, decodeURIComponent(pair.slice(pair.indexOf("=") + 1))];
     const [payload, sig] = val.split(".") as [string, string];
     const tamperedPayload = Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(payload, "base64url").toString()), state: "evil" })).toString("base64url");
-    const exp = Buffer.from(JSON.stringify({ provider: "fake", state: "st8", codeVerifier: "ver", nonce: null, exp: Date.now() - 1 })).toString("base64url");
-    const { createHmac } = await import("node:crypto");
-    const expSig = createHmac("sha256", SECRET).update(exp).digest("base64url");
+    const { signJson } = await import("../../src/http/signed.js");
+    const expired = await signJson(SECRET, { provider: "fake", state: "st8", codeVerifier: "ver", nonce: null, exp: Date.now() - 1 });
     const cases: string[] = [
       "",
       `${name}=${encodeURIComponent(`${tamperedPayload}.${sig}`)}`,
-      `${name}=${encodeURIComponent(`${exp}.${expSig}`)}`,
+      `${name}=${encodeURIComponent(expired)}`,
       `${name}=garbage`,
     ];
     for (const c of cases) {

@@ -19,11 +19,11 @@ async function enroll(s: S) {
 }
 
 describe("mfa with rotated secrets and kms", () => {
-  it("stores TOTP secrets as v2 ciphertext and accepts a secret list", async () => {
+  it("stores TOTP secrets as v3 ciphertext and accepts a secret list", async () => {
     const s = setup({ secret: [S1, S2], rateLimit: { limiter: false } });
     const { u, enr } = await enroll(s);
     const [f] = await s.adapter.listMfaFactors(u.id);
-    expect(f!.secret).toMatch(/^v2\./);
+    expect(f!.secret).toMatch(/^v3\./);
     expect(f!.secret).not.toContain(enr.secret);
     expect(await s.auth.mfa.verifyCode(u.id, codeFor(s, enr.secret))).toBe(true);
   });
