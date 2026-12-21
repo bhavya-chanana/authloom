@@ -1,0 +1,145 @@
+import { describe, expect, it } from "vitest";
+import { sha256Hex } from "../../src/core/crypto.js";
+import { base32Decode, hotp, totpStep } from "../../src/core/totp.js";
+import { code, DAY, ok, PW, setup, signUpOk } from "./helpers.js";
+
+const mk = (over: Parameters<typeof setup>[0] = {}) => setup({ secret: "k".repeat(40), rateLimit: { limiter: false }, ...over });
+type S = ReturnType<typeof mk>;
+const totp = (s: S, b32: string) => hotp(base32Decode(b32), totpStep(s.clock.now()));
+
+async function verifiedUser(s: S) {
+  const r = await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }));
+  await s.adapter.updateUser(r.user.id, { emailVerifiedAt: s.clock.now() });
+  return r;
+}
+
+describe("absolute session lifetime (M1)", () => {
+  it("a session used every day still ends absoluteTtlSeconds after sign-in", async () => {
+    const s = mk();
+    const r = await verifiedUser(s);
+    for (let d = 0; d < 29; d++) {
+      s.clock.advance(DAY);
+      const v = await s.auth.validateSession(r.sessionToken);
+      expect(v).not.toBeNull();
+      expect(v!.session.expiresAt.getTime()).toBeLessThanOrEqual(r.session.createdAt.getTime() + 30 * DAY);
+    }
+    s.clock.advance(DAY);
+    expect(await s.auth.validateSession(r.sessionToken)).toBeNull();
+  });
+  it("is configurable and caps the first expiry too", async () => {
+    const s = mk({ session: { absoluteTtlSeconds: 3600 } });
+    const r = await verifiedUser(s);
+    expect(r.session.expiresAt.getTime()).toBe(r.session.createdAt.getTime() + 3600_000);
+    s.clock.advance(3600_000);
+    expect(await s.auth.validateSession(r.sessionToken)).toBeNull();
+  });
+  it("a 0.8.0 session whose expiry was extended past the cap is refused", async () => {
+    const s = mk();
+    const r = await verifiedUser(s);
+    s.clock.advance(31 * DAY);
+    await s.adapter.updateSession(r.session.id, { expiresAt: new Date(s.clock.now().getTime() + 10 * DAY) });
+    expect(await s.auth.validateSession(r.sessionToken)).toBeNull();
+  });
+});
+
+describe("absolute refresh-family lifetime (M1)", () => {
+  it("a family rotated every day ends absoluteTtlSeconds after it started", async () => {
+    const s = mk();
+    const r = await verifiedUser(s);
+    let t = await s.auth.issueTokens(r.user.id);
+    for (let d = 0; d < 29; d++) {
+      s.clock.advance(DAY);
+      t = await s.auth.refresh(t.refreshToken);
+      expect(t.refreshTokenExpiresAt.getTime()).toBeLessThanOrEqual(r.session.createdAt.getTime() + 30 * DAY);
+    }
+    s.clock.advance(DAY);
+    expect(await code(s.auth.refresh(t.refreshToken))).toBe("TOKEN_EXPIRED");
+  });
+  it("starts from authTime when given", async () => {
+    const s = mk();
+    const r = await verifiedUser(s);
+    s.clock.advance(20 * DAY);
+    const t = await s.auth.issueTokens(r.user.id, undefined, { authTime: r.session.createdAt });
+    expect(t.refreshTokenExpiresAt.getTime()).toBe(r.session.createdAt.getTime() + 30 * DAY);
+  });
+  it("a 0.8.0 row without authTime is capped from its own createdAt, and the cap carries through rotation", async () => {
+    const s = mk();
+    const r = await verifiedUser(s);
+    const raw = "legacy-refresh-token";
+    const t0 = s.clock.now();
+    await s.adapter.createRefreshToken({
+      id: "legacy1", userId: r.user.id, tenantId: "default", clientId: null, scope: null, amr: ["pwd"], authTime: null, familyCreatedAt: null, sessionId: null,
+      familyId: "fam1", tokenHash: sha256Hex(raw), parentId: null, expiresAt: new Date(t0.getTime() + 30 * DAY), usedAt: null, revokedAt: null, createdAt: t0,
+    });
+    s.clock.advance(20 * DAY);
+    const t1 = await s.auth.refresh(raw);
+    expect(t1.refreshTokenExpiresAt.getTime()).toBe(t0.getTime() + 30 * DAY);
+    s.clock.advance(10 * DAY);
+    expect(await code(s.auth.refresh(t1.refreshToken))).toBe("TOKEN_EXPIRED");
+  });
+});
+
+describe("refresh tokens and the session that minted them (L2)", () => {
+  it("signOut revokes refresh families bound to that session, rotated or not, and only those", async () => {
+    const s = mk();
+    const r = await verifiedUser(s);
+    const bound = await s.auth.issueTokens(r.user.id, undefined, { sessionId: r.session.id });
+    const rotated = await s.auth.refresh((await s.auth.issueTokens(r.user.id, undefined, { sessionId: r.session.id })).refreshToken);
+    const unbound = await s.auth.issueTokens(r.user.id);
+    await s.auth.signOut(r.sessionToken);
+    expect(await code(s.auth.refresh(bound.refreshToken))).toBe("INVALID_TOKEN");
+    expect(await code(s.auth.refresh(rotated.refreshToken))).toBe("INVALID_TOKEN");
+    expect(await code(s.auth.refresh(unbound.refreshToken))).toBe("ok");
+  });
+  it("refresh fails for a disabled user", async () => {
+    const s = mk();
+    const r = await verifiedUser(s);
+    const t = await s.auth.issueTokens(r.user.id);
+    await s.auth.disableUser(r.user.id);
+    expect(await code(s.auth.refresh(t.refreshToken))).not.toBe("ok");
+  });
+});
+
+describe("factor changes cut off other sessions and tokens (L5)", () => {
+  async function twoSessions(s: S) {
+    const a = await verifiedUser(s);
+    const b = await ok(s.auth.signIn({ email: "a@b.co", password: PW }));
+    const t = await s.auth.issueTokens(a.user.id);
+    return { a, b, t };
+  }
+  const alive = async (s: S, token: string) => (await s.auth.validateSession(token)) !== null;
+
+  it("confirming TOTP keeps the current session and ends the others", async () => {
+    const s = mk();
+    const { a, b, t } = await twoSessions(s);
+    const enr = await s.auth.mfa.enrollTotp(a.user.id);
+    await s.auth.mfa.confirmTotp(a.user.id, enr.factorId, totp(s, enr.secret), { keepSessionId: a.session.id });
+    expect([await alive(s, a.sessionToken), await alive(s, b.sessionToken)]).toEqual([true, false]);
+    expect(await code(s.auth.refresh(t.refreshToken))).toBe("INVALID_TOKEN");
+  });
+  it("removing a confirmed TOTP factor ends the other sessions", async () => {
+    const s = mk();
+    const { a } = await twoSessions(s);
+    const enr = await s.auth.mfa.enrollTotp(a.user.id);
+    await s.auth.mfa.confirmTotp(a.user.id, enr.factorId, totp(s, enr.secret), { keepSessionId: a.session.id });
+    const b = await s.auth.createSession(a.user.id);
+    const t = await s.auth.issueTokens(a.user.id);
+    await s.auth.mfa.removeFactor(a.user.id, enr.factorId, { keepSessionId: a.session.id });
+    expect([await alive(s, a.sessionToken), await alive(s, b.sessionToken)]).toEqual([true, false]);
+    expect(await code(s.auth.refresh(t.refreshToken))).toBe("INVALID_TOKEN");
+  });
+  it("revokeAllCredentials (password reset) also deletes pending MFA and magic-link tokens", async () => {
+    const s = mk({ magicLink: {} });
+    const a = await verifiedUser(s);
+    const enr = await s.auth.mfa.enrollTotp(a.user.id);
+    await s.auth.mfa.confirmTotp(a.user.id, enr.factorId, totp(s, enr.secret));
+    s.clock.advance(31_000);
+    const ch = await s.auth.signIn({ email: "a@b.co", password: PW });
+    if (!ch.mfaRequired) throw new Error("expected challenge");
+    await s.auth.magicLinks.request("a@b.co");
+    await s.auth.requestPasswordReset("a@b.co");
+    await s.auth.resetPassword(s.mails.at(-1)!.token, "another long password 1");
+    expect(await code(s.auth.mfa.verifySignIn(ch.mfaToken, { code: totp(s, enr.secret) }))).not.toBe("ok");
+    expect(await code(s.auth.magicLinks.verify(s.magic.at(-1)!.token))).not.toBe("ok");
+  });
+});
