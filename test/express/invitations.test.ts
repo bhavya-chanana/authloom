@@ -50,7 +50,7 @@ describe("POST /auth/invitations/accept", () => {
     expect(cookieOf(again)).toBe("");
   });
 
-  it("gives 200 for an existing user, 400 for a missing token or weak password, 401 in the wrong tenant", async () => {
+  it("gives 200 and no session for an existing user, 400 for a missing token or weak password, 401 in the wrong tenant", async () => {
     const { auth, app, sent } = await setup();
     const acme = auth.tenant("acme");
     await signUpOk(acme.signUp({ email: "have@acme.com", password: PW }));
@@ -64,8 +64,8 @@ describe("POST /auth/invitations/accept", () => {
     expect(weak.body.error.code).toBe("WEAK_PASSWORD");
     const ok = await request(app).post("/auth/invitations/accept").set("x-tenant", "acme").send({ token: sent[0]!.token });
     expect(ok.status).toBe(200);
-    expect(ok.body.created).toBe(false);
-    expect(cookieOf(ok)).not.toBe("");
+    expect(ok.body).toMatchObject({ created: false, signInRequired: true }); // unverified existing account: joined, but no session
+    expect(cookieOf(ok)).toBe("");
   });
 });
 

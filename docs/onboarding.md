@@ -1438,7 +1438,7 @@ export async function acceptInvite(token: string, password?: string, name?: stri
 }
 ```
 
-An invitation always works, whatever the sign-up policy, and it creates the user with a verified email. A user who already has a verified account joins and the answer is `signInRequired: true` (HTTP 200, no cookie): an invitation link is not a sign-in link, so the app sends them to its sign-in page. Under `invite-only` or `domain`, plain sign-up, magic links and social or SSO just-in-time provisioning for refused addresses answer `SIGNUP_NOT_ALLOWED` (403); a refused magic-link request stays silent. Existing users keep signing in.
+An invitation always works, whatever the sign-up policy, and it creates the user with a verified email. Only a newly created user is signed in. Any existing account, verified or not, joins and the answer is `signInRequired: true` (HTTP 200, no cookie): an invitation link is not a sign-in link, so the app sends them to its sign-in page. An unverified account is scrubbed and verified first (its earlier password, factors and sessions are removed), then signs in with the password set at accept, a magic link or a reset. Under `invite-only` or `domain`, plain sign-up, magic links and social or SSO just-in-time provisioning for refused addresses answer `SIGNUP_NOT_ALLOWED` (403); a refused magic-link request stays silent. Existing users keep signing in.
 
 ### 3.3 Verified domains, auto-join and discovery
 

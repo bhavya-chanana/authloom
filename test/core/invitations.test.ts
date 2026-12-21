@@ -306,7 +306,7 @@ describe("invitations.accept: existing user", () => {
     const { acme, invites, events } = await withTenant();
     const u = (await signUpOk(acme.signUp({ email: "me@acme.com", password: PW }))).user;
     await acme.invitations.create({ email: "me@acme.com", roles: ["member"] });
-    const r = session(await acme.invitations.accept(invites[0]!.token, { password: "another long password", name: "Ignored" }));
+    const r = await acme.invitations.accept(invites[0]!.token, { password: "another long password", name: "Ignored" });
     expect(r.created).toBe(false);
     expect(r.user.id).toBe(u.id);
     expect(r.user.emailVerifiedAt).toBeInstanceOf(Date);
@@ -333,13 +333,13 @@ describe("invitations.accept: existing user", () => {
     const attacker = await signUpOk(acme.signUp({ email: "victim@acme.com", password: "attacker password 1" }));
     await adapter.updateUser(attacker.user.id, { mfaEnabled: true });
     await acme.invitations.create({ email: "victim@acme.com", roles: ["member"] });
-    const r = session(await acme.invitations.accept(invites[0]!.token));
-    expect(r.created).toBe(false);
+    const r = await acme.invitations.accept(invites[0]!.token);
+    expect(r).toMatchObject({ signInRequired: true, created: false });
     expect(r.user.id).toBe(attacker.user.id);
     expect(r.user.mfaEnabled).toBe(false);
     expect(await code(acme.signIn({ email: "victim@acme.com", password: "attacker password 1" }))).toBe("INVALID_CREDENTIALS");
     expect(await acme.validateSession(attacker.sessionToken)).toBeNull();
-    expect(await acme.validateSession(r.sessionToken)).not.toBeNull();
+    expect(await adapter.listSessionsByUser(attacker.user.id)).toEqual([]);
     expect((await adapter.getUserById(r.user.id))!.passwordHash).toBeNull();
   });
 
@@ -360,8 +360,7 @@ describe("invitations.accept: existing user", () => {
     expect(await code(acme.signIn({ email: "victim@acme.com", password: "attacker password 1" }))).toBe("INVALID_CREDENTIALS");
     adapter.createSession = create;
     const left = await adapter.listSessionsByUser(attacker.user.id);
-    expect(left).toHaveLength(1); // only the one the acceptance itself created
-    expect(left[0]!.amr).toEqual(["email"]);
+    expect(left).toEqual([]); // the acceptance creates none and the racing sign-in's is revoked
   });
 
   it("removes OAuth identities the unverified registrant linked before acceptance", async () => {
@@ -438,6 +437,24 @@ describe("invitations.accept: existing user", () => {
     expect((await acme.invitations.list())[0]!.status).toBe("pending");
     await acme.enableUser(u.id);
     expect(await code(acme.invitations.accept(invites[0]!.token))).toBe("ok");
+  });
+
+  it("an existing unverified user joins and is asked to sign in: no session, with or without a password", async () => {
+    const { acme, adapter, invites } = await withTenant();
+    const a = (await signUpOk(acme.signUp({ email: "a@acme.com", password: "attacker password 1" }))).user;
+    const b = (await signUpOk(acme.signUp({ email: "b@acme.com", password: "attacker password 1" }))).user;
+    await acme.invitations.create({ email: "a@acme.com", roles: ["member"] });
+    await acme.invitations.create({ email: "b@acme.com", roles: ["member"] });
+    for (const [u, opts] of [[a, undefined], [b, { password: PW }]] as const) {
+      const r = await acme.invitations.accept(invites.find((i) => i.invitation.email === u.email)!.token, opts);
+      expect(r).toMatchObject({ signInRequired: true, mfaRequired: false, created: false, user: { id: u.id } });
+      expect(r).not.toHaveProperty("sessionToken");
+      expect(r).not.toHaveProperty("mfaToken");
+      expect(await acme.rbac.getUserRoles(u.id)).toEqual(["member"]);
+      expect((await adapter.getUserById(u.id))!.emailVerifiedAt).toBeInstanceOf(Date);
+      expect(await adapter.listSessionsByUser(u.id)).toEqual([]);
+    }
+    expect((await ok(acme.signIn({ email: "b@acme.com", password: PW }))).user.id).toBe(b.id);
   });
 
   it("an existing verified user joins and is asked to sign in: no session, no MFA challenge", async () => {
