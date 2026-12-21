@@ -324,11 +324,12 @@ describe("OAuth client routes", () => {
     const err = await kw.handler(req("/oauth/fake/callback?error=denied", { cookie: state }));
     expect(err.headers.get("location")).not.toContain("secret");
   });
-  it("MFA challenge redirects with ?mfa= and no cookie", async () => {
+  it("MFA challenge redirects with ?mfa=1, the token in an HttpOnly cookie, and no session cookie", async () => {
     const { kw } = mkApp({ oauthRedirect: { success: "/d?x=1", failure: "/l" } }, true);
     const { raw } = await begin(kw);
     const r = await kw.handler(req("/oauth/fake/callback?code=c&state=st8", { cookie: raw.split(";")[0]! }));
-    expect(r.headers.get("location")).toBe("/d?x=1&mfa=mfa-tok");
+    expect(r.headers.get("location")).toBe("/d?x=1&mfa=1");
+    expect(cookiesOf(r).some((c) => c.startsWith("authloom.mfa=mfa-tok;") && /HttpOnly/.test(c))).toBe(true);
     expect(pair(r)).toBe("");
   });
   it("per-tenant oauth factory", async () => {

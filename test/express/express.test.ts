@@ -461,12 +461,13 @@ describe("oauth routes", () => {
     expect(r.headers.location).toBe("/?error=OAUTH_ERROR");
     expect(r.headers.location).not.toContain("secret");
   });
-  it("an MFA challenge redirects to the success URL with ?mfa= and sets no session cookie", async () => {
+  it("an MFA challenge redirects to the success URL with ?mfa=1, the token in a cookie, and no session cookie", async () => {
     const { app } = mk({ oauthRedirect: { success: "/dashboard?x=1", failure: "/login" } }, { mfa: true });
     const { pair } = await begin(app);
     const r = await request(app).get("/auth/oauth/fake/callback?code=c&state=st8").set("Cookie", pair);
     expect(r.status).toBe(302);
-    expect(r.headers.location).toBe("/dashboard?x=1&mfa=mfa-tok");
+    expect(r.headers.location).toBe("/dashboard?x=1&mfa=1");
+    expect(cookieOf(r).some((c) => c.startsWith("authloom.mfa=mfa-tok;") && /HttpOnly/.test(c))).toBe(true);
     expect(cookieOf(r).some((c) => c.startsWith("authloom.session="))).toBe(false);
     expect(cookieOf(r).some((c) => c.startsWith("authloom.oauth=;") && /Max-Age=0/.test(c))).toBe(true);
   });

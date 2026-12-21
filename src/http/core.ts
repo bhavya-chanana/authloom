@@ -16,6 +16,7 @@ import { bearerToken, parseCookies, resolveCookieConfig, serializeCookie } from 
 import type { CookieAttrs, SessionCookieOptions } from "./cookies.js";
 import { checkOrigin } from "./csrf.js";
 import { BEARER_CHALLENGE, HttpError, errorResponse } from "./errors.js";
+import type { ErrorResponse } from "./errors.js";
 import { signJson, verifyJson } from "./signed.js";
 
 export interface HttpRequest {
@@ -81,7 +82,24 @@ export interface CoreOptions {
    * callback is derived from the request URL (so behind a proxy make sure the adapter sees the public origin).
    */
   sso?: { baseUrl?: string };
+  /**
+   * Called for every unexpected (5xx) error and every request rejected by the Origin (CSRF) check. Default:
+   * `console.error` of method, path, status, code and (5xx only) the error. Request bodies, cookies and headers are never passed.
+   */
+  onError?: (report: ErrorReport) => void;
 }
+
+export interface ErrorReport {
+  status: number;
+  code: string;
+  method: string;
+  /** Path relative to the mount point, without the query string. */
+  path: string;
+  error: unknown;
+}
+
+const logError = (r: ErrorReport): void =>
+  console.error(`[authloom] ${r.method} ${r.path} -> ${r.status} ${r.code}`, ...(r.status >= 500 ? [r.error] : []));
 
 export interface Core {
   readonly cookieName: string;
@@ -103,11 +121,14 @@ export interface Core {
   /** Read-only session lookup by token (no cookie side effects). */
   validate(tenantId: string | undefined, token: string): Promise<{ user: PublicUser; session: Session } | null>;
   readSessionToken(cookieHeader: string | null | undefined): string | null;
+  /** errorResponse() that also reports 5xx errors to `onError`. For the adapters' own catch sites. */
+  fail(err: unknown, req: { method: string; path: string }): ErrorResponse;
 }
 
 const OAUTH_COOKIE = "authloom.oauth";
 const OAUTH_COOKIE_TTL = 600;
 const SSO_COOKIE = "authloom.sso";
+const MFA_COOKIE = "authloom.mfa";
 /** Step-up window: sessions younger than this may manage MFA factors without a strong factor. */
 export const RECENT_SESSION_SECONDS = 600;
 
@@ -210,6 +231,19 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
   const successUrl = options.oauthRedirect?.success ?? "/";
   const failureUrl = options.oauthRedirect?.failure ?? "/?error=oauth";
   const tokensEnabled = options.routes?.tokens ?? true;
+  const onError = options.onError ?? logError;
+  const report = (error: unknown, req: { method: string; path: string }, status: number, code: string): void => {
+    try {
+      onError({ status, code, method: req.method, path: req.path, error });
+    } catch {
+      // a throwing hook must not change the response
+    }
+  };
+  const fail = (err: unknown, req: { method: string; path: string }): ErrorResponse => {
+    const er = errorResponse(err);
+    if (er.status >= 500) report(err, req, er.status, isAuthloomError(err) ? err.code : er.body.error.code);
+    return er;
+  };
   let ssoBaseUrl: string | null = null;
   if (options.sso?.baseUrl !== undefined) {
     try {
@@ -230,6 +264,16 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
     ...(ck.domain ? { domain: ck.domain } : {}),
   });
   const oauthAttrs = (maxAge: number): CookieAttrs => ({ maxAge, secure: ck.secure, sameSite: "Lax", path: "/" });
+  // __Host- whenever Secure (these are always Path=/ without Domain), so a sibling subdomain cannot plant one.
+  const flowCookie = (name: string): string => (ck.secure ? `__Host-${name}` : name);
+  // shortcut: the unprefixed name is still read so logins started before the upgrade finish; drop it next release.
+  // Only states minted before this process started qualify, so a fresh value cannot be re-planted under the old name.
+  const legacyUntil = Date.now() + OAUTH_COOKIE_TTL * 1000;
+  const readFlowCookie = (req: HttpRequest, name: string): { raw: string | undefined; legacy: boolean } => {
+    const all = parseCookies(req.header("cookie"));
+    const cur = all[flowCookie(name)];
+    return cur !== undefined || flowCookie(name) === name ? { raw: cur, legacy: false } : { raw: all[name], legacy: true };
+  };
   const setSession = (cookies: string[], token: string, session: Session): void => {
     // Max-Age from the session's own timestamps so it is independent of the server clock.
     const maxAge = (session.expiresAt.getTime() - session.lastUsedAt.getTime()) / 1000;
@@ -238,8 +282,14 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
   const clearSession = (cookies: string[]): void => void cookies.push(serializeCookie(ck.name, "", sessAttrs(0)));
   const sessionToken = (req: HttpRequest): string | null => parseCookies(req.header("cookie"))[ck.name] || null;
 
-  const csrf = (req: HttpRequest): void =>
-    checkOrigin({ method: req.method, origin: req.header("origin"), ownOrigin: new URL(req.url).origin, allowed: allowedOrigins });
+  const csrf = (req: HttpRequest): void => {
+    try {
+      checkOrigin({ method: req.method, origin: req.header("origin"), ownOrigin: new URL(req.url).origin, allowed: allowedOrigins });
+    } catch (e) {
+      report(e, req, 403, "FORBIDDEN");
+      throw e;
+    }
+  };
 
   async function authenticate(req: HttpRequest, tenantId: string | undefined, strict: boolean, cookies: string[]): Promise<Identity | null> {
     const a = authFor(tenantId);
@@ -373,7 +423,10 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
   post("/mfa/verify", async (c) => {
     const rc = optStr(c, "recoveryCode");
     const proof = rc ? { recoveryCode: rc } : { code: str(c, "code") };
-    const r = await c.auth.mfa.verifySignIn(str(c, "mfaToken"), proof, rctx(c));
+    // OAuth/SSO logins leave the mfaToken in an HttpOnly cookie; an explicit body token wins.
+    const fromCookie = parseCookies(c.req.header("cookie"))[flowCookie(MFA_COOKIE)];
+    const r = await c.auth.mfa.verifySignIn(optStr(c, "mfaToken") ?? fromCookie ?? str(c, "mfaToken"), proof, rctx(c));
+    if (fromCookie) c.cookies.push(serializeCookie(flowCookie(MFA_COOKIE), "", oauthAttrs(0)));
     setSession(c.cookies, r.sessionToken, r.session);
     return json(200, { mfaRequired: false, user: r.user });
   });
@@ -522,11 +575,17 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
     return empty();
   });
 
+  /** MFA after an OAuth/SSO login: the mfaToken goes in a short-lived HttpOnly cookie, the URL only gets `mfa=1`. */
+  const mfaRedirect = (c: Ctx, mfaToken: string): HttpResult => {
+    c.cookies.push(serializeCookie(flowCookie(MFA_COOKIE), mfaToken, oauthAttrs(OAUTH_COOKIE_TTL)));
+    return redirect(relOrAbs(successUrl, (u) => u.searchParams.set("mfa", "1")));
+  };
+
   // ---- OAuth client (sign in with Google / GitHub / ...) ----
   if (oauthOpt) {
     const oauthFor = (c: Ctx): OAuth => (typeof oauthOpt === "function" ? oauthOpt(c.tenantId) : oauthOpt);
     const failRedirect = (c: Ctx, code: string): HttpResult => {
-      c.cookies.push(serializeCookie(OAUTH_COOKIE, "", oauthAttrs(0)));
+      c.cookies.push(serializeCookie(flowCookie(OAUTH_COOKIE), "", oauthAttrs(0)));
       return redirect(relOrAbs(failureUrl, (u) => u.searchParams.set("error", code)));
     };
 
@@ -546,7 +605,7 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
         nonce: r.nonce,
         exp: Date.now() + OAUTH_COOKIE_TTL * 1000,
       });
-      c.cookies.push(serializeCookie(OAUTH_COOKIE, value, oauthAttrs(OAUTH_COOKIE_TTL)));
+      c.cookies.push(serializeCookie(flowCookie(OAUTH_COOKIE), value, oauthAttrs(OAUTH_COOKIE_TTL)));
       return redirect(r.url);
     });
 
@@ -554,7 +613,7 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
       const provider = c.params.provider!;
       try {
         const oauth = oauthFor(c);
-        const raw = parseCookies(c.req.header("cookie"))[OAUTH_COOKIE];
+        const { raw, legacy } = readFlowCookie(c.req, OAUTH_COOKIE);
         if (!raw) throw new AuthloomError("OAUTH_ERROR", "Missing OAuth state");
         const data = (await verifyJson(secret, raw)) as Record<string, unknown> | null;
         if (!isObj(data)) throw new AuthloomError("OAUTH_ERROR", "Bad OAuth state signature");
@@ -564,7 +623,8 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
           typeof data.codeVerifier !== "string" ||
           (data.nonce !== null && typeof data.nonce !== "string") ||
           typeof data.exp !== "number" ||
-          data.exp < Date.now()
+          data.exp < Date.now() ||
+          (legacy && data.exp > legacyUntil)
         ) {
           throw new AuthloomError("OAUTH_ERROR", "Invalid or expired OAuth state");
         }
@@ -573,11 +633,8 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
           { callbackUrl: c.req.url, expectedState: data.state, codeVerifier: data.codeVerifier, nonce: data.nonce },
           rctx(c),
         );
-        c.cookies.push(serializeCookie(OAUTH_COOKIE, "", oauthAttrs(0)));
-        if (r.mfaRequired) {
-          // No cookie yet: hand the mfaToken to the app, which finishes with POST /mfa/verify.
-          return redirect(relOrAbs(successUrl, (u) => u.searchParams.set("mfa", r.mfaToken)));
-        }
+        c.cookies.push(serializeCookie(flowCookie(OAUTH_COOKIE), "", oauthAttrs(0)));
+        if (r.mfaRequired) return mfaRedirect(c, r.mfaToken);
         setSession(c.cookies, r.sessionToken, r.session);
         return redirect(successUrl);
       } catch (e) {
@@ -598,7 +655,7 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
       return u.toString();
     };
     const ssoFail = (c: Ctx, code: string): HttpResult => {
-      c.cookies.push(serializeCookie(SSO_COOKIE, "", oauthAttrs(0)));
+      c.cookies.push(serializeCookie(flowCookie(SSO_COOKIE), "", oauthAttrs(0)));
       return redirect(relOrAbs(failureUrl, (u) => u.searchParams.set("error", code)));
     };
 
@@ -612,27 +669,24 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
         state: r.state,
         exp: Date.now() + OAUTH_COOKIE_TTL * 1000,
       });
-      c.cookies.push(serializeCookie(SSO_COOKIE, value, oauthAttrs(OAUTH_COOKIE_TTL)));
+      c.cookies.push(serializeCookie(flowCookie(SSO_COOKIE), value, oauthAttrs(OAUTH_COOKIE_TTL)));
       return redirect(r.url);
     });
 
     get("/sso/:connectionId/callback", async (c) => {
       const connectionId = c.params.connectionId!;
       try {
-        const raw = parseCookies(c.req.header("cookie"))[SSO_COOKIE];
+        const { raw, legacy } = readFlowCookie(c.req, SSO_COOKIE);
         if (!raw) throw new AuthloomError("OAUTH_ERROR", "Missing SSO state");
         const data = (await verifyJson(secret, raw)) as Record<string, unknown> | null;
         if (!isObj(data)) throw new AuthloomError("OAUTH_ERROR", "Bad SSO state signature");
         // The cookie is bound to the tenant and connection that started the login.
-        if (data.tid !== c.auth.tenantId || data.connectionId !== connectionId || !isObj(data.state) || typeof data.exp !== "number" || data.exp < Date.now()) {
+        if (data.tid !== c.auth.tenantId || data.connectionId !== connectionId || !isObj(data.state) || typeof data.exp !== "number" || data.exp < Date.now() || (legacy && data.exp > legacyUntil)) {
           throw new AuthloomError("OAUTH_ERROR", "Invalid or expired SSO state");
         }
         const r = await c.auth.sso.callback(connectionId, { callbackUrl: c.req.url, state: data.state as unknown as SsoAuthorizationState }, rctx(c));
-        c.cookies.push(serializeCookie(SSO_COOKIE, "", oauthAttrs(0)));
-        if (r.mfaRequired) {
-          // No cookie yet: hand the mfaToken to the app, which finishes with POST /mfa/verify.
-          return redirect(relOrAbs(successUrl, (u) => u.searchParams.set("mfa", r.mfaToken)));
-        }
+        c.cookies.push(serializeCookie(flowCookie(SSO_COOKIE), "", oauthAttrs(0)));
+        if (r.mfaRequired) return mfaRedirect(c, r.mfaToken);
         setSession(c.cookies, r.sessionToken, r.session);
         return redirect(successUrl);
       } catch (e) {
@@ -819,7 +873,7 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
       const r = await m.route.handler(c);
       return finish(r);
     } catch (e) {
-      const er = errorResponse(e);
+      const er = fail(e, req);
       if (m.route.oauthEndpoint) {
         const rl = er.status === 429;
         const body = rl ? { error: "temporarily_unavailable" } : er.status >= 500 || !isAuthloomError(e) ? { error: "server_error" } : { error: "invalid_request", error_description: er.body.error.message };
@@ -840,5 +894,6 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
       return r ? { user: r.user, session: r.session } : null;
     },
     readSessionToken: (h) => parseCookies(h)[ck.name] || null,
+    fail,
   };
 }

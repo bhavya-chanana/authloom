@@ -129,7 +129,20 @@ describe("express: enterprise SSO routes", () => {
     expect(pairOf(r, "authloom.session")).toBe("");
   });
 
-  it("MFA users get the mfaToken on the success redirect and no session cookie", async () => {
+  it("with Secure cookies the state cookie is __Host-authloom.sso", async () => {
+    const { app, conn } = await setup({ cookie: { secure: true } });
+    const start = await request(app).get(`/auth/sso/${conn.id}`).set("x-tenant", "acme");
+    expect(setCookies(start).find((c) => c.startsWith("__Host-authloom.sso="))).toMatch(/; Path=\/;.*; Secure$/);
+    const code = fake.issueCode(start.headers.location!, { claims: { sub: "h-1", email: "h@acme.com", email_verified: true } });
+    const r = await request(app)
+      .get(`/auth/sso/${conn.id}/callback?code=${code}&state=${new URL(start.headers.location!).searchParams.get("state")}`)
+      .set("x-tenant", "acme")
+      .set("Cookie", pairOf(start, "__Host-authloom.sso"));
+    expect(r.headers.location).toBe("/dash");
+    expect(setCookies(r).find((c) => c.startsWith("__Host-authloom.sso=;"))).toMatch(/Max-Age=0/);
+  });
+
+  it("MFA users get ?mfa=1, the mfaToken in an HttpOnly cookie, and no session cookie", async () => {
     const { app, conn, auth, adapter, records } = await setup();
     const { domain, txtRecord } = await auth.tenant("acme").domains.add("acme.com");
     records[txtRecord.name] = [[txtRecord.value]];
@@ -144,7 +157,8 @@ describe("express: enterprise SSO routes", () => {
       .set("x-tenant", "acme")
       .set("Cookie", pairOf(start, "authloom.sso"));
     expect(r.status).toBe(302);
-    expect(r.headers.location).toMatch(/^\/dash\?mfa=.+/);
+    expect(r.headers.location).toBe("/dash?mfa=1");
+    expect(pairOf(r, "authloom.mfa")).toMatch(/^authloom\.mfa=.+/);
     expect(pairOf(r, "authloom.session")).toBe("");
   });
 

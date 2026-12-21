@@ -21,9 +21,10 @@ export interface ErrorResponse {
   body: { error: { code: string; message: string; connectionId?: string } };
 }
 
-/** AuthloomError -> its status (+ Retry-After for RATE_LIMITED); HttpError as-is; anything else is a leak-free 500. */
+/** AuthloomError -> its status (5xx ones become the generic 500) (+ Retry-After for RATE_LIMITED); HttpError as-is; anything else is a leak-free 500. */
 export function errorResponse(err: unknown): ErrorResponse {
-  if (isAuthloomError(err)) {
+  // CONFIG_ERROR (the only 5xx code) can carry key or config details: clients get the generic 500.
+  if (isAuthloomError(err) && errorStatus[err.code] < 500) {
     const headers: Record<string, string> = {};
     const ra = err.details?.retryAfterSeconds;
     if (err.code === "RATE_LIMITED" && typeof ra === "number") headers["Retry-After"] = String(Math.ceil(ra));

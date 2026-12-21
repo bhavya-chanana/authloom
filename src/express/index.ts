@@ -37,8 +37,9 @@
  * - POST /sign-in, POST /magic-link/verify answer 200 `{ mfaRequired: true, mfaToken, methods, expiresAt }`
  *   (and set no cookie) when the user has MFA on. Finish with POST /mfa/verify `{ mfaToken, code }` or
  *   `{ mfaToken, recoveryCode }`, which sets the cookie.
- * - OAuth callbacks that hit MFA redirect to `oauthRedirect.success` with `?mfa=<mfaToken>` and no cookie;
- *   your page then collects the code and calls POST /mfa/verify. SSO callbacks do the same.
+ * - OAuth callbacks that hit MFA redirect to `oauthRedirect.success` with `?mfa=1` and no session cookie; the
+ *   mfaToken is in a short-lived HttpOnly cookie (`__Host-authloom.mfa` when Secure). Your page collects the code
+ *   and calls POST /mfa/verify `{ code }` (no mfaToken needed). SSO callbacks do the same.
  *
  * Enterprise SSO
  * - GET /sso/:connectionId and GET /sso/:connectionId/callback (see the `sso` option). A tenant that enforces SSO
@@ -50,8 +51,7 @@ import type { Request, RequestHandler, Response, ErrorRequestHandler } from "exp
 import type { Authloom } from "../config.js";
 import { AuthloomError } from "../errors.js";
 import { createCore } from "../http/core.js";
-import type { ApiKeyIdentity, HttpRequest, HttpResult, Identity } from "../http/core.js";
-import { errorResponse } from "../http/errors.js";
+import type { ApiKeyIdentity, ErrorReport, HttpRequest, HttpResult, Identity } from "../http/core.js";
 import type { SessionCookieOptions } from "../http/cookies.js";
 import type { OAuth } from "../oauth/types.js";
 import type { Provider } from "../provider/types.js";
@@ -109,7 +109,11 @@ export interface AuthloomExpressOptions {
    * derived from the request URL, so set `trust proxy` correctly.
    */
   sso?: { baseUrl?: string };
+  /** Unexpected (5xx) errors and Origin (CSRF) rejections. Default: console.error. No bodies, cookies or headers. */
+  onError?: (report: ErrorReport) => void;
 }
+
+export type { ErrorReport } from "../http/core.js";
 
 export interface AuthloomExpress {
   router: Router;
@@ -221,7 +225,7 @@ export function authloomExpress(auth: Authloom, options: AuthloomExpressOptions)
       })().then(() => next(), next);
     };
 
-  const errorHandler = (): ErrorRequestHandler => (err, _req, res, next) => {
+  const errorHandler = (): ErrorRequestHandler => (err, req, res, next) => {
     if (res.headersSent) {
       next(err);
       return;
@@ -235,7 +239,7 @@ export function authloomExpress(auth: Authloom, options: AuthloomExpressOptions)
       res.status(413).json({ error: { code: "BAD_REQUEST", message: "Payload too large" } });
       return;
     }
-    const r = errorResponse(err);
+    const r = core.fail(err, req);
     for (const [k, v] of Object.entries(r.headers)) res.setHeader(k, v);
     res.status(r.status).json(r.body);
   };
