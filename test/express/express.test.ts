@@ -798,6 +798,9 @@ describe("new routes (express)", () => {
     expect(pre.status).toBe(204);
     expect(pre.headers["access-control-allow-headers"]).toMatch(/Authorization/);
     expect((await request(app).get("/auth/oauth2/userinfo?a=1").set("Authorization", "Bearer t")).body).toEqual({ sub: "u" });
+    // A bearer token in the URL is never read (RFC 9700 §4.3.2, OAuth 2.1 §5.2).
+    await request(app).get("/auth/oauth2/userinfo?access_token=leak");
+    expect(fp.calls.userinfo!.at(-1)).toEqual({ params: {}, authorization: null });
     const cs = await request(app).get(`/auth/oauth2/consent?consent_token=tok:${id}`).set("Cookie", cookie);
     expect(cs.body.clientId).toBe("c1");
     expect((await request(app).get("/auth/oauth2/consent?consent_token=tok:zzz").set("Cookie", cookie)).status).toBe(403);

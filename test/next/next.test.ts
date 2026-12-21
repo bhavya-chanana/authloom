@@ -659,11 +659,11 @@ describe("OIDC provider routes", () => {
     }
     expect((await kw.handler(new Request(`${O}/api/auth/oauth2/revoke`, { method: "OPTIONS" }))).status).toBe(404);
   });
-  it("userinfo via GET (query) and POST (form), bearer header forwarded", async () => {
+  it("userinfo via GET (header only, never ?access_token=) and POST (form), bearer header forwarded", async () => {
     const { kw, calls } = mkProvider();
-    const g = await kw.handler(pr("/oauth2/userinfo?a=1", { headers: { authorization: "Bearer tok" } }));
+    const g = await kw.handler(pr("/oauth2/userinfo?access_token=leak", { headers: { authorization: "Bearer tok" } }));
     expect(await j(g)).toEqual({ sub: "u" });
-    expect(calls.userinfo![0]).toEqual({ params: { a: "1" }, authorization: "Bearer tok" });
+    expect(calls.userinfo![0]).toEqual({ params: {}, authorization: "Bearer tok" });
     await kw.handler(pr("/oauth2/userinfo", { form: { access_token: "z" } }));
     expect((calls.userinfo![1] as { params: unknown }).params).toEqual({ access_token: "z" });
   });

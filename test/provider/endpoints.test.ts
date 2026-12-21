@@ -119,6 +119,12 @@ describe("revocation", () => {
     expect((await exchange(a, { grant_type: "refresh_token", refresh_token: body.refresh_token })).status).toBe(200);
     expect((await h.provider.revoke(form({}, basic(a.client.id, a.secret!)))).body).toMatchObject({ error: "invalid_request" });
   });
+  it("revokes a refresh token even when the hint says access_token (RFC 7009 §2.1)", async () => {
+    const c = await confidential();
+    const { body } = await login(c);
+    expect((await h.provider.revoke(form({ token: body.refresh_token, token_type_hint: "access_token" }, basic(c.client.id, c.secret!)))).status).toBe(200);
+    expect((await exchange(c, { grant_type: "refresh_token", refresh_token: body.refresh_token })).status).toBe(400);
+  });
   it("lets public clients revoke their own tokens", async () => {
     const pub = await newClient(h, { tokenEndpointAuthMethod: "none", scopes: ["openid", "offline_access"] });
     const { session } = await signedUp(h);
@@ -183,6 +189,14 @@ describe("introspection", () => {
     const r = await h.provider.introspect(form({ token: body.access_token, client_id: pub.client.id }));
     expect(r.status).toBe(401);
     expect((await h.provider.introspect(form({}, basic(c.client.id, c.secret!)))).status).toBe(400);
+  });
+  it("reports another client's access token as inactive (RFC 7662 §4)", async () => {
+    const c = await confidential();
+    const other = await confidential();
+    const { body } = await login(c);
+    expect((await h.provider.introspect(form({ token: body.access_token }, basic(other.client.id, other.secret!)))).body).toEqual({ active: false });
+    const cc = await h.provider.token(form({ grant_type: "client_credentials", scope: "api:read" }, basic(c.client.id, c.secret!)));
+    expect((await h.provider.introspect(form({ token: cc.body!.access_token as string }, basic(other.client.id, other.secret!)))).body).toEqual({ active: false });
   });
   it("introspects client_credentials tokens", async () => {
     const c = await confidential();
