@@ -87,6 +87,8 @@ const mkRefresh = (u: User, o: Partial<RefreshToken> = {}): RefreshToken => ({
   scope: null,
   amr: ["pwd"],
   authTime: null,
+  familyCreatedAt: null,
+  sessionId: null,
   familyId: id(),
   tokenHash: id(),
   parentId: null,
@@ -610,13 +612,15 @@ export function runAdapterConformance(
       it("round-trips every field", async () => {
         const u = await user();
         const c = await client();
-        const r = mkRefresh(u, { clientId: c.id, scope: "openid profile", amr: ["pwd", "otp"], authTime: at(1), parentId: id(), createdAt: at(2) });
+        const r = mkRefresh(u, { clientId: c.id, scope: "openid profile", amr: ["pwd", "otp"], authTime: at(1), familyCreatedAt: at(1), sessionId: id(), parentId: id(), createdAt: at(2) });
         expect(await a.createRefreshToken(r)).toEqual(r);
         expect(await a.getRefreshTokenByHash(r.tokenHash)).toEqual(r);
         const plain = await a.createRefreshToken(mkRefresh(u));
         expect(plain.clientId).toBeNull();
         expect(plain.scope).toBeNull();
         expect(plain.authTime).toBeNull();
+        expect(plain.familyCreatedAt).toBeNull();
+        expect(plain.sessionId).toBeNull();
         expect((await a.getRefreshTokenByHash(plain.tokenHash))!.authTime).toBeNull();
         expect((await a.getRefreshTokenByHash(r.tokenHash))!.authTime!.getTime()).toBe(at(1).getTime());
         expect(await a.getRefreshTokenByHash("nope")).toBeNull();
@@ -670,6 +674,18 @@ export function runAdapterConformance(
         await a.revokeRefreshTokensByUser(u.id, at(6));
         expect([await revoked(tFirst), await revoked(t1), await revoked(t2), await revoked(to)]).toEqual([true, true, true, false]);
         expect((await a.getRefreshTokenByHash(t1.tokenHash))!.revokedAt!.getTime()).toBe(at(5).getTime());
+      });
+      it("revokeRefreshTokensByUser with sessionId revokes only that session's tokens of that user", async () => {
+        const u = await user();
+        const other = await user();
+        const sid = id();
+        const mine = await a.createRefreshToken(mkRefresh(u, { sessionId: sid }));
+        const otherSession = await a.createRefreshToken(mkRefresh(u, { sessionId: id() }));
+        const noSession = await a.createRefreshToken(mkRefresh(u));
+        const othersUser = await a.createRefreshToken(mkRefresh(other, { sessionId: sid }));
+        await a.revokeRefreshTokensByUser(u.id, at(5), { sessionId: sid });
+        const revoked = async (x: RefreshToken): Promise<boolean> => (await a.getRefreshTokenByHash(x.tokenHash))!.revokedAt !== null;
+        expect([await revoked(mine), await revoked(otherSession), await revoked(noSession), await revoked(othersUser)]).toEqual([true, false, false, false]);
       });
     });
 

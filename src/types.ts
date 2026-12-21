@@ -102,6 +102,10 @@ export interface RefreshToken {
   amr: AuthMethod[];
   /** When the user originally authenticated (session start); carried into rotated tokens. Null when unknown. */
   authTime: Date | null;
+  /** When the family's first token was issued; carried into rotated tokens. Null on rows written before 0.9. */
+  familyCreatedAt: Date | null;
+  /** The session a first-party family was minted from (http `/token`); signing that session out revokes the family. */
+  sessionId: string | null;
   /** All tokens produced by rotating one original token share a family. */
   familyId: string;
   /** SHA-256 hex of the raw refresh token. */

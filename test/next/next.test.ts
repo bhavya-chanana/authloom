@@ -436,7 +436,7 @@ describe("withAuth", () => {
   });
   it("appends cookie updates when the session was extended", async () => {
     let t = Date.UTC(2026, 0, 1);
-    const s = setup({}, { now: () => new Date(t) });
+    const s = setup({}, { now: () => new Date(t), session: { absoluteTtlSeconds: 90 * 86400 } });
     const { cookie } = await signUp(s.kw);
     t += 2 * 86_400_000;
     const h = s.kw.withAuth(() => new Response("ok"));
@@ -467,7 +467,7 @@ describe("MFA management and step-up", () => {
     expect(enroll).toHaveBeenCalledWith(id, { label: "me" });
     const c = await s.kw.handler(post("/mfa/totp/confirm", cookie, { factorId: "f1", code: "123456" }));
     expect(await j(c)).toEqual({ recoveryCodes: ["r1"] });
-    expect(confirm).toHaveBeenCalledWith(id, "f1", "123456");
+    expect(confirm).toHaveBeenCalledWith(id, "f1", "123456", expect.objectContaining({ keepSessionId: expect.any(String) }));
     expect((await s.kw.handler(post("/mfa/totp/confirm", cookie, { factorId: "f1" }))).status).toBe(400);
     expect(await j(await s.kw.handler(req("/mfa/factors", { cookie })))).toEqual({ factors: [] });
     expect(list).toHaveBeenCalledWith(id);
@@ -479,7 +479,7 @@ describe("MFA management and step-up", () => {
   });
   it("step-up: old sessions get 403 REAUTH_REQUIRED whatever their amr; fresh ones pass", async () => {
     let t = Date.now();
-    const s = setup({}, { now: () => new Date(t) });
+    const s = setup({}, { now: () => new Date(t), session: { absoluteTtlSeconds: 90 * 86400 } });
     const { id } = await user(s);
     vi.spyOn(s.auth.mfa, "enrollTotp").mockResolvedValue({ factorId: "f1", secret: "S", otpauthUrl: "u" });
     vi.spyOn(s.auth.mfa, "removeFactor").mockResolvedValue();
@@ -563,7 +563,7 @@ describe("passkey routes", () => {
     expect((await s.kw.handler(req("/passkeys/pk1", { method: "PATCH", cookie, body: { name: "New" } }))).status).toBe(204);
     expect(rename).toHaveBeenCalledWith(id, "pk1", "New");
     expect((await s.kw.handler(req("/passkeys/pk1", { method: "DELETE", cookie }))).status).toBe(204);
-    expect(remove).toHaveBeenCalledWith(id, "pk1");
+    expect(remove).toHaveBeenCalledWith(id, "pk1", expect.objectContaining({ keepSessionId: expect.any(String) }));
     expect((await s.kw.handler(req("/passkeys/pk1", { method: "DELETE", cookie, headers: { origin: "https://evil.test" } }))).status).toBe(403);
   });
   it("register/remove reject Bearer tokens", async () => {

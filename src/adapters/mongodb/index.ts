@@ -403,6 +403,7 @@ export function mongodbAdapter(opts: MongodbAdapterOptions): DatabaseAdapter {
     async revokeRefreshTokensByUser(userId, revokedAt, o) {
       const filter: Filter<Doc> = { userId, revokedAt: null };
       if (o?.clientId !== undefined) filter.clientId = o.clientId;
+      if (o?.sessionId !== undefined) filter.sessionId = o.sessionId;
       await refreshTokens.updateMany(filter, { $set: { revokedAt: new Date(revokedAt) } });
     },
 

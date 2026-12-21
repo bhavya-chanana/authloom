@@ -2,7 +2,7 @@ import { randomInt } from "node:crypto";
 import type { Mfa, SessionResult, TotpEnrollment } from "../config.js";
 import { AuthloomError } from "../errors.js";
 import type { AuthMethod, MfaFactor, RecoveryCode, RequestContext, User } from "../types.js";
-import type { AuthloomInternals } from "./context.js";
+import { revokeUserCredentials, type AuthloomInternals } from "./context.js";
 import { createSecretBox, type SecretBox } from "./secret-box.js";
 import { base32Decode, base32Encode, generateTotpSecret, otpauthUrl, verifyTotp } from "./totp.js";
 
@@ -100,7 +100,7 @@ export function createMfa(internals: AuthloomInternals, tenantId: string): Mfa {
       };
     },
 
-    async confirmTotp(userId, factorId, code) {
+    async confirmTotp(userId, factorId, code, opts) {
       await getUser(userId);
       const f = await adapter.getMfaFactor(factorId);
       if (!f || f.userId !== userId || f.confirmedAt) throw new AuthloomError("INVALID_REQUEST", "Factor cannot be confirmed");
@@ -112,15 +112,18 @@ export function createMfa(internals: AuthloomInternals, tenantId: string): Mfa {
       await adapter.updateMfaFactor(f.id, { confirmedAt: now });
       await adapter.updateUser(userId, { mfaEnabled: true });
       const recoveryCodes = await issueRecoveryCodes(userId);
+      await revokeUserCredentials(internals, tenantId, userId, opts?.keepSessionId); // sessions from before the factor lack it
       await internals.emit({ type: "mfa.enabled", tenantId, userId });
       return { recoveryCodes };
     },
 
-    async removeFactor(userId, factorId) {
+    async removeFactor(userId, factorId, opts) {
       await getUser(userId);
       const f = await adapter.getMfaFactor(factorId);
       if (!f || f.userId !== userId) throw new AuthloomError("INVALID_REQUEST", "Factor not found");
       await adapter.deleteMfaFactor(f.id);
+      // A removed factor may be an attacker's: end the sessions it could have opened.
+      if (f.confirmedAt) await revokeUserCredentials(internals, tenantId, userId, opts?.keepSessionId);
       const left = (await adapter.listMfaFactors(userId)).filter((x) => x.confirmedAt);
       if (left.length === 0) {
         await adapter.updateUser(userId, { mfaEnabled: false });

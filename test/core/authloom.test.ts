@@ -120,7 +120,7 @@ describe("sign up / in / out", () => {
 
 describe("session lifetime", () => {
   it("slides expiry only after updateAge, and expires", async () => {
-    const s = setup();
+    const s = setup({ session: { absoluteTtlSeconds: 90 * 86400 } }); // the default 30-day absolute end would cap the extension
     const r = await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }));
     const initialExpiry = r.session.expiresAt.getTime();
     s.clock.advance(DAY / 2);

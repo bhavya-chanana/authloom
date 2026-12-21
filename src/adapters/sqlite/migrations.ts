@@ -310,6 +310,13 @@ ALTER TABLE ${t("users")} ADD COLUMN failed_sign_ins INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE ${t("users")} ADD COLUMN sign_in_locked_at INTEGER;
 `,
   },
+  {
+    id: "0007_refresh_token_session",
+    sql: (t) => `
+ALTER TABLE ${t("refresh_tokens")} ADD COLUMN family_created_at INTEGER;
+ALTER TABLE ${t("refresh_tokens")} ADD COLUMN session_id TEXT;
+`,
+  },
 ];
 
 /**

@@ -244,6 +244,7 @@ What each option does and when it is required:
 - `secret` or `kms`: required for MFA, `storeTokens` OAuth, and SSO client secrets. Without them those features throw `CONFIG_ERROR`.
 - `jwt`: required for `issueTokens`, `refresh`, `verifyAccessToken`, the JWKS route and the OIDC provider. Calls that need it throw `CONFIG_ERROR` ("Token mode requires the `jwt` config option").
 - `refreshToken.reuseIntervalSeconds` (default `0`): grace window for multi-tab clients. Presenting an already-rotated refresh token again within this many seconds of its first rotation returns a fresh rotation (a sibling token from the same parent) instead of revoking the family. Applies to `auth.refresh` and the OIDC provider's `refresh_token` grant. Anyone holding the old token can also refresh inside the window, so keep it to a few seconds. `0` is strict RFC 9700: any reuse revokes the family.
+- `session.absoluteTtlSeconds` and `refreshToken.absoluteTtlSeconds` (default 30 days, or the sliding TTL if that is longer): a session or refresh-token family ends this long after it started, however often it is used or rotated; sliding extension stops at that end. The refresh setting also caps the OIDC provider's refresh tokens.
 - `webauthn`: required for passkeys.
 - Each `hooks.send*` is required by the feature that uses it. Calling `magicLinks.request` without `sendMagicLink` throws `CONFIG_ERROR`. A failing `sendVerificationEmail` during sign-up is logged and swallowed so sign-up still succeeds.
 - `kms` (envelope encryption) replaces `secret` for new values. See [section 4](#4-security-checklist-for-production).
@@ -304,7 +305,7 @@ The router `a.router` mounts these routes (paths are relative to where you mount
 | `POST /sign-up` | none | `{ email, password, name? }` → 201 `{ user }` and the session cookie. When verification is required (below): 202 `{ verificationRequired: true }`, no cookie, the same for taken addresses |
 | `POST /sign-in` | none | `{ email, password }` → 200 `{ mfaRequired: false, user }` + cookie, or `{ mfaRequired: true, mfaToken, methods, expiresAt }` and no cookie |
 | `POST /mfa/verify` | `mfaToken` | `{ mfaToken, code }` or `{ mfaToken, recoveryCode }` → cookie |
-| `POST /sign-out`, `POST /sign-out-everywhere` | cookie | clears the cookie; the second revokes every session and refresh token |
+| `POST /sign-out`, `POST /sign-out-everywhere` | cookie | clears the cookie and revokes the refresh tokens minted from that session via `/token`; the second revokes every session and refresh token |
 | `GET /session` | cookie | `{ user, session: { id, expiresAt } }` |
 | `POST /token`, `POST /token/refresh`, `POST /token/revoke`, `GET /.well-known/jwks.json` | cookie / refresh token | JWT mode, see [1.5](#15-sessions-or-jwt) |
 | `POST /email/verify-request`, `POST /email/verify` | cookie (or `{ email }` signed out) / token | [1.6](#16-email-verification-and-password-reset) |
@@ -461,9 +462,9 @@ The HTTP API is the same as the Express one, mounted under `basePath` (`/api/aut
 
 You can use either or both.
 
-**Sessions (cookies).** The browser holds an opaque token; only its SHA-256 hash is stored. Right for server-rendered apps and SPAs on the same site. Sessions slide: 30 days by default, extended when more than a day old. They are individually revocable (`signOut`, `signOutEverywhere`).
+**Sessions (cookies).** The browser holds an opaque token; only its SHA-256 hash is stored. Right for server-rendered apps and SPAs on the same site. Sessions slide: 30 days by default, extended when more than a day old, but never past `session.absoluteTtlSeconds` after sign-in (default 30 days). They are individually revocable (`signOut`, `signOutEverywhere`); `signOut` also revokes the refresh tokens minted from that session via `/token`. Confirming or removing an MFA factor, or removing a passkey, ends the user's other sessions and all their refresh tokens (`keepSessionId` option keeps one session; the HTTP routes keep the caller's).
 
-**JWT access tokens plus refresh tokens.** Right for mobile apps, third-party API clients, and services that verify tokens without calling you. Access tokens last 15 minutes by default and are verified by signature (JWKS). Refresh tokens last 30 days, rotate on every use, and reuse of a used token revokes the whole family (`TOKEN_REUSED`).
+**JWT access tokens plus refresh tokens.** Right for mobile apps, third-party API clients, and services that verify tokens without calling you. Access tokens last 15 minutes by default and are verified by signature (JWKS). Refresh tokens last 30 days, rotate on every use (the family ends at `refreshToken.absoluteTtlSeconds`, default 30 days), and reuse of a used token revokes the whole family (`TOKEN_REUSED`). Access tokens are stateless: after sign-out, disable or reset they stay valid until they expire (15 minutes by default); refresh is refused for disabled users.
 
 Token-only login for a mobile client (no cookie kept on the device):
 

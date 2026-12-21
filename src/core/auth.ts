@@ -3,7 +3,7 @@ import { AdapterConflictError } from "../adapter.js";
 import type { AccessTokenClaims, AuthloomTenant, SignUpResult, TokenPair } from "../config.js";
 import { AuthloomError } from "../errors.js";
 import type { AuthMethod, Json, RequestContext, Session, User, VerificationToken, VerificationTokenType } from "../types.js";
-import { addSeconds, claimRefreshToken, DAY, toPublicUser, type AuthloomInternals } from "./context.js";
+import { absoluteTtl, addSeconds, claimRefreshToken, DAY, revokeUserCredentials, toPublicUser, type AuthloomInternals } from "./context.js";
 import { normalizeEmail, parseEmail } from "./email.js";
 import { applyAutoJoin, assertSignUpAllowed, assertSsoNotRequired, scrubUnverifiedCredentials, ssoConnectionRequiredFor, verificationRequired } from "./org.js";
 import { checkPasswordPolicy, hashPassword, needsRehash, verifyDummy, verifyPassword } from "./password.js";
@@ -17,7 +17,9 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
   const hooks = config.hooks ?? {};
   const sessionTtl = config.session?.ttlSeconds ?? 30 * DAY;
   const sessionUpdateAge = config.session?.updateAgeSeconds ?? DAY;
+  const sessionAbsolute = absoluteTtl(config.session, sessionTtl);
   const refreshTtl = config.refreshToken?.ttlSeconds ?? 30 * DAY;
+  const refreshAbsolute = absoluteTtl(config.refreshToken, refreshTtl);
   const verifyTtl = config.emailVerification?.tokenTtlSeconds ?? DAY;
   const resetTtl = config.passwordReset?.tokenTtlSeconds ?? 3600;
 
@@ -93,27 +95,36 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
     await hooks.sendVerificationEmail!({ tenantId, user: toPublicUser(user), token });
   }
 
-  async function revokeAllCredentials(userId: string, exceptSessionId?: string) {
-    await adapter.deleteSessionsByUser(userId, exceptSessionId);
-    await adapter.revokeRefreshTokensByUser(userId, now());
-  }
+  const revokeAllCredentials = (userId: string, exceptSessionId?: string) => revokeUserCredentials(internals, tenantId, userId, exceptSessionId);
 
   // ── refresh tokens ──
-  async function newRefreshToken(userId: string, familyId: string, parentId: string | null, amr: AuthMethod[], authTime: Date | null) {
+  interface Family {
+    familyId: string;
+    parentId: string | null;
+    amr: AuthMethod[];
+    authTime: Date | null;
+    familyCreatedAt: Date;
+    sessionId: string | null;
+  }
+
+  async function newRefreshToken(userId: string, f: Family) {
     const raw = crypto.randomToken();
     const t = now();
+    const end = addSeconds(f.authTime ?? f.familyCreatedAt, refreshAbsolute);
     const row = await adapter.createRefreshToken({
       id: crypto.generateId(t.getTime()),
       userId,
       tenantId,
       clientId: null,
       scope: null,
-      amr: [...amr],
-      authTime: authTime ? new Date(authTime) : null,
-      familyId,
+      amr: [...f.amr],
+      authTime: f.authTime ? new Date(f.authTime) : null,
+      familyCreatedAt: new Date(f.familyCreatedAt),
+      sessionId: f.sessionId,
+      familyId: f.familyId,
       tokenHash: crypto.sha256Hex(raw),
-      parentId,
-      expiresAt: addSeconds(t, refreshTtl),
+      parentId: f.parentId,
+      expiresAt: new Date(Math.min(addSeconds(t, refreshTtl).getTime(), end.getTime())),
       usedAt: null,
       revokedAt: null,
       createdAt: t,
@@ -121,17 +132,10 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
     return { raw, row };
   }
 
-  async function pair(
-    userId: string,
-    familyId: string,
-    parentId: string | null,
-    amr: AuthMethod[],
-    authTime: Date | null,
-    extra?: Record<string, unknown>,
-  ): Promise<TokenPair> {
+  async function pair(userId: string, f: Family, extra?: Record<string, unknown>): Promise<TokenPair> {
     const svc = await internals.jwtService();
-    const access = await svc.sign(userId, extra, { issuer: internals.issuerFor(tenantId)!, tid: tenantId, amr });
-    const rt = await newRefreshToken(userId, familyId, parentId, amr, authTime);
+    const access = await svc.sign(userId, extra, { issuer: internals.issuerFor(tenantId)!, tid: tenantId, amr: f.amr });
+    const rt = await newRefreshToken(userId, f);
     return {
       accessToken: access.token,
       expiresIn: access.expiresIn,
@@ -287,7 +291,9 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
       const session = await adapter.getSessionByTokenHash(crypto.sha256Hex(sessionToken));
       if (!session || session.tenantId !== tenantId) return null;
       const t = now();
-      if (session.expiresAt.getTime() <= t.getTime()) {
+      const end = addSeconds(session.createdAt, sessionAbsolute).getTime();
+      // min(): a 0.8.0 session may have been extended past the absolute end.
+      if (Math.min(session.expiresAt.getTime(), end) <= t.getTime()) {
         await adapter.deleteSession(session.id);
         return null;
       }
@@ -300,8 +306,8 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
       let current: Session = session;
       let extended = false;
       const lastExtended = session.expiresAt.getTime() - sessionTtl * 1000;
-      if (t.getTime() - lastExtended > sessionUpdateAge * 1000) {
-        const updated = await adapter.updateSession(session.id, { expiresAt: addSeconds(t, sessionTtl), lastUsedAt: t });
+      if (t.getTime() - lastExtended > sessionUpdateAge * 1000 && session.expiresAt.getTime() < end) {
+        const updated = await adapter.updateSession(session.id, { expiresAt: new Date(Math.min(addSeconds(t, sessionTtl).getTime(), end)), lastUsedAt: t });
         if (updated) {
           current = updated;
           extended = true;
@@ -315,6 +321,7 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
       const session = await adapter.getSessionByTokenHash(crypto.sha256Hex(sessionToken));
       if (!session || session.tenantId !== tenantId) return;
       await adapter.deleteSession(session.id);
+      await adapter.revokeRefreshTokensByUser(session.userId, now(), { sessionId: session.id });
       await emit({ type: "user.signed_out", tenantId, userId: session.userId, everywhere: false });
     },
 
@@ -337,7 +344,8 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
       const user = await requireUser(userId);
       if (user.disabledAt) throw new AuthloomError("USER_DISABLED", "Account disabled");
       await assertSsoNotRequired(internals, tenantId, user.email, opts?.amr ?? []);
-      return pair(userId, crypto.generateId(), null, opts?.amr ?? [], opts?.authTime ?? null, extraClaims);
+      const f = { familyId: crypto.generateId(), parentId: null, amr: opts?.amr ?? [], authTime: opts?.authTime ?? null, familyCreatedAt: now(), sessionId: opts?.sessionId ?? null };
+      return pair(userId, f, extraClaims);
     },
 
     async refresh(refreshToken) {
@@ -348,6 +356,11 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
       if (!row || row.tenantId !== tenantId || row.clientId !== null) throw new AuthloomError("INVALID_TOKEN", "Invalid refresh token");
       if (row.revokedAt) throw new AuthloomError("INVALID_TOKEN", "Refresh token revoked");
       if (row.expiresAt.getTime() <= now().getTime()) throw new AuthloomError("TOKEN_EXPIRED", "Refresh token expired");
+      // A 0.8.0 row has no familyCreatedAt: its own createdAt starts the family, so it cannot be rotated forever.
+      const familyCreatedAt = row.familyCreatedAt ?? row.createdAt;
+      if (addSeconds(row.authTime ?? familyCreatedAt, refreshAbsolute).getTime() <= now().getTime()) {
+        throw new AuthloomError("TOKEN_EXPIRED", "Refresh token expired");
+      }
       const reuse = async (): Promise<never> => {
         await adapter.revokeRefreshTokenFamily(row.familyId, now());
         await emit({ type: "token.reuse_detected", tenantId, userId: row.userId, familyId: row.familyId });
@@ -362,7 +375,7 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
         await adapter.revokeRefreshTokenFamily(row.familyId, now());
         throw new AuthloomError("SSO_REQUIRED", "Single sign-on is required for this email address", { connectionId });
       }
-      const result = await pair(row.userId, row.familyId, row.id, row.amr, row.authTime);
+      const result = await pair(row.userId, { familyId: row.familyId, parentId: row.id, amr: row.amr, authTime: row.authTime, familyCreatedAt, sessionId: row.sessionId });
       // Close the rotation race: if a concurrent reuse revoked the family while we were
       // issuing the child, the child must not survive.
       const after = await adapter.getRefreshTokenByHash(row.tokenHash);

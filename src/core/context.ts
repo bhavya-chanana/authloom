@@ -31,6 +31,18 @@ export const isValidTenantId = (id: unknown): id is string => typeof id === "str
 
 export const addSeconds = (d: Date, s: number): Date => new Date(d.getTime() + s * 1000);
 
+/** Absolute lifetime of a session or refresh family: the configured value, else 30 days or the sliding TTL if longer. */
+export const absoluteTtl = (o: { absoluteTtlSeconds?: number } | undefined, ttl: number): number => o?.absoluteTtlSeconds ?? Math.max(30 * DAY, ttl);
+
+/** Ends a user's sessions (except one), refresh tokens and pending MFA / magic-link sign-ins. */
+export async function revokeUserCredentials(internals: AuthloomInternals, tenantId: string, userId: string, exceptSessionId?: string): Promise<void> {
+  const { adapter } = internals;
+  await adapter.deleteSessionsByUser(userId, exceptSessionId);
+  await adapter.revokeRefreshTokensByUser(userId, internals.now());
+  await adapter.deleteVerificationTokens(tenantId, userId, "mfa_pending");
+  await adapter.deleteVerificationTokens(tenantId, userId, "magic_link");
+}
+
 /**
  * Claim a refresh token for rotation. Returns false when the presentation is reuse and the family must be revoked.
  * The first presentation wins the adapter's atomic markRefreshTokenUsed. A later one (a sequential repeat, or the loser
@@ -99,6 +111,7 @@ export function createInternals(config: AuthloomConfig): AuthloomInternals {
     throw new AuthloomError("CONFIG_ERROR", `Invalid defaultTenantId "${String(defaultTenantId)}"`);
   }
   const sessionTtl = config.session?.ttlSeconds ?? 30 * DAY;
+  const firstSessionTtl = Math.min(sessionTtl, absoluteTtl(config.session, sessionTtl));
   const pendingTtl = config.mfa?.pendingTtlSeconds ?? 300;
 
   // JWT: lazy so createAuthloom stays synchronous and misconfiguration surfaces on use.
@@ -249,7 +262,7 @@ export function createInternals(config: AuthloomConfig): AuthloomInternals {
         tenantId,
         tokenHash: sha256Hex(sessionToken),
         amr: [...amr],
-        expiresAt: addSeconds(t, sessionTtl),
+        expiresAt: addSeconds(t, firstSessionTtl),
         lastUsedAt: t,
         ip: ctx.ip ?? null,
         userAgent: ctx.userAgent ?? null,

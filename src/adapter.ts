@@ -95,8 +95,8 @@ export interface DatabaseAdapter {
   markRefreshTokenUsed(id: string, usedAt: Date): Promise<RefreshToken | null>;
   /** Revoke every not-yet-revoked token in a family. */
   revokeRefreshTokenFamily(familyId: string, revokedAt: Date): Promise<void>;
-  /** Revoke every not-yet-revoked token of a user; with clientId, only that client's tokens. */
-  revokeRefreshTokensByUser(userId: string, revokedAt: Date, opts?: { clientId?: string }): Promise<void>;
+  /** Revoke every not-yet-revoked token of a user; with clientId / sessionId, only that client's / session's tokens. */
+  revokeRefreshTokensByUser(userId: string, revokedAt: Date, opts?: { clientId?: string; sessionId?: string }): Promise<void>;
 
   // ── verification tokens ─────────────────────────────────
   createVerificationToken(token: VerificationToken): Promise<VerificationToken>;

@@ -103,7 +103,7 @@ describe("magic links", () => {
     expect(s.magic).toHaveLength(1);
     await s.auth.magicLinks.request("a@b.co");
     await s.auth.disableUser(u.id);
-    expect(await code(s.auth.magicLinks.verify(s.magic[1]!.token))).toBe("USER_DISABLED");
+    expect(await code(s.auth.magicLinks.verify(s.magic[1]!.token))).toBe("INVALID_TOKEN"); // disabling now deletes pending links
     await s.auth.magicLinks.request("a@b.co"); // disabled: silently nothing
     expect(s.magic).toHaveLength(2);
   });
