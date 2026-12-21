@@ -16,19 +16,26 @@ export const DEFAULT_LIMITS: Record<RateLimitAction, RateLimitWindow> = {
   discover: { limit: 30, windowSeconds: 60 },
 };
 
-/** Fixed-window in-memory limiter. Single-process only. */
-export function memoryRateLimiter(now: () => Date = () => new Date()): RateLimiter {
+/**
+ * Fixed-window in-memory limiter. Single-process only. Expired windows are swept at most every 10 s, and past
+ * `maxKeys` the oldest window is evicted (Map order is insertion order), so memory and CPU stay bounded.
+ */
+export function memoryRateLimiter(now: () => Date = () => new Date(), maxKeys = 100_000): RateLimiter {
   const buckets = new Map<string, { count: number; resetAt: number }>();
+  let nextSweep = 0;
   return {
     async consume(key, { limit, windowSeconds }) {
       const t = now().getTime();
-      if (buckets.size > 10_000) {
+      if (t >= nextSweep) {
+        nextSweep = t + 10_000;
         for (const [k, b] of buckets) if (b.resetAt <= t) buckets.delete(k);
       }
       let b = buckets.get(key);
       if (!b || b.resetAt <= t) {
         b = { count: 0, resetAt: t + windowSeconds * 1000 };
+        buckets.delete(key); // re-insert at the end: eviction order follows window start
         buckets.set(key, b);
+        if (buckets.size > maxKeys) buckets.delete(buckets.keys().next().value!);
       }
       if (b.count >= limit) {
         return { allowed: false, retryAfterSeconds: Math.max(1, Math.ceil((b.resetAt - t) / 1000)) };
