@@ -160,6 +160,13 @@ function htmlPage(status: number, title: string, message: string): HttpResult {
   });
 }
 
+/** A page with one button that POSTs to `action` (same origin). */
+function confirmPage(title: string, message: string, action: string, button: string): HttpResult {
+  const r = htmlPage(200, title, message);
+  r.html = r.html!.replace("</body>", `<form method="post" action="${esc(action)}"><button type="submit">${esc(button)}</button></form></body>`);
+  return r;
+}
+
 function strParams(o: Record<string, unknown>): Record<string, string | undefined> {
   const out: Record<string, string | undefined> = {};
   for (const [k, v] of Object.entries(o)) {
@@ -195,7 +202,8 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
     throw new AuthloomError("CONFIG_ERROR", "authloom: `secret` must be at least 32 characters");
   }
   const secret = options.secret;
-  const ck = resolveCookieConfig(options.cookie, process.env.NODE_ENV === "production");
+  // Fail closed: Secure unless NODE_ENV says development or test (browsers accept Secure cookies on http://localhost).
+  const ck = resolveCookieConfig(options.cookie, !["development", "test"].includes(process.env.NODE_ENV ?? ""));
   const allowedOrigins = new Set((options.allowedOrigins ?? []).map((o) => o.replace(/\/$/, "")));
   const oauthOpt = options.oauth;
   const provider = options.provider;
@@ -680,17 +688,29 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
     post("/oauth2/revoke", async (c) => fromEndpoint(await pt(c).revoke(epReqIp(c, strParams(bodyOf(c))))), oauthEp);
     post("/oauth2/introspect", async (c) => fromEndpoint(await pt(c).introspect(epReqIp(c, strParams(bodyOf(c))))), oauthEp);
 
+    const signedOut = (url: string | null): HttpResult => (url ? redirect(url) : htmlPage(200, "Signed out", "You have been signed out."));
     get("/oauth2/logout", async (c) => {
       const r = await pt(c).endSession(epReq(c, queryParams(c.query)));
-      if (r.signOutUserId) {
-        const token = sessionToken(c.req);
-        const cur = token ? await c.auth.validateSession(token) : null;
-        if (token && cur && cur.user.id === r.signOutUserId) {
-          await c.auth.signOut(token);
-          clearSession(c.cookies);
-        }
+      const token = sessionToken(c.req);
+      const cur = token ? await c.auth.validateSession(token) : null;
+      if (!token || !cur) return signedOut(r.url);
+      if (r.signOutUserId === cur.user.id) {
+        await c.auth.signOut(token);
+        clearSession(c.cookies);
+        return signedOut(r.url);
       }
-      return r.url ? redirect(r.url) : htmlPage(200, "Signed out", "You have been signed out.");
+      // No id_token_hint for this session: a third party may have sent the user here, so ask (OIDC RP-Initiated Logout 1.0, section 2).
+      const u = new URL(c.req.url);
+      return confirmPage("Sign out?", "An application asked to sign you out. Do you want to sign out?", `${u.pathname}${u.search}`, "Sign out");
+    }, P);
+    // The confirmation form posts here; the Origin check applies, so another site cannot submit it.
+    post("/oauth2/logout", async (c) => {
+      const token = sessionToken(c.req);
+      if (token) {
+        await c.auth.signOut(token);
+        clearSession(c.cookies);
+      }
+      return signedOut((await pt(c).endSession(epReq(c, queryParams(c.query)))).url);
     }, P);
 
     // Helpers for your consent page.
@@ -782,7 +802,8 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
       return r;
     };
     try {
-      if (!m.route.csrfExempt && !bearerToken(req.header("authorization"))) csrf(req);
+      // A Bearer request skips the Origin check only when it carries no session cookie: the cookie is what CSRF abuses.
+      if (!m.route.csrfExempt && (!bearerToken(req.header("authorization")) || sessionToken(req))) csrf(req);
       const urlTenant = m.urlTenant;
       const tenantId = urlTenant ? undefined : tenantOf() || undefined;
       const c: Ctx = {

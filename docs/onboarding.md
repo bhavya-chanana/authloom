@@ -316,7 +316,7 @@ The router `a.router` mounts these routes (paths are relative to where you mount
 | `GET /sso/:connectionId`, `GET /sso/:connectionId/callback` | none | [section 3](#3-b2b-and-multi-tenant) |
 | `POST /invitations/accept`, `POST /discover` | none | [section 3](#3-b2b-and-multi-tenant) |
 
-Cookies: `__Host-authloom.session` when Secure (the default when `NODE_ENV=production`), plain `authloom.session` otherwise. `HttpOnly`, `SameSite=Lax`, 30-day sliding expiry (extended when older than a day). Override with the `cookie` option (`name`, `secure`, `sameSite`, `domain`, `path`).
+Cookies: `__Host-authloom.session` when Secure (the default unless `NODE_ENV` is `development` or `test`; an unset `NODE_ENV` counts as production), plain `authloom.session` otherwise. `HttpOnly`, `SameSite=Lax`, 30-day sliding expiry (extended when older than a day). Override with the `cookie` option (`name`, `secure`, `sameSite`, `domain`, `path`).
 
 A small typed fetch helper for your frontend. Every browser sample below uses it.
 
@@ -399,6 +399,7 @@ export const authHttp = authloomNext(auth, {
   basePath: "/api/auth", // where the catch-all route below is mounted (this is the default)
   oauthRedirect: { success: "/", failure: "/login?error=oauth" },
   // Fetch requests carry no client IP. Give it from a header your platform sets and you trust (section 4).
+  // Without it per-IP rate limits are off (sign-up has no other limit), and authloomNext logs a warning.
   ip: (req) => req.headers.get("x-real-ip"),
 });
 ```
@@ -1258,7 +1259,7 @@ export async function POST(req: Request) {
 }
 ```
 
-With a valid `id_token_hint` the router signs the user out of the login service and redirects. authloom's own OIDC client does not keep the ID token, so this request has no hint: the `/oauth2/logout` handlers added in front of the router in [2.1](#21-provider-setup) show a confirmation page, and the user's click signs them out of the login service. Without those handlers the router would redirect without ending the login service's session, and the next sign-in would go straight through. The redirect only goes to a `post_logout_redirect_uri` registered on the client.
+With a valid `id_token_hint` the router signs the user out of the login service and redirects. authloom's own OIDC client does not keep the ID token, so this request has no hint: the `/oauth2/logout` handlers added in front of the router in [2.1](#21-provider-setup) show a confirmation page, and the user's click signs them out of the login service. Without those handlers the router would redirect without ending the login service's session, and the next sign-in would go straight through. The redirect only goes to a `post_logout_redirect_uri` registered on the client. The Express and Next integrations (`authloomExpress`, `authloomNext` with `provider`) do the same out of the box: without a hint that matches the signed-in user, `GET /oauth2/logout` shows a "Sign out?" page whose button posts to `POST /oauth2/logout`.
 
 ### 2.6 One login service, several brands (optional)
 
@@ -1745,7 +1746,7 @@ export const devKms = (secret: string): KeyManagementProvider => localKms(secret
 
 **Transport, cookies and CSRF**
 
-- [ ] The app is served over HTTPS only, with HSTS at your proxy. Cookies are `Secure` and `__Host-` prefixed when `NODE_ENV=production` (or `cookie.secure: true`). Do not set `cookie.domain` unless you must share a session across subdomains.
+- [ ] The app is served over HTTPS only, with HSTS at your proxy. Cookies are `Secure` and `__Host-` prefixed unless `NODE_ENV` is `development` or `test` (or `cookie.secure: false`). Do not set `cookie.domain` unless you must share a session across subdomains.
 - [ ] Session cookies are `HttpOnly` and `SameSite=Lax` (use `cookie: { sameSite: "strict" }` if your flows allow it).
 - [ ] CSRF: state-changing requests with a cookie session must carry an `Origin` that is your own origin or one in `allowedOrigins`; Bearer-authenticated requests are exempt, and requests with no `Origin` header (curl, server-to-server) pass. Browsers always send `Origin` on cross-site POSTs, so this plus `SameSite=Lax` is defence in depth. For high-risk forms add your own CSRF token (`examples/auth-server/src/http.ts` has a double-submit implementation). `requireAuth` applies the same check to your own routes.
 - [ ] Cross-origin SPAs: add the frontend origin to `allowedOrigins`, set your own CORS policy (authloom does not set CORS headers except on OIDC token, userinfo, JWKS and discovery endpoints), and fetch with `credentials: "include"`.
