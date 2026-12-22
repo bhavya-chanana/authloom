@@ -72,7 +72,6 @@ export async function createServices(config: Config, overrides: ServiceOverrides
     sso: { allowInsecureRequests: config.issuer.startsWith("http://"), allowPrivateNetwork: config.issuer.startsWith("http://") },
     ...(dns ? { dns } : {}),
     hooks: overrides.hooks ?? {
-      // Organizations only: the B2C tenant has no email flows in this sample.
       sendInvitation: async ({ tenantId, invitation, token }) => {
         await outbox.send({
           kind: "invitation",
@@ -82,11 +81,12 @@ export async function createServices(config: Config, overrides: ServiceOverrides
           link: link(tenantId, "/invitations/accept", token),
         });
       },
+      // Every tenant: an unconfirmed address cannot turn on two-step verification.
       sendVerificationEmail: async ({ tenantId, user, token }) => {
-        if (tenantId === DEFAULT_TENANT) return;
         await outbox.send({ kind: "verification", tenantId, to: user.email, subject: "Confirm your email address", link: link(tenantId, "/verify-email", token) });
       },
       // Also how someone whose unconfirmed account was reset by accepting an invitation gets a password.
+      // Organizations only: the B2C tenant has no password-reset pages in this sample.
       sendPasswordResetEmail: async ({ tenantId, user, token }) => {
         if (tenantId === DEFAULT_TENANT) return;
         await outbox.send({ kind: "password-reset", tenantId, to: user.email, subject: "Set a new password", link: link(tenantId, "/reset-password", token) });

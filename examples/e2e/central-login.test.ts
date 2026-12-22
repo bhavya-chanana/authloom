@@ -2,6 +2,7 @@ import { createHash, createHmac, randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Browser, hiddenFields, href, textOf } from "./support/browser.js";
 import type { Page } from "./support/browser.js";
+import { outboxLink } from "./support/outbox.js";
 import { startStack } from "./support/servers.js";
 import type { Stack } from "./support/servers.js";
 
@@ -204,6 +205,12 @@ describe("two-step verification on the auth server", () => {
     const home = await signUp(b, await b.get(`${stack.idp}/sign-in`), user);
     expect(home.url.pathname).toBe("/");
     expect(home.text).toContain(user.email);
+    // The email has to be confirmed first: the page offers the link again, and opening it keeps this browser signed in.
+    const locked = await b.get(`${stack.idp}/account`);
+    expect(locked.text).toContain("Confirm your email address first");
+    expect((await b.submit(locked)).text).toContain("We sent you a confirmation link");
+    const confirmed = await b.submit(await b.get(outboxLink(stack.outboxDir, "verification", user.email)));
+    expect(confirmed.text).toContain("Your email address is confirmed");
     const account = await b.get(`${stack.idp}/account`);
     const setup = await b.submit(account);
     secret = /Key: <code>([A-Z2-7]+)<\/code>/.exec(setup.text)![1]!;

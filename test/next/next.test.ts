@@ -319,7 +319,9 @@ describe("OAuth client routes", () => {
     const none = await kw.handler(req("/oauth/fake/callback?code=c"));
     expect(none.headers.get("location")).toBe("/login?error=OAUTH_ERROR");
     const [name, val] = [state.split("=")[0]!, decodeURIComponent(state.slice(state.indexOf("=") + 1))];
-    const tampered = `${name}=${encodeURIComponent(val.slice(0, -2) + "xx")}`;
+    // Change the first character of the signature: the last ones hold few bits, so a fixed ending can be the real one by chance.
+    const sig = val.indexOf(".") + 1;
+    const tampered = `${name}=${encodeURIComponent(val.slice(0, sig) + (val[sig] === "A" ? "B" : "A") + val.slice(sig + 1))}`;
     expect((await kw.handler(req("/oauth/fake/callback?code=c", { cookie: tampered }))).headers.get("location")).toBe("/login?error=OAUTH_ERROR");
     const err = await kw.handler(req("/oauth/fake/callback?error=denied", { cookie: state }));
     expect(err.headers.get("location")).not.toContain("secret");
