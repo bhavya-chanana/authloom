@@ -28,7 +28,7 @@ export interface ResourceServerOptions {
    * do not declare are dropped, and an empty result is a configuration error.
    */
   algorithms?: string[];
-  /** Allowed clock skew in seconds. Default 30. */
+  /** Allowed clock skew in seconds. Default 30, at most 300. */
   clockToleranceSeconds?: number;
   /**
    * Also accept authloom's own first-party access tokens (header typ `JWT`, from `auth.issueTokens`).
@@ -151,7 +151,8 @@ export function createResourceServer(options: ResourceServerOptions): ResourceSe
   const audience = checkStringList(options.audience, "audience");
   if ((options.jwks === undefined) === (options.jwksUri === undefined)) throw cfgError("give exactly one of `jwks` and `jwksUri`");
   const tolerance = options.clockToleranceSeconds ?? 30;
-  if (typeof tolerance !== "number" || !(tolerance >= 0)) throw cfgError("`clockToleranceSeconds` must be a number >= 0");
+  // RFC 8725 3.10: a small leeway, a few minutes at most.
+  if (typeof tolerance !== "number" || !(tolerance >= 0 && tolerance <= 300)) throw cfgError("`clockToleranceSeconds` must be a number from 0 to 300");
   const firstParty = options.acceptFirstPartyTokens !== false;
   const now = options.now ?? (() => new Date());
 
