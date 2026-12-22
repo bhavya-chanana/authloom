@@ -439,8 +439,8 @@ export interface InvitationCreateInput {
   expiresInSeconds?: number;
 }
 
-/** What `invitations.accept` returns: the new user's session (or an MFA challenge) plus whether the user was created. */
-/** Only a user this accept creates gets a session. Any existing account (verified or not) joins the tenant with `signInRequired` and no session: an invitation link is not a sign-in link. A `password` sent for an existing account is ignored; a scrubbed unverified account signs in later through a magic link or a password reset. */
+/** What `invitations.accept` returns: the session (or an MFA challenge for an existing user with MFA on) plus whether the user was created. */
+/** An existing, already verified user who accepts joins the tenant but gets no session (`signInRequired`): an invitation link is not a sign-in link. */
 export type AcceptInvitationResult =
   | (SignInResult & { user: PublicUser; created: boolean; signInRequired?: false })
   | { signInRequired: true; mfaRequired: false; user: PublicUser; created: false };

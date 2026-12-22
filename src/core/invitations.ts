@@ -168,10 +168,10 @@ export function createInvitations(internals: AuthloomInternals, tenantId: string
 
       let existing = await adapter.getUserByEmail(tenantId, peek.email);
       if (existing?.disabledAt) throw new AuthloomError("USER_DISABLED", "Account disabled");
-      // A password is only for the account this accept creates: setting one on an existing account (verified or not) would
-      // turn the link into a sign-in link. Checked before consuming so a weak password does not burn the single-use token.
+      // A verified existing user keeps their password, so one is only checked (and hashed) when it will be used.
+      // Done before consuming so a weak password does not burn the single-use token.
       let passwordHash: string | undefined;
-      if (password !== undefined && !existing) {
+      if (password !== undefined && !existing?.emailVerifiedAt) {
         await checkPasswordPolicy(password, config.password, { email: peek.email });
         passwordHash = await hashPassword(password);
       }
@@ -215,7 +215,7 @@ export function createInvitations(internals: AuthloomInternals, tenantId: string
         if (user.disabledAt) throw new AuthloomError("USER_DISABLED", "Account disabled");
         if (!user.emailVerifiedAt) {
           await scrubUnverifiedCredentials(internals, user.id);
-          user = (await adapter.updateUser(user.id, { emailVerifiedAt: t, passwordHash: null, mfaEnabled: false, failedSignIns: 0, signInLockedAt: null, updatedAt: t })) ?? user;
+          user = (await adapter.updateUser(user.id, { emailVerifiedAt: t, passwordHash: passwordHash ?? null, mfaEnabled: false, updatedAt: t })) ?? user;
           verifiedNow = true;
           await emit({ type: "user.email_verified", tenantId, userId: user.id });
         }
@@ -231,8 +231,8 @@ export function createInvitations(internals: AuthloomInternals, tenantId: string
       await adapter.setInvitationAcceptedUser(row.id, user.id);
       await emit({ type: "invitation.accepted", tenantId, invitationId: row.id, userId: user.id, created });
 
-      // Only a user this accept created gets a session: a (long-lived) invitation link must not double as a sign-in link into an existing account.
-      if (!created) return { signInRequired: true, mfaRequired: false, user: toPublicUser(user), created: false };
+      // An existing verified user keeps their own credentials: an invitation link must not double as a sign-in link.
+      if (!created && !verifiedNow) return { signInRequired: true, mfaRequired: false, user: toPublicUser(user), created: false };
       const result = await internals.completeSignIn(tenantId, user.id, ["email"], ctx);
       return { ...result, user: toPublicUser(user), created };
     },

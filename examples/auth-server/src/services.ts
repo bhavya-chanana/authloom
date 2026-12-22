@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { createAuthloom } from "authloom";
 import pg from "pg";
 import { Redis } from "ioredis";
@@ -49,8 +50,6 @@ export async function createServices(config: Config, overrides: ServiceOverrides
     adapter = memoryAdapter();
   } else {
     mkdirSync(dirname(config.database), { recursive: true });
-    // Loaded only when used: Node 20 has no node:sqlite, and Postgres and in-memory setups do not need it.
-    const { DatabaseSync } = await import("node:sqlite");
     adapter = sqliteAdapter({ database: new DatabaseSync(config.database) });
   }
   await adapter.migrate?.();
@@ -86,14 +85,7 @@ export async function createServices(config: Config, overrides: ServiceOverrides
         if (tenantId === DEFAULT_TENANT) return;
         await outbox.send({ kind: "verification", tenantId, to: user.email, subject: "Confirm your email address", link: link(tenantId, "/verify-email", token) });
       },
-      // Also how someone whose unconfirmed account was reset by accepting an invitation gets a password.
-      sendPasswordResetEmail: async ({ tenantId, user, token }) => {
-        if (tenantId === DEFAULT_TENANT) return;
-        await outbox.send({ kind: "password-reset", tenantId, to: user.email, subject: "Set a new password", link: link(tenantId, "/reset-password", token) });
-      },
     },
-    // The reset hook would switch the default to "reset" (wrong guesses lock the account until a reset): keep plain rate limits.
-    signIn: { onMaxAttempts: "none" },
   });
 
   const provider = createProvider(auth, {

@@ -306,7 +306,7 @@ describe("invitations.accept: existing user", () => {
     const { acme, invites, events } = await withTenant();
     const u = (await signUpOk(acme.signUp({ email: "me@acme.com", password: PW }))).user;
     await acme.invitations.create({ email: "me@acme.com", roles: ["member"] });
-    const r = await acme.invitations.accept(invites[0]!.token, { password: "another long password", name: "Ignored" });
+    const r = session(await acme.invitations.accept(invites[0]!.token, { password: "another long password", name: "Ignored" }));
     expect(r.created).toBe(false);
     expect(r.user.id).toBe(u.id);
     expect(r.user.emailVerifiedAt).toBeInstanceOf(Date);
@@ -333,13 +333,13 @@ describe("invitations.accept: existing user", () => {
     const attacker = await signUpOk(acme.signUp({ email: "victim@acme.com", password: "attacker password 1" }));
     await adapter.updateUser(attacker.user.id, { mfaEnabled: true });
     await acme.invitations.create({ email: "victim@acme.com", roles: ["member"] });
-    const r = await acme.invitations.accept(invites[0]!.token);
-    expect(r).toMatchObject({ signInRequired: true, created: false });
+    const r = session(await acme.invitations.accept(invites[0]!.token));
+    expect(r.created).toBe(false);
     expect(r.user.id).toBe(attacker.user.id);
     expect(r.user.mfaEnabled).toBe(false);
     expect(await code(acme.signIn({ email: "victim@acme.com", password: "attacker password 1" }))).toBe("INVALID_CREDENTIALS");
     expect(await acme.validateSession(attacker.sessionToken)).toBeNull();
-    expect(await adapter.listSessionsByUser(attacker.user.id)).toEqual([]);
+    expect(await acme.validateSession(r.sessionToken)).not.toBeNull();
     expect((await adapter.getUserById(r.user.id))!.passwordHash).toBeNull();
   });
 
@@ -360,7 +360,8 @@ describe("invitations.accept: existing user", () => {
     expect(await code(acme.signIn({ email: "victim@acme.com", password: "attacker password 1" }))).toBe("INVALID_CREDENTIALS");
     adapter.createSession = create;
     const left = await adapter.listSessionsByUser(attacker.user.id);
-    expect(left).toEqual([]); // the acceptance creates none and the racing sign-in's is revoked
+    expect(left).toHaveLength(1); // only the one the acceptance itself created
+    expect(left[0]!.amr).toEqual(["email"]);
   });
 
   it("removes OAuth identities the unverified registrant linked before acceptance", async () => {
@@ -418,16 +419,13 @@ describe("invitations.accept: existing user", () => {
     expect((await adapter.getAuthorizationCode("h1"))!.usedAt).not.toBeNull();
   });
 
-  it("an unverified existing user gets no password from the link and signs in after a reset", async () => {
-    const { acme, invites, mails } = await withTenant();
+  it("an unverified existing user may set a password at acceptance", async () => {
+    const { acme, invites } = await withTenant();
     await signUpOk(acme.signUp({ email: "u@acme.com", password: "attacker password 1" }));
     await acme.invitations.create({ email: "u@acme.com" });
     await acme.invitations.accept(invites[0]!.token, { password: PW });
     expect(await code(acme.signIn({ email: "u@acme.com", password: "attacker password 1" }))).toBe("INVALID_CREDENTIALS");
-    expect(await code(acme.signIn({ email: "u@acme.com", password: PW }))).toBe("INVALID_CREDENTIALS");
-    await acme.requestPasswordReset("u@acme.com");
-    await acme.resetPassword(mails.at(-1)!.token, "a password I chose 1");
-    expect(await code(acme.signIn({ email: "u@acme.com", password: "a password I chose 1" }))).toBe("ok");
+    expect(await code(acme.signIn({ email: "u@acme.com", password: PW }))).toBe("ok");
   });
 
   it("rejects a disabled user without consuming the invitation", async () => {
@@ -440,49 +438,6 @@ describe("invitations.accept: existing user", () => {
     expect((await acme.invitations.list())[0]!.status).toBe("pending");
     await acme.enableUser(u.id);
     expect(await code(acme.invitations.accept(invites[0]!.token))).toBe("ok");
-  });
-
-  it("an existing unverified user joins and is asked to sign in: no session, and a password sent along is ignored", async () => {
-    const { acme, adapter, invites } = await withTenant();
-    const a = (await signUpOk(acme.signUp({ email: "a@acme.com", password: "attacker password 1" }))).user;
-    const b = (await signUpOk(acme.signUp({ email: "b@acme.com", password: "attacker password 1" }))).user;
-    await acme.invitations.create({ email: "a@acme.com", roles: ["member"] });
-    await acme.invitations.create({ email: "b@acme.com", roles: ["member"] });
-    for (const [u, opts] of [[a, undefined], [b, { password: PW }]] as const) {
-      const r = await acme.invitations.accept(invites.find((i) => i.invitation.email === u.email)!.token, opts);
-      expect(r).toMatchObject({ signInRequired: true, mfaRequired: false, created: false, user: { id: u.id } });
-      expect(r).not.toHaveProperty("sessionToken");
-      expect(r).not.toHaveProperty("mfaToken");
-      expect(await acme.rbac.getUserRoles(u.id)).toEqual(["member"]);
-      expect((await adapter.getUserById(u.id))!.emailVerifiedAt).toBeInstanceOf(Date);
-      expect(await adapter.listSessionsByUser(u.id)).toEqual([]);
-    }
-    // The holder of the link must not be able to choose a password for an account that already existed.
-    expect((await adapter.getUserById(b.id))!.passwordHash).toBeNull();
-    expect(await code(acme.signIn({ email: "b@acme.com", password: PW }))).toBe("INVALID_CREDENTIALS");
-  });
-
-  it("a user who registers while the invitation is being accepted does not get the password sent with it", async () => {
-    const { acme, adapter, invites } = await withTenant();
-    await acme.invitations.create({ email: "race@acme.com" });
-    const consume = adapter.consumeInvitation.bind(adapter);
-    adapter.consumeInvitation = async (...a) => {
-      await signUpOk(acme.signUp({ email: "race@acme.com", password: "registrant password 1" }));
-      return consume(...a);
-    };
-    expect(await acme.invitations.accept(invites[0]!.token, { password: PW })).toMatchObject({ signInRequired: true, created: false });
-    expect(await code(acme.signIn({ email: "race@acme.com", password: PW }))).toBe("INVALID_CREDENTIALS");
-  });
-
-  it("accepting clears a sign-in lock left on the unverified account", async () => {
-    const { acme, adapter, invites } = await withTenant();
-    const u = (await signUpOk(acme.signUp({ email: "l@acme.com", password: PW }))).user;
-    await adapter.updateUser(u.id, { failedSignIns: 12, signInLockedAt: new Date() });
-    await acme.invitations.create({ email: "l@acme.com" });
-    await acme.invitations.accept(invites[0]!.token);
-    expect(await adapter.getUserById(u.id)).toMatchObject({ failedSignIns: 0, signInLockedAt: null });
-    await acme.setPassword(u.id, "a brand new password 1");
-    expect((await ok(acme.signIn({ email: "l@acme.com", password: "a brand new password 1" }))).user.id).toBe(u.id);
   });
 
   it("an existing verified user joins and is asked to sign in: no session, no MFA challenge", async () => {

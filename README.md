@@ -108,8 +108,7 @@ await acme.invitations.list({ status: "pending" });
 await acme.invitations.resend(id); // new token and expiry, the old token stops working
 await acme.invitations.revoke(id);
 // Single use and atomic. Creates a user with a verified email, or adds the roles to the existing one.
-// Only a newly created user gets a session. Any existing account (verified or not) joins and gets { signInRequired: true }: an invitation link is not a sign-in link.
-// `password` only applies to a user this creates. A scrubbed unverified account signs in afterwards through a magic link or a password reset.
+// An existing verified user joins and gets { signInRequired: true } with no session: an invitation link is not a sign-in link.
 const result = await acme.invitations.accept(token, { password, name });
 
 // Settings. signUpPolicy: "open" (default) | "invite-only" | "domain"

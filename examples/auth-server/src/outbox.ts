@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export interface Mail {
-  kind: "invitation" | "verification" | "password-reset";
+  kind: "invitation" | "verification";
   tenantId: string;
   to: string;
   subject: string;

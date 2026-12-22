@@ -78,34 +78,6 @@ export function ssoInvitationPage(c: Form & { token: string; name: string }): st
 </form>`);
 }
 
-/** An existing account joined: the invitation does not sign it in. Someone who never confirmed their address has no password now. */
-export function joinedPage(c: Base): string {
-  return layout(c.company, "Invitation accepted", `<p>You already had an account, and it is now part of ${esc(c.company)}. Sign in to continue.</p>
-<p><a href="${c.base}/sign-in">Sign in</a></p>
-<p class="muted">Never confirmed your email, or no password? <a href="${c.base}/forgot-password">Set a new password</a></p>`);
-}
-
-export function forgotPasswordPage(c: Form): string {
-  return layout(c.company, "Set a new password", `${errorBox(c.error)}
-<p>Enter your email address and we send you a link to set a new password.</p>
-<form method="post" action="${c.base}/forgot-password">
-  ${hidden("_csrf", c.csrf)}
-  <label for="email">Email</label>
-  <input id="email" name="email" type="email" autocomplete="username" required>
-  <button type="submit">Send the link</button>
-</form>`);
-}
-
-export function resetPasswordPage(c: Form & { token: string }): string {
-  return layout(c.company, "Set a new password", `${errorBox(c.error)}
-<form method="post" action="${c.base}/reset-password">
-  ${hidden("_csrf", c.csrf)}${hidden("token", c.token)}
-  <label for="password">New password (at least 8 characters)</label>
-  <input id="password" name="password" type="password" autocomplete="new-password" minlength="8" required>
-  <button type="submit">Set password</button>
-</form>`);
-}
-
 export function verifyEmailPage(c: Form & { token: string }): string {
   return layout(c.company, "Confirm your email", `${errorBox(c.error)}
 <form method="post" action="${c.base}/verify-email">
