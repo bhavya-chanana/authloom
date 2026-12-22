@@ -16,6 +16,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { isAuthloomError } from "authloom";
 import { assertSeedAllowed, loadConfig } from "./config.js";
+import { DEMO_EMAIL, DEMO_PASSWORD, ORG_ADMIN_PASSWORD, ORGS } from "./demo.js";
 import { createServices } from "./services.js";
 
 assertSeedAllowed();
@@ -83,8 +84,8 @@ writeEnvFile(envFile, {
 console.log(`[seed] ${existing ? "updated" : "created"} client "${b2c.name}" (${clientId}); wrote ${envFile}`);
 
 // ── demo user
-const email = process.env.DEMO_EMAIL ?? "demo@example.com";
-const password = process.env.DEMO_PASSWORD ?? "demo-password-123";
+const email = process.env.DEMO_EMAIL ?? DEMO_EMAIL;
+const password = process.env.DEMO_PASSWORD ?? DEMO_PASSWORD;
 try {
   const r = await auth.signUp({ email, password, name: "Demo Shopper" });
   if (!r.verificationRequired) await auth.signOut(r.sessionToken);
@@ -96,12 +97,7 @@ try {
 
 // ── B2B: organizations, each a tenant with its own users, roles, issuer (/t/<id>) and OIDC clients ──
 const b2bUrl = (process.env.B2B_URL ?? "http://localhost:3100").replace(/\/+$/, "");
-const adminPassword = process.env.ADMIN_PASSWORD ?? "admin-password-123";
-const ORGS = [
-  // Acme: invitations only. Globex: anyone at its verified domain may sign up and becomes a member.
-  { id: "acme", name: "Acme", domain: "acme.example", admin: "admin@acme.example", open: false },
-  { id: "globex", name: "Globex", domain: "globex.example", admin: "admin@globex.example", open: true },
-] as const;
+const adminPassword = process.env.ADMIN_PASSWORD ?? ORG_ADMIN_PASSWORD;
 
 const orgClients: Record<string, { name: string; clientId: string; clientSecret: string }> = {};
 for (const org of ORGS) {

@@ -160,8 +160,23 @@ export function createApp(config: Config, { auth, provider }: Services): express
   pages.get("/account", async (req, res) => {
     const s = await currentSession(req, res);
     if (!s) return res.redirect(303, `${scope(res).base}/sign-in`);
+    await accountPage(req, res, s);
+  });
+  async function accountPage(req: Request, res: Response, s: Current, extra: { error?: string; notice?: string } = {}, status = 200) {
     const factors = await scope(res).auth.mfa.listFactors(s.user.id);
-    html(res, 200, v.accountPage({ ...base(req, res), email: s.user.email, totpOn: factors.some((f) => f.confirmedAt) }));
+    html(res, status, v.accountPage({ ...base(req, res), ...extra, email: s.user.email, emailConfirmed: !!s.user.emailVerifiedAt, totpOn: factors.some((f) => f.confirmedAt) }));
+  }
+  /** Sends the confirmation link again (the first one goes out at sign-up). */
+  pages.post("/account/verify-email", ...form, async (req, res) => {
+    const s = await currentSession(req, res);
+    if (!s) return res.redirect(303, `${scope(res).base}/sign-in`);
+    if (s.user.emailVerifiedAt) return accountPage(req, res, s, { notice: "Your email address is already confirmed." });
+    try {
+      await scope(res).auth.requestEmailVerification(s.user.id);
+      await accountPage(req, res, s, { notice: "We sent you a confirmation link." });
+    } catch (e) {
+      await accountPage(req, res, s, { error: messageOf(e) }, statusOf(e));
+    }
   });
 
   // ── sign up (the tenant's sign-up policy decides) ──
@@ -313,7 +328,12 @@ export function createApp(config: Config, { auth, provider }: Services): express
         return html(res, 400, o.acceptInvitationPage({ ...base(req, res), token, error: "Choose a password to accept your invitation." }));
       }
       const r = await sc.auth.invitations.accept(token, { ...(password ? { password } : {}), ...(name ? { name } : {}) }, ctx(req));
-      if (r.signInRequired) return html(res, 200, o.joinedPage(base(req, res)));
+      if (r.signInRequired) {
+        // An account that already existed joined. Where its address requires single sign-on, that is how it signs in.
+        const found = passwordless ? await auth.discover(r.user.email) : null;
+        if (found?.tenantId === sc.id && found.ssoConnectionId) return res.redirect(303, `${sc.base}/sso/${encodeURIComponent(found.ssoConnectionId)}`);
+        return html(res, 200, o.joinedPage(base(req, res)));
+      }
       if (passwordless) {
         // The invitation is used and its roles are granted. Proving the inbox is not signing in: when single sign-on is
         // required for this address, the session accepting created is ended and the person goes to their identity provider.
@@ -327,6 +347,9 @@ export function createApp(config: Config, { auth, provider }: Services): express
       await finishSignIn(req, res, r, null);
     } catch (e) {
       const connectionId = ssoConnectionOf(e);
+      // Without a password the invitation has been used and its roles granted (nobody is signed in): on to the identity provider.
+      if (connectionId && passwordless) return res.redirect(303, `${sc.base}/sso/${encodeURIComponent(connectionId)}`);
+      // With one, it was refused before the invitation was used: offer the passwordless way.
       if (connectionId) return html(res, 403, o.ssoInvitationPage({ ...formCtx(req, res, null), token, name }));
       html(res, statusOf(e), o.acceptInvitationPage({ ...base(req, res), token, error: messageOf(e) }));
     }
@@ -359,15 +382,17 @@ export function createApp(config: Config, { auth, provider }: Services): express
   });
 
   // A GET that only shows a button: mail scanners that open links must not confirm addresses.
-  pages.get("/verify-email", orgOnly, (req, res) => {
+  pages.get("/verify-email", (req, res) => {
     const token = typeof req.query.token === "string" ? req.query.token : "";
     if (!token) return message(res, 400, "Confirm your email", "This link is incomplete.");
     html(res, 200, o.verifyEmailPage({ ...base(req, res), token }));
   });
-  pages.post("/verify-email", orgOnly, ...form, async (req, res) => {
+  pages.post("/verify-email", ...form, async (req, res) => {
     const token = field(req, "token");
+    // The first confirmation ends the account's other sessions; keep this browser's (ignored unless it is the same user's).
+    const s = await currentSession(req, res);
     try {
-      await scope(res).auth.verifyEmail(token); // also applies the organization's auto-join
+      await scope(res).auth.verifyEmail(token, s ? { keepSessionId: s.session.id } : {}); // also applies the organization's auto-join
       message(res, 200, "Email confirmed", "Your email address is confirmed.");
     } catch (e) {
       html(res, statusOf(e), o.verifyEmailPage({ ...base(req, res), token, error: messageOf(e) }));
@@ -411,8 +436,12 @@ export function createApp(config: Config, { auth, provider }: Services): express
     if (!recentlyAuthenticated(s.session)) {
       return html(res, 403, v.signInPage({ ...formCtx(req, res, null), email: s.user.email, error: "For your security, sign in again to set up two-step verification." }));
     }
-    const e = await sc.auth.mfa.enrollTotp(s.user.id, { label: s.user.email });
-    html(res, 200, v.totpSetupPage({ ...base(req, res), factorId: e.factorId, secret: e.secret, otpauthUrl: e.otpauthUrl }));
+    try {
+      const e = await sc.auth.mfa.enrollTotp(s.user.id, { label: s.user.email });
+      html(res, 200, v.totpSetupPage({ ...base(req, res), factorId: e.factorId, secret: e.secret, otpauthUrl: e.otpauthUrl }));
+    } catch (e) {
+      await accountPage(req, res, s, { error: messageOf(e) }, statusOf(e)); // e.g. EMAIL_NOT_VERIFIED: the page offers the link again
+    }
   });
   pages.post("/account/totp/confirm", ...form, async (req, res) => {
     const sc = scope(res);
