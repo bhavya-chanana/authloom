@@ -288,6 +288,7 @@ export function memoryAdapter(): DatabaseAdapter {
       for (const t of refresh.values()) {
         if (t.userId !== userId || t.revokedAt) continue;
         if (opts?.clientId !== undefined && t.clientId !== opts.clientId) continue;
+        if (opts?.sessionId !== undefined && t.sessionId !== opts.sessionId) continue;
         t.revokedAt = clone(revokedAt);
       }
     },

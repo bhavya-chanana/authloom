@@ -315,6 +315,13 @@ ALTER TABLE ${S}.users ADD COLUMN IF NOT EXISTS failed_sign_ins integer NOT NULL
 ALTER TABLE ${S}.users ADD COLUMN IF NOT EXISTS sign_in_locked_at timestamptz;
 `,
   },
+  {
+    id: "0007_refresh_token_session",
+    sql: (S) => `
+ALTER TABLE ${S}.refresh_tokens ADD COLUMN IF NOT EXISTS family_created_at timestamptz;
+ALTER TABLE ${S}.refresh_tokens ADD COLUMN IF NOT EXISTS session_id text;
+`,
+  },
 ];
 
 export interface RunMigrationsOptions {

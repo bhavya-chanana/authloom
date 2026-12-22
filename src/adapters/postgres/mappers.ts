@@ -122,6 +122,8 @@ export const mapRefresh = (r: Row): RefreshToken => ({
   scope: str(r.scope),
   amr: strs(r.amr) as AuthMethod[],
   authTime: date(r.auth_time),
+  familyCreatedAt: date(r.family_created_at),
+  sessionId: str(r.session_id),
   familyId: r.family_id as string,
   tokenHash: r.token_hash as string,
   parentId: str(r.parent_id),

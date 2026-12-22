@@ -31,6 +31,25 @@ export const isValidTenantId = (id: unknown): id is string => typeof id === "str
 
 export const addSeconds = (d: Date, s: number): Date => new Date(d.getTime() + s * 1000);
 
+/** Absolute lifetime of a session: the configured value, else 30 days or the sliding TTL if longer. */
+export const sessionAbsoluteTtl = (c: AuthloomConfig): number => c.session?.absoluteTtlSeconds ?? Math.max(30 * DAY, c.session?.ttlSeconds ?? 0);
+
+/**
+ * Absolute lifetime of a refresh family with sliding TTL `ttl`: the configured value, else 30 days, the sliding TTL or the
+ * session's absolute lifetime, whichever is longest (a family counts from the sign-in, so it must not end before the session).
+ */
+export const refreshAbsoluteTtl = (c: AuthloomConfig, ttl: number): number => c.refreshToken?.absoluteTtlSeconds ?? Math.max(30 * DAY, ttl, sessionAbsoluteTtl(c));
+
+/** Ends a user's sessions (except one), refresh tokens and everything pending that could make a new one: codes, MFA challenges, magic and reset links. */
+export async function revokeUserCredentials(internals: AuthloomInternals, tenantId: string, userId: string, exceptSessionId?: string): Promise<void> {
+  const { adapter } = internals;
+  // Codes first: a code redeemed just before this already stored its refresh token, which is revoked below.
+  await adapter.invalidateAuthorizationCodesByUser(userId, internals.now());
+  for (const type of ["mfa_pending", "magic_link", "password_reset"] as const) await adapter.deleteVerificationTokens(tenantId, userId, type);
+  await adapter.deleteSessionsByUser(userId, exceptSessionId);
+  await adapter.revokeRefreshTokensByUser(userId, internals.now());
+}
+
 /**
  * Claim a refresh token for rotation. Returns false when the presentation is reuse and the family must be revoked.
  * The first presentation wins the adapter's atomic markRefreshTokenUsed. A later one (a sequential repeat, or the loser
@@ -99,6 +118,12 @@ export function createInternals(config: AuthloomConfig): AuthloomInternals {
     throw new AuthloomError("CONFIG_ERROR", `Invalid defaultTenantId "${String(defaultTenantId)}"`);
   }
   const sessionTtl = config.session?.ttlSeconds ?? 30 * DAY;
+  for (const k of ["session", "refreshToken"] as const) {
+    const v = config[k]?.absoluteTtlSeconds;
+    // NaN (say, from a missing environment variable) would make every "has it ended?" comparison false.
+    if (v !== undefined && !(Number.isFinite(v) && v > 0)) throw new AuthloomError("CONFIG_ERROR", `${k}.absoluteTtlSeconds must be a positive number`);
+  }
+  const firstSessionTtl = Math.min(sessionTtl, sessionAbsoluteTtl(config));
   const pendingTtl = config.mfa?.pendingTtlSeconds ?? 300;
 
   // JWT: lazy so createAuthloom stays synchronous and misconfiguration surfaces on use.
@@ -249,7 +274,7 @@ export function createInternals(config: AuthloomConfig): AuthloomInternals {
         tenantId,
         tokenHash: sha256Hex(sessionToken),
         amr: [...amr],
-        expiresAt: addSeconds(t, sessionTtl),
+        expiresAt: addSeconds(t, firstSessionTtl),
         lastUsedAt: t,
         ip: ctx.ip ?? null,
         userAgent: ctx.userAgent ?? null,
@@ -287,6 +312,12 @@ export function createInternals(config: AuthloomConfig): AuthloomInternals {
         return { mfaRequired: true, mfaToken, userId: user.id, methods, expiresAt };
       }
       const result = await self.createSessionFor(tenantId, user, amr, ctx);
+      // MFA turned on (or the account disabled) while this was in flight: its revocation may have run before the session existed.
+      const current = await adapter.getUserById(user.id);
+      if (!current || current.disabledAt || (current.mfaEnabled && !user.mfaEnabled && !amr.includes("hwk"))) {
+        await adapter.deleteSession(result.session.id);
+        return self.completeSignIn(tenantId, userId, amr, ctx);
+      }
       await self.emit({ type: "user.signed_in", tenantId, userId: user.id, amr: [...amr], ctx });
       return { mfaRequired: false, ...result };
     },

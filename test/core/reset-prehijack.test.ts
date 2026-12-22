@@ -7,11 +7,12 @@ type S = ReturnType<typeof mk>;
 const codeFor = (s: S, b32: string) => hotp(base32Decode(b32), totpStep(s.clock.now()));
 
 async function enrolled(s: S, email = "a@b.co") {
-  const u = (await signUpOk(s.auth.signUp({ email, password: PW }))).user;
+  const su = await signUpOk(s.auth.signUp({ email, password: PW }));
+  const u = su.user;
   // Enrolling now needs a verified email; mark it only while setting up, to model rows that predate that rule.
   await s.adapter.updateUser(u.id, { emailVerifiedAt: new Date() });
   const enr = await s.auth.mfa.enrollTotp(u.id);
-  await s.auth.mfa.confirmTotp(u.id, enr.factorId, codeFor(s, enr.secret));
+  await s.auth.mfa.confirmTotp(u.id, enr.factorId, codeFor(s, enr.secret), { keepSessionId: su.session.id }); // confirming ends the other sessions
   const { key } = await s.auth.apiKeys.create({ name: "mine", userId: u.id });
   await s.adapter.updateUser(u.id, { emailVerifiedAt: null });
   return { u, key };

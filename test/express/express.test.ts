@@ -130,6 +130,30 @@ describe("auth routes", () => {
     expect(jwks.headers["cache-control"]).toBe("public, max-age=300");
     expect(jwks.body.keys).toHaveLength(1);
   });
+  it("sign-out revokes refresh tokens minted from that session", async () => {
+    const { cookie } = await signedUp(s.app);
+    const t = await request(s.app).post("/auth/token").set("Cookie", cookie);
+    expect((await request(s.app).post("/auth/sign-out").set("Cookie", cookie)).status).toBe(204);
+    expect((await request(s.app).post("/auth/token/refresh").send({ refreshToken: t.body.refreshToken })).status).toBe(401);
+  });
+  it("POST /token answers 403 REAUTH_REQUIRED when the sign-in is too old for a refresh token", async () => {
+    const { cookie } = await signedUp(s.app);
+    const issue = s.auth.issueTokens;
+    s.auth.issueTokens = () => Promise.reject(new AuthloomError("LOGIN_REQUIRED"));
+    try {
+      const r = await request(s.app).post("/auth/token").set("Cookie", cookie);
+      expect([r.status, r.body.error.code]).toEqual([403, "REAUTH_REQUIRED"]);
+    } finally {
+      s.auth.issueTokens = issue;
+    }
+  });
+  it("POST /token counts the refresh family from the sign-in, not from the call", async () => {
+    const { cookie } = await signedUp(s.app);
+    const issue = vi.spyOn(s.auth, "issueTokens");
+    await request(s.app).post("/auth/token").set("Cookie", cookie);
+    const [session] = await s.auth.adapter.listSessionsByUser((await s.auth.getUserByEmail("a@b.co"))!.id);
+    expect(issue).toHaveBeenCalledWith(session!.userId, undefined, expect.objectContaining({ authTime: session!.createdAt, sessionId: session!.id }));
+  });
   it("tokens route disabled", async () => {
     const t = setup({ routes: { tokens: false } });
     expect((await request(t.app).get("/auth/.well-known/jwks.json")).status).toBe(404);
@@ -294,7 +318,7 @@ describe("requireAuth / optionalAuth", () => {
   });
   it("re-sets the cookie when the sliding session is extended", async () => {
     let t = Date.UTC(2026, 0, 1);
-    const { app } = setup({}, { now: () => new Date(t) });
+    const { app } = setup({}, { now: () => new Date(t), session: { absoluteTtlSeconds: 90 * 86400 } });
     const { cookie } = await signedUp(app);
     const first = await request(app).get("/me").set("Cookie", cookie);
     expect(cookieOf(first)).toHaveLength(0);
@@ -650,7 +674,7 @@ describe("per-request tenants", () => {
 describe("sliding session cookie", () => {
   it("re-sets the cookie only when validateSession extended the session", async () => {
     let t = Date.UTC(2026, 0, 1);
-    const s = setup({}, { now: () => new Date(t), session: { updateAgeSeconds: 60 } });
+    const s = setup({}, { now: () => new Date(t), session: { updateAgeSeconds: 60, absoluteTtlSeconds: 90 * 86400 } });
     const { cookie } = await signedUp(s.app);
     const first = await request(s.app).get("/auth/session").set("Cookie", cookie);
     expect(cookieOf(first)).toEqual([]);
@@ -679,11 +703,12 @@ describe("new routes (express)", () => {
     expect(e.body).toEqual({ factorId: "f1", secret: "S", otpauthUrl: "u" });
     const c = await request(s.app).post("/auth/mfa/totp/confirm").set("Cookie", cookie).send({ factorId: "f1", code: "123456" });
     expect(c.body).toEqual({ recoveryCodes: ["r1"] });
-    expect(confirm).toHaveBeenCalledWith(id, "f1", "123456");
+    expect(confirm).toHaveBeenCalledWith(id, "f1", "123456", expect.objectContaining({ keepSessionId: expect.any(String) }));
     expect((await request(s.app).get("/auth/mfa/factors").set("Cookie", cookie)).body).toEqual({ factors: [] });
     expect((await request(s.app).delete("/auth/mfa/factors/f1").set("Cookie", cookie)).status).toBe(204);
     expect((await request(s.app).post("/auth/mfa/factors/f2/delete").set("Cookie", cookie)).status).toBe(204);
     expect(remove.mock.calls.map((x) => x[1])).toEqual(["f1", "f2"]);
+    expect(remove).toHaveBeenCalledWith(id, "f1", expect.objectContaining({ keepSessionId: expect.any(String) }));
     expect((await request(s.app).post("/auth/mfa/recovery-codes").set("Cookie", cookie)).body).toEqual({ recoveryCodes: ["n1"] });
 
     // old session without a strong factor -> REAUTH_REQUIRED
@@ -729,7 +754,7 @@ describe("new routes (express)", () => {
     expect((await request(s.app).patch("/auth/passkeys/pk1").set("Cookie", cookie).send({ name: "N" })).status).toBe(204);
     expect(rename).toHaveBeenCalledWith(id, "pk1", "N");
     expect((await request(s.app).delete("/auth/passkeys/pk1").set("Cookie", cookie)).status).toBe(204);
-    expect(remove).toHaveBeenCalledWith(id, "pk1");
+    expect(remove).toHaveBeenCalledWith(id, "pk1", expect.objectContaining({ keepSessionId: expect.any(String) }));
   });
 
   it("passkey register/remove need a session cookie (no Bearer) and a recent session", async () => {

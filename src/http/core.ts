@@ -461,7 +461,12 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
   if (tokensEnabled) {
     post("/token", async (c) => {
       const k = await needSession(c);
-      return json(200, await c.auth.issueTokens(k.userId, undefined, { amr: k.session.amr, authTime: k.session.createdAt }));
+      try {
+        return json(200, await c.auth.issueTokens(k.userId, undefined, { amr: k.session.amr, authTime: k.session.createdAt, sessionId: k.session.id }));
+      } catch (e) {
+        if (isAuthloomError(e) && e.code === "LOGIN_REQUIRED") throw new HttpError(403, "REAUTH_REQUIRED", "Recent authentication required");
+        throw e;
+      }
     });
     post("/token/refresh", async (c) => json(200, await c.auth.refresh(str(c, "refreshToken"))));
     post("/token/revoke", async (c) => {
@@ -524,12 +529,12 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
   });
   post("/mfa/totp/confirm", async (c) => {
     const k = await needSession(c);
-    return json(200, { recoveryCodes: (await c.auth.mfa.confirmTotp(k.userId, str(c, "factorId"), str(c, "code"))).recoveryCodes });
+    return json(200, { recoveryCodes: (await c.auth.mfa.confirmTotp(k.userId, str(c, "factorId"), str(c, "code"), { keepSessionId: k.session.id })).recoveryCodes });
   });
   get("/mfa/factors", async (c) => json(200, { factors: await c.auth.mfa.listFactors((await needSession(c)).userId) }));
   const removeFactor: Handler = async (c) => {
     const k = await stepUp(c);
-    await c.auth.mfa.removeFactor(k.userId, c.params.id!);
+    await c.auth.mfa.removeFactor(k.userId, c.params.id!, { keepSessionId: k.session.id });
     return empty();
   };
   on("DELETE", "/mfa/factors/:id", removeFactor);
@@ -566,7 +571,8 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
     return empty();
   });
   on("DELETE", "/passkeys/:id", async (c) => {
-    await c.auth.passkeys.remove((await stepUp(c)).userId, c.params.id!);
+    const k = await stepUp(c);
+    await c.auth.passkeys.remove(k.userId, c.params.id!, { keepSessionId: k.session.id });
     return empty();
   });
 

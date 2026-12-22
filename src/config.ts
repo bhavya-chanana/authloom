@@ -167,10 +167,18 @@ export interface AuthloomConfig {
     ttlSeconds?: number;
     /** Extend expiry when the session is older than this since last extension. Default 1 day. */
     updateAgeSeconds?: number;
+    /** A session ends this long after sign-in however often it is used (sliding extension stops there). Default 30 days, or ttlSeconds if longer. */
+    absoluteTtlSeconds?: number;
   };
   refreshToken?: {
     /** Default 30 days. */
     ttlSeconds?: number;
+    /**
+     * A refresh-token family ends this long after it started (its authTime, else when its first token was issued), however
+     * often it is rotated. Also caps OIDC-provider refresh tokens. Default 30 days, or the refresh TTL or the session's absolute
+     * lifetime if longer. If you set it shorter than the session's, a sign-in older than this must sign in again to get tokens.
+     */
+    absoluteTtlSeconds?: number;
     /**
      * Grace window (seconds) after a refresh token is first rotated during which presenting it again is not treated as
      * reuse: the repeat gets a fresh rotation from the same parent instead of revoking the family. Lets multi-tab clients
@@ -359,10 +367,16 @@ export interface TotpEnrollment {
 
 export interface Mfa {
   enrollTotp(userId: string, opts?: { label?: string }): Promise<TotpEnrollment>;
-  /** Confirms the factor with a first code, turns MFA on, returns fresh recovery codes (shown once). */
-  confirmTotp(userId: string, factorId: string, code: string): Promise<{ recoveryCodes: string[] }>;
-  /** Removes a factor. Removing the last confirmed factor turns MFA off and deletes recovery codes. */
-  removeFactor(userId: string, factorId: string): Promise<void>;
+  /**
+   * Confirms the factor with a first code, turns MFA on, returns fresh recovery codes (shown once). Ends the user's other
+   * sessions and refresh tokens (keeps `keepSessionId` if given).
+   */
+  confirmTotp(userId: string, factorId: string, code: string, opts?: { keepSessionId?: string }): Promise<{ recoveryCodes: string[] }>;
+  /**
+   * Removes a factor. Removing the last confirmed factor turns MFA off and deletes recovery codes. Removing a confirmed
+   * factor ends the user's other sessions and refresh tokens (keeps `keepSessionId` if given).
+   */
+  removeFactor(userId: string, factorId: string, opts?: { keepSessionId?: string }): Promise<void>;
   listFactors(userId: string): Promise<Array<Omit<MfaFactor, "secret">>>;
   regenerateRecoveryCodes(userId: string): Promise<string[]>;
   /** Finishes a sign-in that returned an MfaChallenge. */
@@ -391,7 +405,8 @@ export interface Passkeys {
   finishAuthentication(challengeId: string, response: WebAuthnJson, ctx?: RequestContext): Promise<SessionResult>;
   list(userId: string): Promise<Array<Omit<Passkey, "publicKey">>>;
   rename(userId: string, passkeyId: string, name: string): Promise<void>;
-  remove(userId: string, passkeyId: string): Promise<void>;
+  /** Removes a passkey and ends the user's other sessions and refresh tokens (keeps `keepSessionId` if given). */
+  remove(userId: string, passkeyId: string, opts?: { keepSessionId?: string }): Promise<void>;
 }
 
 export interface ApiKeyCreateInput {
@@ -579,6 +594,7 @@ export interface AuthloomTenant {
   signIn(input: { email: string; password: string }, ctx?: RequestContext): Promise<SignInResult>;
   /** Validates and (if due) extends the session. `extended` tells adapters to re-set the cookie. */
   validateSession(sessionToken: string): Promise<{ user: PublicUser; session: Session; extended: boolean } | null>;
+  /** Deletes the session and revokes the refresh families minted from it (issueTokens with its sessionId). */
   signOut(sessionToken: string): Promise<void>;
   signOutEverywhere(userId: string): Promise<void>;
   /**
@@ -589,8 +605,12 @@ export interface AuthloomTenant {
   /** Create a session directly, skipping the MFA gate. For trusted server-side flows only. */
   createSession(userId: string, ctx?: RequestContext, opts?: { amr?: AuthMethod[] }): Promise<SessionResult>;
 
-  /** Issue an access + refresh token pair. extraClaims cannot set iss, aud, sub, iat, exp, jti, nbf, tid, amr, azp, nonce or at_hash. */
-  issueTokens(userId: string, extraClaims?: Record<string, unknown>, opts?: { amr?: AuthMethod[]; authTime?: Date | null }): Promise<TokenPair>;
+  /**
+   * Issue an access + refresh token pair. extraClaims cannot set iss, aud, sub, iat, exp, jti, nbf, tid, amr, azp, nonce or at_hash.
+   * With sessionId, signing that session out revokes the refresh family (the http `/token` route passes it); it must be a live
+   * session of this user, else INVALID_TOKEN. LOGIN_REQUIRED when `authTime` is older than refreshToken.absoluteTtlSeconds.
+   */
+  issueTokens(userId: string, extraClaims?: Record<string, unknown>, opts?: { amr?: AuthMethod[]; authTime?: Date | null; sessionId?: string }): Promise<TokenPair>;
   /** Rotates the refresh token. Reuse of a used token (outside refreshToken.reuseIntervalSeconds) revokes the family and throws TOKEN_REUSED. */
   refresh(refreshToken: string): Promise<TokenPair>;
   revokeRefreshToken(refreshToken: string): Promise<void>;

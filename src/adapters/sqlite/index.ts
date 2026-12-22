@@ -274,9 +274,9 @@ export function sqliteAdapter(opts: SqliteAdapterOptions): DatabaseAdapter {
     // ── refresh tokens
     createRefreshToken: async (t) =>
       insert(
-        `INSERT INTO ${T("refresh_tokens")} (id, user_id, tenant_id, client_id, scope, amr, auth_time, family_id, token_hash, parent_id, expires_at, used_at, revoked_at, created_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *`,
-        [t.id, t.userId, t.tenantId, t.clientId, t.scope, jsonText(t.amr), ms(t.authTime), t.familyId, t.tokenHash, t.parentId, ms(t.expiresAt), ms(t.usedAt), ms(t.revokedAt), ms(t.createdAt)],
+        `INSERT INTO ${T("refresh_tokens")} (id, user_id, tenant_id, client_id, scope, amr, auth_time, family_id, token_hash, parent_id, expires_at, used_at, revoked_at, created_at, family_created_at, session_id)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *`,
+        [t.id, t.userId, t.tenantId, t.clientId, t.scope, jsonText(t.amr), ms(t.authTime), t.familyId, t.tokenHash, t.parentId, ms(t.expiresAt), ms(t.usedAt), ms(t.revokedAt), ms(t.createdAt), ms(t.familyCreatedAt), t.sessionId],
         mapRefresh,
       ),
     getRefreshTokenByHash: async (h) => one(`SELECT * FROM ${T("refresh_tokens")} WHERE token_hash = ?`, [h], mapRefresh),
@@ -294,7 +294,11 @@ export function sqliteAdapter(opts: SqliteAdapterOptions): DatabaseAdapter {
       let filter = "";
       if (o?.clientId !== undefined) {
         params.push(o.clientId);
-        filter = "AND client_id = ?";
+        filter += "AND client_id = ? ";
+      }
+      if (o?.sessionId !== undefined) {
+        params.push(o.sessionId);
+        filter += "AND session_id = ?";
       }
       write(`UPDATE ${T("refresh_tokens")} SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL ${filter}`, params);
     },

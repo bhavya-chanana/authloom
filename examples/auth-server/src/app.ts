@@ -419,7 +419,7 @@ export function createApp(config: Config, { auth, provider }: Services): express
     const s = await currentSession(req, res);
     if (!s) return res.redirect(303, `${sc.base}/sign-in`);
     try {
-      const { recoveryCodes } = await sc.auth.mfa.confirmTotp(s.user.id, field(req, "factorId"), field(req, "code").trim());
+      const { recoveryCodes } = await sc.auth.mfa.confirmTotp(s.user.id, field(req, "factorId"), field(req, "code").trim(), { keepSessionId: s.session.id });
       html(res, 200, v.recoveryCodesPage({ company: sc.company, base: sc.base, codes: recoveryCodes }));
     } catch (e) {
       message(res, statusOf(e), "Could not turn on two-step verification", messageOf(e));

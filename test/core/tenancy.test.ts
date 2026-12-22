@@ -300,7 +300,7 @@ describe("user admin", () => {
 
 describe("validateSession.extended", () => {
   it("is false until the session is due for extension, then true once", async () => {
-    const s = setup();
+    const s = setup({ session: { absoluteTtlSeconds: 90 * 86400 } }); // the default 30-day absolute end leaves nothing to extend
     const r = await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }));
     s.clock.advance(DAYMS / 2);
     expect((await s.auth.validateSession(r.sessionToken))?.extended).toBe(false);

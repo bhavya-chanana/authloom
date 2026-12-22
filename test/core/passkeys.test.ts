@@ -192,6 +192,18 @@ describe("passkeys", () => {
     expect(await code(w.login())).toBe("PASSKEY_ERROR");
   });
 
+  it("removing a passkey with keepSessionId keeps that session and ends the others and their refresh tokens", async () => {
+    const w = await world();
+    await w.register();
+    const keep = await w.auth.createSession(w.user.id);
+    const other = await w.auth.createSession(w.user.id);
+    const tokens = await w.auth.issueTokens(w.user.id);
+    await w.auth.passkeys.remove(w.user.id, w.device.id, { keepSessionId: keep.session.id });
+    expect(await w.auth.validateSession(keep.sessionToken)).not.toBeNull();
+    expect(await w.auth.validateSession(other.sessionToken)).toBeNull();
+    expect(await code(w.auth.refresh(tokens.refreshToken))).not.toBe("ok");
+  });
+
   it("supports a per-tenant RP function", async () => {
     const w = await world({
       webauthn: async (t) => (t === "acme" ? { rpId: "acme.test", rpName: "Acme", origins: ["https://acme.test"] } : RP),

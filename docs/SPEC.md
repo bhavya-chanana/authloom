@@ -179,7 +179,7 @@ All IDs are strings (UUIDv7, generated in core so every adapter behaves the same
 - `users`: id, tenant_id, email (unique per tenant, normalized), email_verified_at, password_hash (nullable), name, image, metadata, mfa_enabled, external_id (nullable, unique per tenant when set), created_at, updated_at, disabled_at.
 - `accounts`: OAuth identities. Unique (tenant_id, provider, provider_account_id).
 - `sessions`: id, user_id, tenant_id, token_hash (unique), amr, expires_at, last_used_at, ip, user_agent, created_at.
-- `refresh_tokens`: id, user_id, tenant_id, client_id (null for first-party), scope, family_id, token_hash (unique), parent_id, expires_at, used_at, revoked_at, created_at.
+- `refresh_tokens`: id, user_id, tenant_id, client_id (null for first-party), scope, family_id, token_hash (unique), parent_id, expires_at, used_at, revoked_at, created_at, family_created_at (when the family started; null on rows from before 0007), session_id (nullable: the session a first-party family came from).
 - `verification_tokens`: id, tenant_id, identifier, type (`email_verification`, `password_reset`, `magic_link`, `mfa_pending`, `webauthn_challenge`), token_hash (unique), data (json), expires_at, created_at.
 - `roles`: id, tenant_id, name (unique per tenant), description; `role_permissions(role_id, permission)`; `user_roles(user_id, role_id, scope nullable)`.
 - `mfa_factors`: id, user_id, type (`totp`), secret (encrypted), label, confirmed_at, last_used_step, created_at. `recovery_codes`: id, user_id, code_hash, used_at.

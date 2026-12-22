@@ -12,7 +12,7 @@ import type {
 import type { Passkeys, WebAuthnJson, WebAuthnRpConfig } from "../config.js";
 import { AuthloomError } from "../errors.js";
 import type { Passkey, VerificationToken } from "../types.js";
-import { addSeconds, type AuthloomInternals } from "./context.js";
+import { addSeconds, revokeUserCredentials, type AuthloomInternals } from "./context.js";
 import { normalizeEmail } from "./email.js";
 
 const CHALLENGE_TTL = 300;
@@ -223,9 +223,10 @@ export function createPasskeys(internals: AuthloomInternals, tenantId: string): 
       await adapter.updatePasskey(passkeyId, { name: String(name).trim() || null });
     },
 
-    async remove(userId, passkeyId) {
+    async remove(userId, passkeyId, opts) {
       await ownedPasskey(userId, passkeyId);
       await adapter.deletePasskey(passkeyId);
+      await revokeUserCredentials(internals, tenantId, userId, opts?.keepSessionId); // a removed passkey may be an attacker's
       await internals.emit({ type: "passkey.deleted", tenantId, userId, passkeyId });
     },
   };

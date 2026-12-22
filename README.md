@@ -5,7 +5,7 @@
 
 Self-hosted authentication and authorization for Node.js. Use it for in-house auth inside one app, or run it as the OAuth 2.1 / OpenID Connect provider your other apps sign in through.
 
-- Email + password (argon2id), database sessions and/or JWT access tokens with rotating refresh tokens and reuse detection
+- Email + password (argon2id), database sessions and/or JWT access tokens with rotating refresh tokens and reuse detection. Sessions and refresh families end 30 days after they start (`session.absoluteTtlSeconds`, `refreshToken.absoluteTtlSeconds`); `signOut` revokes the refresh tokens minted from that session; access tokens are stateless JWTs and stay valid until they expire (15 minutes by default)
 - Email verification, password reset, magic links (you send the email, authloom handles the tokens)
 - MFA with TOTP and recovery codes; passkeys (WebAuthn), which also satisfy MFA
 - RBAC per tenant with wildcard permissions and optional scoped assignments
@@ -183,7 +183,7 @@ export const { GET, POST, PUT, PATCH, DELETE } = authloomScimNext(auth, { basePa
 
 ```ts
 const { factorId, otpauthUrl } = await auth.mfa.enrollTotp(userId); // show as QR
-const { recoveryCodes } = await auth.mfa.confirmTotp(userId, factorId, code);
+const { recoveryCodes } = await auth.mfa.confirmTotp(userId, factorId, code); // ends the user's sessions and refresh tokens; pass { keepSessionId: session.id } to keep the caller signed in (same for removeFactor, passkeys.remove)
 
 // Passkeys need the `webauthn` option above, otherwise these throw CONFIG_ERROR.
 const { challengeId, options } = await auth.passkeys.startRegistration(userId);
