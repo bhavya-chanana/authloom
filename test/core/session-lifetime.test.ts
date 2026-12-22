@@ -42,7 +42,43 @@ describe("absolute session lifetime (M1)", () => {
   });
 });
 
+describe("absolute lifetime settings", () => {
+  it.each([Number.NaN, 0, -1, Number.POSITIVE_INFINITY, "3600" as unknown as number])("refuses %s at startup", (absoluteTtlSeconds) => {
+    expect(() => mk({ session: { absoluteTtlSeconds } })).toThrow(/session\.absoluteTtlSeconds/);
+    expect(() => mk({ refreshToken: { absoluteTtlSeconds } })).toThrow(/refreshToken\.absoluteTtlSeconds/);
+  });
+  it("lastUsedAt keeps moving once the session is at its absolute end", async () => {
+    const s = mk();
+    const r = await verifiedUser(s);
+    for (let d = 0; d < 20; d++) {
+      s.clock.advance(1.1 * DAY);
+      expect((await s.auth.validateSession(r.sessionToken))!.extended).toBe(false);
+    }
+    const [row] = await s.adapter.listSessionsByUser(r.user.id);
+    expect(row!.lastUsedAt.getTime()).toBe(s.clock.now().getTime());
+    expect(row!.expiresAt.getTime()).toBe(r.session.expiresAt.getTime());
+  });
+});
+
 describe("absolute refresh-family lifetime (M1)", () => {
+  it.each([{ ttlSeconds: (90 * DAY) / 1000 }, { ttlSeconds: (7 * DAY) / 1000, absoluteTtlSeconds: (90 * DAY) / 1000 }])("a session that may outlive 30 days still gets working refresh tokens (%o)", async (session) => {
+    const s = mk({ session });
+    const r = await verifiedUser(s);
+    for (let d = 0; d < 36; d += 3) {
+      s.clock.advance(3 * DAY);
+      expect(await s.auth.validateSession(r.sessionToken)).not.toBeNull();
+    }
+    const t = await s.auth.issueTokens(r.user.id, undefined, { authTime: r.session.createdAt, sessionId: r.session.id });
+    expect(t.refreshTokenExpiresAt.getTime()).toBeGreaterThan(s.clock.now().getTime());
+    expect(await code(s.auth.refresh(t.refreshToken))).toBe("ok");
+  });
+  it("asks for a new sign-in instead of issuing an expired refresh token", async () => {
+    const s = mk({ refreshToken: { absoluteTtlSeconds: 3600 } });
+    const r = await verifiedUser(s);
+    s.clock.advance(3600_000);
+    expect(await code(s.auth.issueTokens(r.user.id, undefined, { authTime: r.session.createdAt }))).toBe("LOGIN_REQUIRED");
+    expect(await code(s.auth.issueTokens(r.user.id))).toBe("ok");
+  });
   it("a family rotated every day ends absoluteTtlSeconds after it started", async () => {
     const s = mk();
     const r = await verifiedUser(s);
@@ -90,6 +126,22 @@ describe("refresh tokens and the session that minted them (L2)", () => {
     expect(await code(s.auth.refresh(bound.refreshToken))).toBe("INVALID_TOKEN");
     expect(await code(s.auth.refresh(rotated.refreshToken))).toBe("INVALID_TOKEN");
     expect(await code(s.auth.refresh(unbound.refreshToken))).toBe("ok");
+  });
+  it("a sign-out that lands while tokens are being issued still wins", async () => {
+    const s = mk();
+    const r = await verifiedUser(s);
+    const create = s.adapter.createRefreshToken.bind(s.adapter);
+    let raw: string | undefined;
+    s.adapter.createRefreshToken = async (t) => {
+      if (!raw) await s.auth.signOut(r.sessionToken);
+      raw = t.id;
+      return create(t);
+    };
+    const revoked: string[] = [];
+    const revoke = s.adapter.revokeRefreshTokenFamily.bind(s.adapter);
+    s.adapter.revokeRefreshTokenFamily = async (f, at) => (revoked.push(f), revoke(f, at));
+    expect(await code(s.auth.issueTokens(r.user.id, undefined, { sessionId: r.session.id }))).toBe("INVALID_TOKEN");
+    expect(revoked).toHaveLength(1);
   });
   it("refresh fails for a disabled user", async () => {
     const s = mk();

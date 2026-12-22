@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { JWTPayload } from "jose";
 import type { Authloom } from "../config.js";
-import { getInternals, absoluteTtl, addSeconds, claimRefreshToken, type AuthloomInternals } from "../core/context.js";
+import { getInternals, addSeconds, claimRefreshToken, refreshAbsoluteTtl, type AuthloomInternals } from "../core/context.js";
 import type { JwtService } from "../core/jwt.js";
 import { ssoConnectionRequiredFor } from "../core/org.js";
 import { isAuthloomError, AuthloomError } from "../errors.js";
@@ -62,7 +62,8 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
   const accessTtl = options.accessTokenTtlSeconds ?? config.jwt!.accessTokenTtlSeconds ?? 900;
   const idTtl = options.idTokenTtlSeconds ?? 3600;
   const refreshTtl = options.refreshTokenTtlSeconds ?? config.refreshToken?.ttlSeconds ?? 30 * DAY;
-  const refreshAbsolute = absoluteTtl(config.refreshToken, refreshTtl);
+  const refreshAbsolute = refreshAbsoluteTtl(config, refreshTtl);
+  const refreshEnd = (start: Date): number => addSeconds(start, refreshAbsolute).getTime();
   const codeTtl = options.authorizationCodeTtlSeconds ?? 60;
   const supported = new Set(supportedScopes(options.extraScopes));
   const base = issuer.replace(/\/+$/, "");
@@ -201,6 +202,8 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
     let needLogin = !user;
     if (user && session) {
       if (maxAge !== null && (now().getTime() - session.authTime.getTime()) / 1000 > maxAge) needLogin = true;
+      // A refresh token counts from the sign-in: past its absolute lifetime it would be expired at birth, so ask for a new sign-in.
+      if (scopes.includes("offline_access") && client.grantTypes.includes("refresh_token") && refreshEnd(session.authTime) <= now().getTime()) needLogin = true;
       if (prompts.includes("login") || q.has("al_after")) {
         // Re-authentication must be proven by a session created after the marker; the marker is signed.
         const raw = q.get("al_after") ?? "";
@@ -429,7 +432,7 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
   async function newRefresh(user: User, client: OAuthClient, scope: string, amr: AuthMethod[], authTime: Date | null, familyId: string, parentId: string | null, familyCreatedAt: Date | null) {
     const raw = crypto.randomToken();
     const t = now();
-    const end = addSeconds(authTime ?? familyCreatedAt ?? t, refreshAbsolute);
+    const end = refreshEnd(authTime ?? familyCreatedAt ?? t);
     await adapter.createRefreshToken({
       id: crypto.generateId(t.getTime()),
       userId: user.id,
@@ -443,7 +446,7 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
       familyId,
       tokenHash: crypto.sha256Hex(raw),
       parentId,
-      expiresAt: new Date(Math.min(addSeconds(t, refreshTtl).getTime(), end.getTime())),
+      expiresAt: new Date(Math.min(addSeconds(t, refreshTtl).getTime(), end)),
       usedAt: null,
       revokedAt: null,
       createdAt: t,
@@ -467,7 +470,7 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
     const access = await accessToken(p.user.id, p.client, p.scopes, p.amr);
     const body: Record<string, unknown> = { access_token: access, token_type: "Bearer", expires_in: accessTtl, scope: p.scopes.join(" ") };
     if (p.scopes.includes("openid")) body.id_token = await idToken(p.user, p.client, p.scopes, access, p.amr, p.authTime, p.nonce);
-    const wantsRefresh = p.client.grantTypes.includes("refresh_token") && (p.forceRefresh || p.scopes.includes("offline_access"));
+    const wantsRefresh = p.client.grantTypes.includes("refresh_token") && (p.forceRefresh || p.scopes.includes("offline_access")) && (!p.authTime || refreshEnd(p.authTime) > now().getTime());
     if (wantsRefresh) body.refresh_token = await newRefresh(p.user, p.client, p.refreshScope, p.amr, p.authTime, p.familyId, p.parentId, p.familyCreatedAt);
     return body;
   }
@@ -521,7 +524,7 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
     if (row.expiresAt.getTime() <= now().getTime()) return invalid("Refresh token expired");
     // A 0.8.0 row has no familyCreatedAt: its own createdAt starts the family, so it cannot be rotated forever.
     const familyCreatedAt = row.familyCreatedAt ?? row.createdAt;
-    if (addSeconds(row.authTime ?? familyCreatedAt, refreshAbsolute).getTime() <= now().getTime()) return invalid("Refresh token expired");
+    if (refreshEnd(row.authTime ?? familyCreatedAt) <= now().getTime()) return invalid("Refresh token expired");
     const reuse = async () => {
       await adapter.revokeRefreshTokenFamily(row.familyId, now());
       await internals.emit({ type: "token.reuse_detected", tenantId, userId: row.userId, familyId: row.familyId });

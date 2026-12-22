@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { createLocalJWKSet, decodeProtectedHeader, jwtVerify } from "jose";
 import { beforeEach, describe, expect, it } from "vitest";
 import { sha256Hex } from "../../src/core/crypto.js";
-import { basic, code as errCode, expectNoStore, form, getCode, ISS, newClient, REDIRECT, setup, signedUp, type Harness } from "./helpers.js";
+import { authorizeUrl, basic, code as errCode, expectNoStore, form, getCode, ISS, newClient, pkce, q, REDIRECT, setup, signedUp, type Harness } from "./helpers.js";
 
 let h: Harness;
 beforeEach(() => void (h = setup({}, { extraScopes: ["api:read", "api:write"] })));
@@ -113,6 +113,24 @@ describe("token: authorization_code", () => {
     expect(expectNoStore(again)).toBe(true);
     expect((await refresh(c, body.refresh_token)).status).toBe(400);
     expect(h.events).toContainEqual(expect.objectContaining({ type: "token.reuse_detected", userId: user.id }));
+  });
+  it("a login on a session older than 30 days gets a refresh token that works", async () => {
+    h = setup({ session: { ttlSeconds: 90 * 86_400 } }, { extraScopes: ["api:read", "api:write"] });
+    const c = await confidential();
+    const { session } = await signedUp(h);
+    h.clock.advance(36 * 86_400_000);
+    const r = await exchange(c, codeParams(await getCode(h, c.client.id, session, { scope: "openid offline_access" })));
+    expect((await refresh(c, r.body!.refresh_token as string)).status).toBe(200);
+  });
+  it("offline_access on a sign-in older than refreshToken.absoluteTtlSeconds asks for a new sign-in", async () => {
+    h = setup({ refreshToken: { absoluteTtlSeconds: 3600 } }, { extraScopes: ["api:read", "api:write"] });
+    const c = await confidential();
+    const { session } = await signedUp(h);
+    h.clock.advance(3600_000);
+    const at = (scope: string, prompt?: string) => h.provider.authorize(authorizeUrl(c.client.id, { challenge: pkce().challenge, scope, prompt }), session);
+    expect((await at("openid offline_access")).type).toBe("login");
+    expect(q(((await at("openid offline_access", "none")) as { url: string }).url).get("error")).toBe("login_required");
+    expect(q(((await at("openid")) as { url: string }).url).get("code")).toBeTruthy();
   });
   it("rejects codes issued to another client and codes redeemed on another tenant", async () => {
     const a = await confidential();

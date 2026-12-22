@@ -3,7 +3,7 @@ import { AdapterConflictError } from "../adapter.js";
 import type { AccessTokenClaims, AuthloomTenant, SignUpResult, TokenPair } from "../config.js";
 import { AuthloomError } from "../errors.js";
 import type { AuthMethod, Json, RequestContext, Session, User, VerificationToken, VerificationTokenType } from "../types.js";
-import { absoluteTtl, addSeconds, claimRefreshToken, DAY, revokeUserCredentials, toPublicUser, type AuthloomInternals } from "./context.js";
+import { addSeconds, claimRefreshToken, DAY, refreshAbsoluteTtl, revokeUserCredentials, sessionAbsoluteTtl, toPublicUser, type AuthloomInternals } from "./context.js";
 import { normalizeEmail, parseEmail } from "./email.js";
 import { applyAutoJoin, assertSignUpAllowed, assertSsoNotRequired, scrubUnverifiedCredentials, ssoConnectionRequiredFor, verificationRequired } from "./org.js";
 import { checkPasswordPolicy, hashPassword, needsRehash, verifyDummy, verifyPassword } from "./password.js";
@@ -17,9 +17,9 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
   const hooks = config.hooks ?? {};
   const sessionTtl = config.session?.ttlSeconds ?? 30 * DAY;
   const sessionUpdateAge = config.session?.updateAgeSeconds ?? DAY;
-  const sessionAbsolute = absoluteTtl(config.session, sessionTtl);
+  const sessionAbsolute = sessionAbsoluteTtl(config);
   const refreshTtl = config.refreshToken?.ttlSeconds ?? 30 * DAY;
-  const refreshAbsolute = absoluteTtl(config.refreshToken, refreshTtl);
+  const refreshAbsolute = refreshAbsoluteTtl(config, refreshTtl);
   const verifyTtl = config.emailVerification?.tokenTtlSeconds ?? DAY;
   const resetTtl = config.passwordReset?.tokenTtlSeconds ?? 3600;
 
@@ -312,6 +312,9 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
           current = updated;
           extended = true;
         }
+      } else if (t.getTime() - session.lastUsedAt.getTime() > sessionUpdateAge * 1000) {
+        // Already at its absolute end: nothing to extend, but keep "last used" true.
+        current = (await adapter.updateSession(session.id, { lastUsedAt: t })) ?? session;
       }
       return { user: toPublicUser(user), session: current, extended };
     },
@@ -345,7 +348,15 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
       if (user.disabledAt) throw new AuthloomError("USER_DISABLED", "Account disabled");
       await assertSsoNotRequired(internals, tenantId, user.email, opts?.amr ?? []);
       const f = { familyId: crypto.generateId(), parentId: null, amr: opts?.amr ?? [], authTime: opts?.authTime ?? null, familyCreatedAt: now(), sessionId: opts?.sessionId ?? null };
-      return pair(userId, f, extraClaims);
+      // The sign-in is older than refreshToken.absoluteTtlSeconds: the refresh token would be expired at birth.
+      if (addSeconds(f.authTime ?? f.familyCreatedAt, refreshAbsolute).getTime() <= now().getTime()) throw new AuthloomError("LOGIN_REQUIRED", "Sign in again to get tokens");
+      const result = await pair(userId, f, extraClaims);
+      // Close the race with a sign-out that ended the session before this family was stored (signOut deletes, then revokes).
+      if (f.sessionId && !(await adapter.listSessionsByUser(userId)).some((s) => s.id === f.sessionId)) {
+        await adapter.revokeRefreshTokenFamily(f.familyId, now());
+        throw new AuthloomError("INVALID_TOKEN", "The session has ended");
+      }
+      return result;
     },
 
     async refresh(refreshToken) {

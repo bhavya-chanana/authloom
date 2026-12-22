@@ -173,7 +173,8 @@ export interface AuthloomConfig {
     ttlSeconds?: number;
     /**
      * A refresh-token family ends this long after it started (its authTime, else when its first token was issued), however
-     * often it is rotated. Also caps OIDC-provider refresh tokens. Default 30 days, or the refresh TTL if longer.
+     * often it is rotated. Also caps OIDC-provider refresh tokens. Default 30 days, or the refresh TTL or the session's absolute
+     * lifetime if longer. If you set it shorter than the session's, a sign-in older than this must sign in again to get tokens.
      */
     absoluteTtlSeconds?: number;
     /**
@@ -602,8 +603,11 @@ export interface AuthloomTenant {
   /** Create a session directly, skipping the MFA gate. For trusted server-side flows only. */
   createSession(userId: string, ctx?: RequestContext, opts?: { amr?: AuthMethod[] }): Promise<SessionResult>;
 
-  /** Issue an access + refresh token pair. extraClaims cannot set iss, aud, sub, iat, exp, jti, nbf, tid, amr, azp, nonce or at_hash. */
-  /** With sessionId, signing that session out revokes the refresh family (the http `/token` route passes it). */
+  /**
+   * Issue an access + refresh token pair. extraClaims cannot set iss, aud, sub, iat, exp, jti, nbf, tid, amr, azp, nonce or at_hash.
+   * With sessionId, signing that session out revokes the refresh family (the http `/token` route passes it); it must be a live
+   * session of this user, else INVALID_TOKEN. LOGIN_REQUIRED when `authTime` is older than refreshToken.absoluteTtlSeconds.
+   */
   issueTokens(userId: string, extraClaims?: Record<string, unknown>, opts?: { amr?: AuthMethod[]; authTime?: Date | null; sessionId?: string }): Promise<TokenPair>;
   /** Rotates the refresh token. Reuse of a used token (outside refreshToken.reuseIntervalSeconds) revokes the family and throws TOKEN_REUSED. */
   refresh(refreshToken: string): Promise<TokenPair>;

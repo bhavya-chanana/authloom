@@ -136,6 +136,17 @@ describe("auth routes", () => {
     expect((await request(s.app).post("/auth/sign-out").set("Cookie", cookie)).status).toBe(204);
     expect((await request(s.app).post("/auth/token/refresh").send({ refreshToken: t.body.refreshToken })).status).toBe(401);
   });
+  it("POST /token answers 403 REAUTH_REQUIRED when the sign-in is too old for a refresh token", async () => {
+    const { cookie } = await signedUp(s.app);
+    const issue = s.auth.issueTokens;
+    s.auth.issueTokens = () => Promise.reject(new AuthloomError("LOGIN_REQUIRED"));
+    try {
+      const r = await request(s.app).post("/auth/token").set("Cookie", cookie);
+      expect([r.status, r.body.error.code]).toEqual([403, "REAUTH_REQUIRED"]);
+    } finally {
+      s.auth.issueTokens = issue;
+    }
+  });
   it("tokens route disabled", async () => {
     const t = setup({ routes: { tokens: false } });
     expect((await request(t.app).get("/auth/.well-known/jwks.json")).status).toBe(404);

@@ -413,7 +413,12 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
   if (tokensEnabled) {
     post("/token", async (c) => {
       const k = await needSession(c);
-      return json(200, await c.auth.issueTokens(k.userId, undefined, { amr: k.session.amr, authTime: k.session.createdAt, sessionId: k.session.id }));
+      try {
+        return json(200, await c.auth.issueTokens(k.userId, undefined, { amr: k.session.amr, authTime: k.session.createdAt, sessionId: k.session.id }));
+      } catch (e) {
+        if (isAuthloomError(e) && e.code === "LOGIN_REQUIRED") throw new HttpError(403, "REAUTH_REQUIRED", "Recent authentication required");
+        throw e;
+      }
     });
     post("/token/refresh", async (c) => json(200, await c.auth.refresh(str(c, "refreshToken"))));
     post("/token/revoke", async (c) => {
