@@ -330,6 +330,8 @@ Rotate in four steps: (1) add the new key as `verify-only` and deploy, so the JW
 
 **Stored secrets (TOTP secrets, OAuth provider tokens).** `secret` accepts `[current, ...previous]`. New values are written with the first secret; values written with an older one still decrypt and are re-encrypted with the current one the next time they are written (OAuth tokens on sign-in and refresh). Drop a previous secret only after its values have been rewritten. Values written by 0.8.0 keep decrypting after an upgrade and are rewritten in the current format the same way (TOTP secrets after the user's next successful code); newly written TOTP ciphertexts are bound to their tenant, user and factor. 0.8.0 cannot read values written by a newer version: update all instances together and do not roll back to it.
 
+TOTP secrets written by 0.8.0 are encrypted but not bound until they are rewritten. After every instance is upgraded, run `await auth.bindTotpSecrets()` once from an admin script: it binds them in all tenants and returns `{ checked, bound, duplicates, unreadable, changed }` (ids only). Look at `duplicates` (one secret on several factors, so it was copied), then set `mfa: { unboundSecrets: "reject" }` to refuse anything still unbound. The default, `"accept"`, keeps those values working. Steps and limits: [docs/onboarding.md](docs/onboarding.md#4-security-checklist-for-production).
+
 ```ts
 createAuthloom({ adapter, secret: [process.env.SECRET_NEW!, process.env.SECRET_OLD!], jwt });
 ```

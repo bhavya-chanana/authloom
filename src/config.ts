@@ -50,6 +50,8 @@ export type AuthloomEvent = { tenantId: string } & (
   | { type: "mfa.enabled"; userId: string }
   | { type: "mfa.disabled"; userId: string }
   | { type: "mfa.recovery_code_used"; userId: string; remaining: number }
+  /** A code was checked against a factor that `mfa.unboundSecrets: "reject"` refuses. The caller only sees a wrong code. */
+  | { type: "mfa.factor_refused"; userId: string; factorId: string }
   | { type: "passkey.registered"; userId: string; passkeyId: string }
   | { type: "passkey.deleted"; userId: string; passkeyId: string }
   | { type: "token.reuse_detected"; userId: string; familyId: string }
@@ -218,6 +220,13 @@ export interface AuthloomConfig {
     issuer?: string;
     /** How long an mfaToken from sign-in stays valid. Default 5 min. */
     pendingTtlSeconds?: number;
+    /**
+     * TOTP secrets written by 0.8.0 are encrypted but not bound to their factor. "accept" (default): they work and are bound
+     * after the user's next correct code. "reject": such a factor matches no code and is never rewritten; recovery codes,
+     * passkeys and the user's other factors keep working, and `mfa.factor_refused` is emitted. Run
+     * `auth.bindTotpSecrets()` before switching to "reject". New installs can use "reject" from the start.
+     */
+    unboundSecrets?: "accept" | "reject";
   };
   /** Enterprise SSO (per tenant OIDC connections). Defaults are right for production. */
   sso?: {
@@ -686,6 +695,29 @@ export interface TenantAdmin {
   delete(id: string): Promise<void>;
 }
 
+/** Points at a TOTP factor. Never carries its secret. */
+export interface TotpFactorRef {
+  tenantId: string;
+  userId: string;
+  factorId: string;
+}
+
+export interface BindTotpSecretsResult {
+  /** TOTP factors read, unconfirmed ones included. */
+  checked: number;
+  /** Secrets this run bound to their factor. */
+  bound: number;
+  /**
+   * Groups of factors that hold the same secret. Secrets are random, so one was copied; none of these was changed.
+   * A factor in a group may already be bound, and then keeps working with `mfa.unboundSecrets: "reject"`.
+   */
+  duplicates: TotpFactorRef[][];
+  /** Secrets that no configured `secret` or `kms` key opens. Not changed. */
+  unreadable: TotpFactorRef[];
+  /** Factors whose stored secret was replaced while this ran. Not bound; run it again. */
+  changed: TotpFactorRef[];
+}
+
 /** The root instance. Top-level AuthloomTenant methods act on the default tenant. */
 export interface Authloom extends AuthloomTenant {
   readonly adapter: DatabaseAdapter;
@@ -697,6 +729,12 @@ export interface Authloom extends AuthloomTenant {
    * domain or an invalid email. Not tenant scoped, so a login page can route the user before they pick a tenant.
    */
   discover(email: string, ctx?: RequestContext): Promise<Discovery | null>;
+  /**
+   * One-off admin operation after upgrading from 0.8.0: binds the TOTP secrets 0.8.0 wrote to their factor, in every tenant.
+   * Safe to repeat and to run while users sign in. It reads every user, and trusts a secret found on one factor only, so
+   * look at `duplicates` before setting `mfa.unboundSecrets: "reject"`. Never expose it to end users.
+   */
+  bindTotpSecrets(): Promise<BindTotpSecretsResult>;
   /** Public JWKS for asymmetric algs (empty keys array for HS256). Shared by all tenants. */
   getJwks(): Promise<{ keys: Record<string, unknown>[] }>;
 }

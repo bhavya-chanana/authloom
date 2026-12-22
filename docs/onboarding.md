@@ -1651,8 +1651,18 @@ Tick these off before launch. Each item says where in authloom it lives.
 - [ ] `AUTHLOOM_SECRET` is random (`openssl rand -base64 48`, not a passphrase), at least 32 characters, and comes from a secrets manager, not the repository. It protects TOTP secrets, stored OAuth tokens and SSO client secrets. If you lose it, those values cannot be decrypted (`CONFIG_ERROR: cannot decrypt`) and users must re-enrol MFA. Back it up separately from the database.
 - [ ] The JWT private key is a real key (`generateKeyPairPem`), not shared across environments.
 - [ ] You have rehearsed rotation.
+- [ ] `mfa.unboundSecrets` is `"reject"`: from the start on a new install, after the steps below on a database that ran 0.8.0.
 
 Rotate the **secret** by listing the new one first. New values use the first entry; old values still decrypt and are re-encrypted with the current secret the next time they are written (OAuth tokens on sign-in and refresh). Drop an old secret only after its values have been rewritten. Values written by 0.8.0 keep decrypting after an upgrade and are rewritten in the current format the same way (TOTP secrets after the user's next successful code); newly written TOTP ciphertexts are bound to their tenant, user and factor. Version 0.8.0 cannot read values written by a newer version, so update every instance together (no rolling deploy) and do not roll back to it: a user whose TOTP secret was already rewritten could not finish an MFA sign-in there. A value written by 0.8.0 stays unbound until it is rewritten.
+
+**Binding TOTP secrets from 0.8.0.** Until it is bound, someone who can write to your database could copy such a value onto another account's factor. The default `mfa.unboundSecrets: "accept"` also binds whatever is stored after a correct code, so do not leave this to sign-ins:
+
+1. Upgrade every instance.
+2. Run `await auth.bindTotpSecrets()` once from an admin script, with the same `secret` / `kms` config as your app. It reads every user in every tenant, binds each 0.8.0 secret (unconfirmed factors too), and can run while users sign in. It returns `{ checked, bound, duplicates, unreadable, changed }`: ids only, never a secret.
+3. Look at the lists. `duplicates` groups factors that hold the same secret; secrets are random, so one was copied. None of them is changed, and one that is already bound keeps working in step 4: find out whose it is and remove the others with `auth.tenant(tenantId).mfa.removeFactor(userId, factorId)` (or all of them, and have the users enrol again; removing a user's last factor turns their MFA off until they do). `unreadable` values open with no configured key; if a key was missing or your KMS was down, fix that and run it again. `changed` factors were replaced during the run: run it again.
+4. Set `mfa: { unboundSecrets: "reject" }` on every instance, then run step 2 once more: `bound` should be 0 and `duplicates` empty. A factor that is still unbound now matches no code. The user sees `INVALID_MFA_CODE` (it counts as a failed code), can still use a recovery code, a passkey or another factor, and you get an `mfa.factor_refused` event.
+
+It can only see copies that are still there: a secret that was moved (put on one factor and deleted from the other) looks like any other 0.8.0 value and is bound. If you suspect that someone wrote to your database, have users enrol again instead.
 
 ```ts
 // file: lib/rotation.ts
@@ -1860,6 +1870,7 @@ export function audit(event: AuthloomEvent): void {
   switch (event.type) {
     case "token.reuse_detected": // a stolen or replayed refresh token: alert on this one
     case "mfa.disabled":
+    case "mfa.factor_refused": // a TOTP secret that is not bound to its factor, with mfa.unboundSecrets: "reject"
     case "api_key.created":
     case "api_key.revoked":
     case "sso.connection_created":
@@ -1907,7 +1918,7 @@ Errors are `AuthloomError`s with a `code` (see `src/errors.ts`) and an HTTP stat
 | `TOKEN_REUSED` (401) | A used refresh token was presented again; the whole family is revoked. | Concurrent refreshes from two tabs count as reuse (strict by design). Serialize refreshes client-side; the user signs in again. |
 | `RATE_LIMITED` (429) | A limit was hit; the `Retry-After` header says when. | Behind a proxy without `trust proxy` all users share one IP. Multi-instance without a shared limiter is lenient, not stricter. |
 | `MFA_REQUIRED`, `LOGIN_REQUIRED`, `CONSENT_REQUIRED`, `INVALID_GRANT`, `UNAUTHORIZED_CLIENT` | Defined in `errors.ts` but not thrown by the library today: MFA is a returned challenge (`mfaRequired: true`), and the OIDC endpoints answer in OAuth's own lowercase error strings (below). | Do not catch these codes expecting them. |
-| `INVALID_MFA_CODE` (401) | Wrong, expired or already used TOTP code, or a used recovery code. | The device clock must be within one 30-second step. A TOTP step cannot be reused. |
+| `INVALID_MFA_CODE` (401) | Wrong, expired or already used TOTP code, or a used recovery code. | The device clock must be within one 30-second step. A TOTP step cannot be reused. An `mfa.factor_refused` event means the factor itself is refused ([section 4](#4-security-checklist-for-production)). |
 | `MFA_NOT_ENABLED` (400), `INVALID_REQUEST` (400) | Removing or verifying a factor the user does not have, or confirming a factor that is not pending. | Enrol first; use the `factorId` from enroll. |
 | `PASSKEY_ERROR` (400) | Verification failed, or the passkey was not found. | `webauthn.rpId` must be the page's domain and `origins` its exact origin (scheme and port). The challenge lasts 5 minutes. |
 
