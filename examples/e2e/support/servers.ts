@@ -5,6 +5,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { ORG_ADMIN_PASSWORD } from "../../auth-server/src/demo.js";
 
 const examples = fileURLToPath(new URL("../..", import.meta.url));
 const authServerDir = join(examples, "auth-server");
@@ -15,6 +16,8 @@ export interface Stack {
   /** Origins, e.g. http://localhost:51234 */
   idp: string;
   app: string;
+  /** Where the auth server writes the "emails" it would send (confirmation links). */
+  outboxDir: string;
   /** Client id of the public probe client (see probe-client.ts). */
   probeClientId: string;
   probeRedirectUri: string;
@@ -99,7 +102,8 @@ export async function startStack(): Promise<Stack> {
   const idp = `http://localhost:${idpPort}`;
   const app = `http://localhost:${appPort}`;
   const envFile = join(dir, "b2c.env");
-  const authEnv = { ...process.env, ISSUER: idp, PORT: String(idpPort), DATABASE: join(dir, "auth.db"), B2C_URL: app, ENV_FILE: envFile, B2B_ENV_FILE: join(dir, "b2b.env"), NODE_ENV: "test", SEED_DEMO: "1" };
+  const outboxDir = join(dir, "outbox");
+  const authEnv = { ...process.env, ISSUER: idp, PORT: String(idpPort), DATABASE: join(dir, "auth.db"), B2C_URL: app, ENV_FILE: envFile, B2B_ENV_FILE: join(dir, "b2b.env"), OUTBOX_DIR: outboxDir, NODE_ENV: "test", SEED_DEMO: "1" };
   const started: ChildProcess[] = [];
   try {
     runTs("src/seed.ts", authEnv);
@@ -129,6 +133,7 @@ export async function startStack(): Promise<Stack> {
     return {
       idp,
       app,
+      outboxDir,
       probeClientId: clientId,
       probeRedirectUri: "http://localhost/e2e-probe/callback",
       async stop() {
@@ -174,7 +179,6 @@ export async function startB2bStack(): Promise<B2bStack> {
   const dnsFile = join(dir, "dns.json");
   const b2bEnvFile = join(dir, "b2b.env");
   writeFileSync(dnsFile, "{}");
-  const adminPassword = "admin-password-123";
   const authEnv = {
     ...process.env,
     ISSUER: idp,
@@ -183,7 +187,7 @@ export async function startB2bStack(): Promise<B2bStack> {
     ENV_FILE: join(dir, "b2c.env"),
     B2B_URL: app,
     B2B_ENV_FILE: b2bEnvFile,
-    ADMIN_PASSWORD: adminPassword,
+    ADMIN_PASSWORD: ORG_ADMIN_PASSWORD,
     OUTBOX_DIR: outboxDir,
     DEV_DNS_FILE: dnsFile,
     NODE_ENV: "test",
@@ -214,7 +218,7 @@ export async function startB2bStack(): Promise<B2bStack> {
       outboxDir,
       dnsFile,
       authDb: authEnv.DATABASE,
-      adminPassword,
+      adminPassword: ORG_ADMIN_PASSWORD,
       probe,
       probeRedirectUri: "http://localhost/e2e-probe/callback",
       async stop() {
