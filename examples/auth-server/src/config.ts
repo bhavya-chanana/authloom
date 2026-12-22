@@ -22,6 +22,10 @@ export interface Config {
   privateKeyPem: string;
   /** Signing algorithm (JWT_ALG). ML-DSA (post-quantum) needs Node.js 24.7+; the image ships Node 24. */
   jwtAlg: JwtAlg;
+  /** Cookies are Secure (and __Host- prefixed) whenever the issuer is https. */
+  secureCookies: boolean;
+  /** Passed to express "trust proxy" when set (e.g. "1" behind one reverse proxy). */
+  trustProxy: string | undefined;
   /** CHECK_REVOCATION=1: jwt.checkRevocation, so userinfo and introspection refuse a token as soon as what it came from is revoked. */
   checkRevocation: boolean;
   /**
@@ -29,10 +33,6 @@ export interface Config {
    * an app that asks for prompt=login then ends the refresh tokens other apps got from that session.
    */
   revokeOnSignOut: boolean;
-  /** Cookies are Secure (and __Host- prefixed) whenever the issuer is https. */
-  secureCookies: boolean;
-  /** Passed to express "trust proxy" when set (e.g. "1" behind one reverse proxy). */
-  trustProxy: string | undefined;
   /**
    * How invitation and verification emails are sent: SMTP_URL (any SMTP server, Amazon SES included) or RESEND_API_KEY,
    * from MAIL_FROM. null falls back to the outbox below, which is refused when NODE_ENV=production.
@@ -126,9 +126,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     secret,
     privateKeyPem,
     jwtAlg,
-    checkRevocation: flag(env, "CHECK_REVOCATION"),
-    revokeOnSignOut: flag(env, "REVOKE_ON_SIGN_OUT"),
     secureCookies: url.protocol === "https:",
     trustProxy: env.TRUST_PROXY,
+    checkRevocation: flag(env, "CHECK_REVOCATION"),
+    revokeOnSignOut: flag(env, "REVOKE_ON_SIGN_OUT"),
   };
 }
