@@ -128,6 +128,7 @@ export interface ProviderTenant {
   /** Record the user's approval (or denial) and get the URL to send the browser to next. */
   submitConsent(consentToken: string, decision: { approved: boolean; userId: string }): Promise<{ url: string }>;
   token(req: EndpointRequest): Promise<EndpointResponse>;
+  /** params is the POST form body only: never pass URL query parameters (a token in the URL leaks into logs). */
   userinfo(req: EndpointRequest): Promise<EndpointResponse>;
   revoke(req: EndpointRequest): Promise<EndpointResponse>;
   introspect(req: EndpointRequest): Promise<EndpointResponse>;

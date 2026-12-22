@@ -896,8 +896,8 @@ Endpoints (per tenant issuer; default tenant at `/`, other tenants under `/t/<te
 | JWKS | `/.well-known/jwks.json` |
 | Authorize | `GET /oauth2/authorize` |
 | Token | `POST /oauth2/token` |
-| Userinfo | `GET`/`POST /oauth2/userinfo` |
-| Revoke, introspect | `POST /oauth2/revoke`, `POST /oauth2/introspect` |
+| Userinfo | `GET`/`POST /oauth2/userinfo` (token in the `Authorization: Bearer` header, or `access_token` in a POST form body; never in the URL) |
+| Revoke, introspect | `POST /oauth2/revoke` (any `token_type_hint`), `POST /oauth2/introspect` (a client can introspect only tokens issued to it) |
 | End session (logout) | `GET /oauth2/logout` |
 
 Mount it. The login and consent pages below talk to the router's own JSON endpoints, so they need no custom cookie handling: `POST /sign-in` sets the same session cookie that `/oauth2/authorize` reads.

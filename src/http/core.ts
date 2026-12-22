@@ -681,8 +681,9 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
     }, P);
 
     post("/oauth2/token", async (c) => fromEndpoint(await pt(c).token(epReqIp(c, strParams(bodyOf(c))))), { ...oauthEp, cors: true });
+    // GET reads the token from the Authorization header only: never ?access_token= (OAuth 2.1 §5.2, RFC 9700 §4.3.2).
     const userinfo: Handler = async (c) =>
-      fromEndpoint(await pt(c).userinfo(epReq(c, c.req.method === "GET" ? queryParams(c.query) : strParams(bodyOf(c)))));
+      fromEndpoint(await pt(c).userinfo(epReq(c, c.req.method === "GET" ? {} : strParams(bodyOf(c)))));
     get("/oauth2/userinfo", userinfo, { ...oauthEp, cors: true });
     post("/oauth2/userinfo", userinfo, { ...oauthEp, cors: true });
     post("/oauth2/revoke", async (c) => fromEndpoint(await pt(c).revoke(epReqIp(c, strParams(bodyOf(c))))), oauthEp);

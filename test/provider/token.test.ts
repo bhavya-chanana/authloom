@@ -114,6 +114,24 @@ describe("token: authorization_code", () => {
     expect((await refresh(c, body.refresh_token)).status).toBe(400);
     expect(h.events).toContainEqual(expect.objectContaining({ type: "token.reuse_detected", userId: user.id }));
   });
+  it("revokes the winner's refresh token when a concurrent replay of the code is detected", async () => {
+    const c = await confidential();
+    const { session } = await signedUp(h);
+    const g = await getCode(h, c.client.id, session, { scope: "openid offline_access" });
+    const mark = h.adapter.markAuthorizationCodeUsed.bind(h.adapter);
+    let replay: ReturnType<typeof exchange> | null = null;
+    // The replay runs right after the winner consumes the code (between its mark and its response).
+    h.adapter.markAuthorizationCodeUsed = async (...a) => {
+      const r = await mark(...a);
+      if (r && !replay) await (replay = exchange(c, codeParams(g)));
+      return r;
+    };
+    const won = await exchange(c, codeParams(g));
+    expect(err((await replay)!)).toBe("invalid_grant");
+    const rt = won.body?.refresh_token as string | undefined;
+    if (rt) expect((await refresh(c, rt)).status).toBe(400);
+    else expect(won.status).toBe(400);
+  });
   it("rejects codes issued to another client and codes redeemed on another tenant", async () => {
     const a = await confidential();
     const b = await confidential();
