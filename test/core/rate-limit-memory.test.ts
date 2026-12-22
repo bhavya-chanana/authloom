@@ -1,6 +1,6 @@
 // Security review 2026-12, Area E L4: the in-memory limiter must stay cheap and bounded under key floods.
 import { describe, expect, it } from "vitest";
-import { memoryRateLimiter } from "../../src/core/rate-limit.js";
+import { createMemoryRateLimiter, memoryRateLimiter } from "../../src/core/rate-limit.js";
 import { memoryAdapter } from "../../src/adapters/memory/index.js";
 import { createAuthloom } from "../../src/index.js";
 import type { RateLimiter } from "../../src/index.js";
@@ -43,7 +43,7 @@ describe("memoryRateLimiter", () => {
     expect((await rl.consume("k", W)).allowed).toBe(false);
   });
   it("overflow counters are separate for each action, even with the same limit and window", async () => {
-    const rl = memoryRateLimiter(undefined, 1);
+    const rl = createMemoryRateLimiter({ now: () => new Date(), maxKeys: 1, slots: 16_384 }); // small enough for the flood to fill
     await rl.consume("filler", W);
     for (let i = 0; i < 200_000; i++) await rl.consume(`r${i}`, { ...W, action: "passwordReset" });
     const refused = async (action: string) => {
