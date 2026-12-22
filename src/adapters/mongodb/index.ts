@@ -232,13 +232,14 @@ export function mongodbAdapter(opts: MongodbAdapterOptions): DatabaseAdapter {
 
   /**
    * Revoke refresh tokens. An updateMany can miss a document inserted while it runs, such as the child a refresh stores
-   * meanwhile: repeat until one changes nothing. A child stored after that one started has a parent already revoked, and the
-   * refresh re-reads the parent after storing the child, then revokes the family itself.
+   * meanwhile: repeat until a fresh read finds nothing left. (Nothing modified is not enough: another revocation may have taken
+   * the same documents first.) A child stored after that read started has a parent already revoked, and the refresh re-reads
+   * the parent after storing the child, then revokes the family itself.
    */
   const revokeRefreshTokens = async (filter: Filter<Doc>, revokedAt: Date): Promise<void> => {
-    let n: number;
-    do n = (await refreshTokens.updateMany({ ...filter, revokedAt: null }, { $set: { revokedAt: new Date(revokedAt) } })).modifiedCount;
-    while (n);
+    const live = { ...filter, revokedAt: null };
+    do await refreshTokens.updateMany(live, { $set: { revokedAt: new Date(revokedAt) } });
+    while (await refreshTokens.findOne(live, { projection: { _id: 1 } }));
   };
 
   /** All `_id`s matching a filter (used by cascades). */

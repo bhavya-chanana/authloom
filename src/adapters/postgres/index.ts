@@ -84,13 +84,15 @@ export function postgresAdapter(opts: PostgresAdapterOptions): DatabaseAdapter {
 
   /**
    * Revoke refresh tokens. An UPDATE sees only rows committed before it started, so it misses a child that a refresh stores
-   * meanwhile: repeat until one changes nothing. A child stored after that one started has a parent already revoked, and the
-   * refresh re-reads the parent after storing the child, then revokes the family itself.
+   * meanwhile: repeat until a fresh read finds nothing left. (Zero rows changed is not enough: the UPDATE may have waited for
+   * another revocation of the same rows.) A child stored after that read started has a parent already revoked, and the refresh
+   * re-reads the parent after storing the child, then revokes the family itself.
    */
   const revokeRefreshTokens = async (where: string, params: unknown[]): Promise<void> => {
-    let n: number | null;
-    do n = (await q(`UPDATE ${T("refresh_tokens")} SET revoked_at = $2 WHERE ${where} AND revoked_at IS NULL`, params)).rowCount;
-    while (n);
+    const live = `${where} AND revoked_at IS NULL`;
+    // `$2::timestamptz IS NOT NULL` only gives the SELECT the same parameters as the UPDATE.
+    do await q(`UPDATE ${T("refresh_tokens")} SET revoked_at = $2 WHERE ${live}`, params);
+    while ((await q(`SELECT 1 FROM ${T("refresh_tokens")} WHERE ${live} AND $2::timestamptz IS NOT NULL LIMIT 1`, params)).rowCount);
   };
 
   /** scope filter shared by listUserRoles / listUserPermissions. */

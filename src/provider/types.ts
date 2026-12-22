@@ -62,7 +62,7 @@ export interface CreateClientInput {
   tokenEndpointAuthMethod?: ClientAuthMethod;
   /**
    * Skip the consent screen: only for apps you own. Default false. Changed from true to false, users are asked at their next
-   * sign-in to the app; until then its unredeemed codes and, with `jwt.checkRevocation`, its access tokens are refused.
+   * sign-in to the app; until then its unredeemed codes, its refresh tokens and, with `jwt.checkRevocation`, its access tokens are refused.
    */
   firstParty?: boolean;
   metadata?: Record<string, Json>;

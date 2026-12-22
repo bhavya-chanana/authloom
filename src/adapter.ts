@@ -99,7 +99,7 @@ export interface DatabaseAdapter {
    * A token stored while this runs must not slip through (the same goes for `revokeRefreshTokensByUser`). A refresh stores
    * the child, then re-reads its parent and gives up when that is revoked. So once this resolves, each matching token is
    * revoked, unless it was stored after its parent already read as revoked. Where one statement misses rows inserted while
-   * it runs (Postgres, MongoDB), repeat it until it changes nothing.
+   * it runs (Postgres, MongoDB), repeat it until a fresh read finds no matching token left unrevoked.
    */
   revokeRefreshTokenFamily(familyId: string, revokedAt: Date): Promise<void>;
   /**

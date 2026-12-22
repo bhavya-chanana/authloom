@@ -212,6 +212,15 @@ describe("a code needs the consent it was issued under", () => {
     expect(r.status).toBe(200);
     expect(await w.works(r.body!.access_token as string)).toEqual(YES);
   });
+  it.each([false, true])("ends a refresh token of a client that stopped being first-party, until the user consents (checkRevocation %s)", async (check) => {
+    const w = await world(check);
+    const t = await w.login(OFFLINE);
+    await w.h.provider.clients.update(w.c.client.id, { firstParty: false });
+    const refresh = () => w.h.provider.token(form({ grant_type: "refresh_token", refresh_token: t.refresh_token! }, w.auth));
+    expect(await refresh()).toMatchObject(refused);
+    await grant(w, OFFLINE); // consent given later starts a new family, it does not revive this one
+    expect(await refresh()).toMatchObject(refused);
+  });
 });
 
 describe("revokeOnSignOut", () => {

@@ -582,6 +582,11 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
       await adapter.revokeRefreshTokenFamily(row.familyId, now());
       return invalid("Refresh token reuse detected");
     }
+    // A family with no consent behind it (the client was first-party when it was issued) ends here: the app has to ask the user.
+    if (!(await hasConsent(user.id, client, scopes))) {
+      await adapter.revokeRefreshTokenFamily(row.familyId, now());
+      return invalid("The user has not consented to this app, or no longer does");
+    }
     await issued(client.id, user.id, "refresh_token");
     return jsonResponse(200, body);
   }

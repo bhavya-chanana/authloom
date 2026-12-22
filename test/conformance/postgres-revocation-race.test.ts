@@ -72,15 +72,51 @@ const url = process.env.DATABASE_URL;
     ["reuse detection", 0, (x) => x.refresh(x.parent)],
   ];
 
-  /** Resolves once the revoking UPDATE of this schema has started and waits for the locked row. */
-  async function blocked() {
+  /** Resolves once `n` revoking UPDATEs of this schema have started and wait for a locked row. */
+  async function blocked(n = 1) {
     for (let i = 0; i < 400; i++) {
       const r = await pool.query(`SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE $1`, [`UPDATE "${schema}".refresh_tokens SET revoked_at%`]);
-      if (r.rowCount) return;
+      if (r.rowCount! >= n) return;
       await new Promise((ok) => setTimeout(ok, 10));
     }
     throw new Error("the revoking UPDATE never waited");
   }
+
+  it("two revocations overlap: the one that finds its rows already revoked still ends the child stored meanwhile", async () => {
+    // B is another instance that stops (a crash, say) after its first UPDATE.
+    const poolB = new pg.Pool({ connectionString: url, max: 5 });
+    const query = poolB.query.bind(poolB) as (...a: unknown[]) => Promise<unknown>;
+    let updates = 0;
+    poolB.query = ((...a: unknown[]) => (updates > 0 ? new Promise(() => undefined) : (/SET revoked_at/.test(String(a[0])) && updates++, query(...a)))) as typeof poolB.query;
+    const lock = await pool.connect();
+    try {
+      const w = world(0);
+      const u = await signUpOk(w.auth.signUp({ email: `${randomBytes(6).toString("hex")}@example.com`, password: PW }));
+      const first = await w.auth.issueTokens(u.user.id);
+      const parent = await w.auth.refresh(first.refreshToken);
+      const familyId = (await adapter.getRefreshTokenByHash(sha256Hex(first.refreshToken)))!.familyId;
+      const create = w.db.createRefreshToken;
+      let ended: Promise<unknown> | undefined;
+      w.db.createRefreshToken = async (row) => {
+        w.db.createRefreshToken = create;
+        await lock.query("BEGIN");
+        await lock.query(`SELECT 1 FROM "${schema}".refresh_tokens WHERE token_hash = $1 FOR UPDATE`, [sha256Hex(parent.refreshToken)]);
+        void postgresAdapter({ pool: poolB, schema }).revokeRefreshTokenFamily(familyId, new Date());
+        await blocked(1);
+        ended = w.auth.signOutEverywhere(u.user.id);
+        await blocked(2);
+        return create(row);
+      };
+      const child = await w.auth.refresh(parent.refreshToken);
+      await lock.query("COMMIT");
+      await ended;
+      expect((await adapter.getRefreshTokenByHash(sha256Hex(child.refreshToken)))!.revokedAt).not.toBeNull();
+    } finally {
+      await lock.query("ROLLBACK");
+      lock.release();
+      await poolB.end();
+    }
+  });
 
   const kinds = [["first-party", firstParty], ["client", client]] as const;
   it.each(kinds.flatMap(([kind, start]) => ends.map(([end, interval, run]) => [kind, end, interval, start, run] as const)))("%s refresh, %s: no token of the family survives", async (_k, _e, interval, start, end) => {
