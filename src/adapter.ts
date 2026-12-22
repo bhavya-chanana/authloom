@@ -93,9 +93,19 @@ export interface DatabaseAdapter {
    * Returns the updated token, or null if it was already used/revoked/missing.
    */
   markRefreshTokenUsed(id: string, usedAt: Date): Promise<RefreshToken | null>;
-  /** Revoke every not-yet-revoked token in a family, used ones included: `jwt.checkRevocation` reads the row an access token was issued with. */
+  /**
+   * Revoke every not-yet-revoked token in a family, used ones included: `jwt.checkRevocation` reads the row an access token was issued with.
+   *
+   * A token stored while this runs must not slip through (the same goes for `revokeRefreshTokensByUser`). A refresh stores
+   * the child, then re-reads its parent and gives up when that is revoked. So once this resolves, each matching token is
+   * revoked, unless it was stored after its parent already read as revoked. Where one statement misses rows inserted while
+   * it runs (Postgres, MongoDB), repeat it until it changes nothing.
+   */
   revokeRefreshTokenFamily(familyId: string, revokedAt: Date): Promise<void>;
-  /** Revoke every not-yet-revoked token of a user, used ones included; with clientId / sessionId, only that client's / session's tokens. */
+  /**
+   * Revoke every not-yet-revoked token of a user, used ones included; with clientId / sessionId, only that client's / session's
+   * tokens. Concurrent refreshes: see `revokeRefreshTokenFamily`.
+   */
   revokeRefreshTokensByUser(userId: string, revokedAt: Date, opts?: { clientId?: string; sessionId?: string }): Promise<void>;
 
   // ── verification tokens ─────────────────────────────────

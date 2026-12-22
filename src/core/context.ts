@@ -65,11 +65,11 @@ export async function claimRefreshToken(internals: AuthloomInternals, row: Refre
   return intervalMs > 0 && !!used.usedAt && !used.revokedAt && Math.abs(now().getTime() - used.usedAt.getTime()) < intervalMs;
 }
 
-/** Does the user still have a session that matches, not past its absolute end? Read only: unlike validateSession it neither extends nor deletes. */
+/** Does the user still have a session that matches, not past its absolute end? Read only: unlike validateSession it neither extends nor deletes. `match` may hash, so it runs only on live ones. */
 export async function hasLiveSession(internals: AuthloomInternals, userId: string, match: (s: Session) => boolean): Promise<boolean> {
   const t = internals.now().getTime();
   const absolute = sessionAbsoluteTtl(internals.config);
-  return (await internals.adapter.listSessionsByUser(userId)).some((s) => match(s) && Math.min(s.expiresAt.getTime(), addSeconds(s.createdAt, absolute).getTime()) > t);
+  return (await internals.adapter.listSessionsByUser(userId)).some((s) => Math.min(s.expiresAt.getTime(), addSeconds(s.createdAt, absolute).getTime()) > t && match(s));
 }
 
 /**

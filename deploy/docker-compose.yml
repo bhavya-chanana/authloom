@@ -59,6 +59,8 @@ services:
       AUDIENCE: ${AUDIENCE:-sample-api}
       COMPANY_NAME: ${COMPANY_NAME:-Acme Accounts}
       JWT_ALG: ${JWT_ALG:-ES256}
+      CHECK_REVOCATION: ${CHECK_REVOCATION:-0}
+      REVOKE_ON_SIGN_OUT: ${REVOKE_ON_SIGN_OUT:-0}
     networks: [edge, backend]
     depends_on:
       postgres:

@@ -82,6 +82,17 @@ export function postgresAdapter(opts: PostgresAdapterOptions): DatabaseAdapter {
     return one(`UPDATE ${T(table)} SET ${sets.join(", ")} WHERE id = $1 RETURNING *`, params, map);
   };
 
+  /**
+   * Revoke refresh tokens. An UPDATE sees only rows committed before it started, so it misses a child that a refresh stores
+   * meanwhile: repeat until one changes nothing. A child stored after that one started has a parent already revoked, and the
+   * refresh re-reads the parent after storing the child, then revokes the family itself.
+   */
+  const revokeRefreshTokens = async (where: string, params: unknown[]): Promise<void> => {
+    let n: number | null;
+    do n = (await q(`UPDATE ${T("refresh_tokens")} SET revoked_at = $2 WHERE ${where} AND revoked_at IS NULL`, params)).rowCount;
+    while (n);
+  };
+
   /** scope filter shared by listUserRoles / listUserPermissions. */
   const scopeFilter = (scope: string | null | undefined, params: unknown[]): string => {
     if (scope === undefined) return "";
@@ -237,21 +248,19 @@ export function postgresAdapter(opts: PostgresAdapterOptions): DatabaseAdapter {
         [id, usedAt],
         mapRefresh,
       ),
-    async revokeRefreshTokenFamily(familyId, revokedAt) {
-      await q(`UPDATE ${T("refresh_tokens")} SET revoked_at = $2 WHERE family_id = $1 AND revoked_at IS NULL`, [familyId, revokedAt]);
-    },
+    revokeRefreshTokenFamily: (familyId, revokedAt) => revokeRefreshTokens("family_id = $1", [familyId, revokedAt]),
     async revokeRefreshTokensByUser(userId, revokedAt, opts) {
       const params: unknown[] = [userId, revokedAt];
-      let filter = "";
+      let where = "user_id = $1";
       if (opts?.clientId !== undefined) {
         params.push(opts.clientId);
-        filter += `AND client_id = $${params.length} `;
+        where += ` AND client_id = $${params.length}`;
       }
       if (opts?.sessionId !== undefined) {
         params.push(opts.sessionId);
-        filter += `AND session_id = $${params.length}`;
+        where += ` AND session_id = $${params.length}`;
       }
-      await q(`UPDATE ${T("refresh_tokens")} SET revoked_at = $2 WHERE user_id = $1 AND revoked_at IS NULL ${filter}`, params);
+      await revokeRefreshTokens(where, params);
     },
 
     // ── verification tokens

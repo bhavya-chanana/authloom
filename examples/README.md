@@ -67,6 +67,8 @@ Auth server (`examples/auth-server`):
 | `AUTHLOOM_SECRET` | generated in `data/` | Required when `NODE_ENV=production`. |
 | `AUTHLOOM_PRIVATE_KEY` | generated in `data/` | PEM signing key; required in production. |
 | `JWT_ALG` | `ES256` | Signing algorithm: `ES256` or `ML-DSA-44`/`65`/`87` (post-quantum; needs Node.js 24.7+, which the image has). `AUTHLOOM_PRIVATE_KEY` must be a key of that algorithm; the generated dev key follows it. |
+| `CHECK_REVOCATION` | `0` | `1` sets `jwt.checkRevocation`: userinfo and introspection refuse an access token once its refresh token is revoked or its session has ended. |
+| `REVOKE_ON_SIGN_OUT` | `0` | `1` sets the provider's `revokeOnSignOut`: signing out ends the refresh tokens of every app that session signed in to. Signing in again signs the earlier session out here, so an app that asks for `prompt=login` ends the other apps' tokens from it too. Deploy this version to every instance before you turn either on. |
 | `AUDIENCE` | `sample-api` | Audience of access tokens. |
 | `COMPANY_NAME` | `Acme Accounts` | Shown on the pages. |
 | `TRUST_PROXY` | unset | Passed to Express `trust proxy`. |

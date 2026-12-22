@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { decodeJwt } from "jose";
+import { getInternals, hasLiveSession } from "../../src/core/context.js";
 import { sha256Hex } from "../../src/core/crypto.js";
 import { createJwtService } from "../../src/core/jwt.js";
 import { generateKeyPairPem } from "../../src/index.js";
@@ -142,6 +143,14 @@ describe("jwt.checkRevocation: first-party access tokens", () => {
     expect(await code(s.auth.refresh(x.tokens.refreshToken))).toBe("TOKEN_REUSED");
     expect((await s.adapter.getRefreshTokenByHash(child!))!.revokedAt).not.toBeNull();
     expect(await code(s.auth.verifyAccessToken(x.tokens.accessToken))).toBe("INVALID_TOKEN");
+  });
+  it("hasLiveSession compares only sessions that are still live", async () => {
+    const s = mk();
+    const x = await signedIn(s);
+    for (let i = 0; i < 3; i++) await s.adapter.createSession({ ...x.session, id: `old-${i}`, tokenHash: `old-${i}`, expiresAt: s.clock.now() });
+    const seen: string[] = [];
+    expect(await hasLiveSession(getInternals(s.auth), x.user.id, (row) => seen.push(row.id) < 0)).toBe(false);
+    expect(seen).toEqual([x.session.id]);
   });
   it("does not touch the database when off", async () => {
     const s = mk();

@@ -278,7 +278,7 @@ app.use("/", authloomExpress(auth, { secret, provider }).router);
 // e.g. jwt.issuer "https://auth.example.com/api/auth" with authloomNext(auth, { secret, provider }).
 ```
 
-Client refresh tokens (`offline_access`) survive a normal sign-out, as OpenID Connect expects; `createProvider(auth, { revokeOnSignOut: true, ... })` ends them with the session that authorized them.
+Client refresh tokens (`offline_access`) survive a normal sign-out, as OpenID Connect expects; `createProvider(auth, { revokeOnSignOut: true, ... })` ends them when the user signs out of the session that authorized them (not when it expires).
 
 Discovery is at `{issuer}/.well-known/openid-configuration`; non-default tenants are served under `{issuer}/t/{tenantId}`. The login and consent pages stay yours: after your page signs the user in, send the browser back to `returnTo`.
 
@@ -354,7 +354,7 @@ The key id is stored with each value and passed back to `unwrapKey`, so rotate t
 
 ## Deploy with Docker
 
-The `Dockerfile` at the repo root packages the OIDC login service in `examples/auth-server` (non-root, read-only file system, `GET /healthz`). It reads `DATABASE_URL` (Postgres), `REDIS_URL` (shared rate limiter) and, in production, requires `AUTHLOOM_SECRET`, `AUTHLOOM_PRIVATE_KEY` and a mail transport for invitation and verification emails: `MAIL_FROM` plus `SMTP_URL` (any SMTP server; Amazon SES through its SMTP interface) or `RESEND_API_KEY`. Outside production, mail falls back to an outbox directory.
+The `Dockerfile` at the repo root packages the OIDC login service in `examples/auth-server` (non-root, read-only file system, `GET /healthz`). It reads `DATABASE_URL` (Postgres), `REDIS_URL` (shared rate limiter) and, in production, requires `AUTHLOOM_SECRET`, `AUTHLOOM_PRIVATE_KEY` and a mail transport for invitation and verification emails: `MAIL_FROM` plus `SMTP_URL` (any SMTP server; Amazon SES through its SMTP interface) or `RESEND_API_KEY`. Outside production, mail falls back to an outbox directory. `CHECK_REVOCATION=1` and `REVOKE_ON_SIGN_OUT=1` turn on faster revocation (see [`examples/README.md`](examples/README.md#configuration)).
 
 - Any VM or a laptop: [`deploy/docker-compose.yml`](deploy/docker-compose.yml) runs Caddy (automatic HTTPS), authloom, Postgres and Redis; copy [`deploy/.env.example`](deploy/.env.example) to `deploy/.env` and fill it in. Use `AUTH_DOMAIN=localhost` for a laptop.
 - Azure Container Apps: [`deploy/azure-container-apps.md`](deploy/azure-container-apps.md), with costs.

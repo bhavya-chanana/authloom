@@ -4,7 +4,7 @@ import { sha256Hex } from "../../src/core/crypto.js";
 import { createJwtService } from "../../src/core/jwt.js";
 import { generateKeyPairPem } from "../../src/index.js";
 import type { ProviderOptions, ProviderSessionInfo } from "../../src/provider/index.js";
-import { basic, code, form, getCode, ISS, newClient, PW, REDIRECT, setup, signedUp } from "./helpers.js";
+import { authorizeUrl, basic, code, form, getCode, ISS, newClient, pkce, PW, q, REDIRECT, setup, signedUp } from "./helpers.js";
 
 const jwt = { issuer: ISS, audience: "api", privateKeyPem: generateKeyPairPem().privateKeyPem };
 
@@ -45,11 +45,15 @@ const ends: Array<[string, (w: W) => Promise<unknown>]> = [
   ["revokeConsent", (w) => w.h.provider.revokeConsent(w.who.user.id, w.c.client.id)],
 ];
 
-/** A client that is not first-party, with the user's consent already given. */
-async function consented(check: boolean) {
-  const w = await world(check, {}, { firstParty: false });
+const grant = (w: W, scope: string) => {
   const at = w.h.clock.now();
-  await w.h.adapter.upsertConsent({ userId: w.who.user.id, clientId: w.c.client.id, scopes: ["openid", "email", "offline_access"], createdAt: at, updatedAt: at });
+  return w.h.adapter.upsertConsent({ userId: w.who.user.id, clientId: w.c.client.id, scopes: scope.split(" "), createdAt: at, updatedAt: at });
+};
+
+/** A client that is not first-party, with the user's consent already given. */
+async function consented(check: boolean, opts: Partial<ProviderOptions> = {}) {
+  const w = await world(check, opts, { firstParty: false });
+  await grant(w, OFFLINE);
   return w;
 }
 
@@ -121,6 +125,22 @@ describe("jwt.checkRevocation: provider access tokens at userinfo and introspect
     const old = await svc.signJwt({ scope: ONLINE, client_id: w.c.client.id, tid: "default", amr: ["pwd"] }, { issuer: ISS, audience: "api", expiresInSeconds: 900, typ: "at+jwt", subject: w.who.user.id });
     expect(await w.works(old)).toEqual(NO);
   });
+  it("withdrawing consent and granting less does not bring an older, broader token back", async () => {
+    const w = await consented(true);
+    const t = await w.login(ONLINE);
+    await w.h.provider.revokeConsent(w.who.user.id, w.c.client.id);
+    await grant(w, "openid");
+    expect(await w.works(t.access_token)).toEqual(NO);
+    expect(await w.works((await w.login("openid")).access_token)).toEqual(YES);
+  });
+  it("a token with a refresh token behind it needs consent for its scopes too", async () => {
+    const w = await consented(true);
+    const t = await w.login(OFFLINE);
+    await grant(w, "openid offline_access");
+    expect(await w.works(t.access_token)).toEqual(NO);
+    const narrowed = (await w.exchange({ grant_type: "refresh_token", refresh_token: t.refresh_token!, scope: "openid" })).body as { access_token: string };
+    expect(await w.works(narrowed.access_token)).toEqual(YES);
+  });
   it("client_credentials tokens have no user and are not affected", async () => {
     const w = await world(true);
     const t = (await w.exchange({ grant_type: "client_credentials", scope: "api:read" })).body!.access_token as string;
@@ -144,6 +164,53 @@ describe("jwt.checkRevocation: provider access tokens at userinfo and introspect
     const id = decodeJwt(t.id_token);
     expect(id.role).toBe("r");
     expect([id.al_rt, id.al_sid]).toEqual([undefined, undefined]);
+  });
+});
+
+describe("a code needs the consent it was issued under", () => {
+  const refused = { status: 400, body: { error: "invalid_grant" } };
+  it.each([ONLINE, OFFLINE])("is refused once consent is withdrawn, with scope %s", async (scope) => {
+    const w = await consented(false);
+    const g = await w.mint(scope);
+    await w.h.provider.revokeConsent(w.who.user.id, w.c.client.id);
+    expect(await w.redeem(g)).toMatchObject(refused);
+    await grant(w, "openid"); // less than the code asks for
+    expect(await w.redeem(await w.mint("openid"))).toMatchObject({ status: 200 });
+  });
+  it("is refused when the consent now covers less", async () => {
+    const w = await consented(false);
+    const g = await w.mint(OFFLINE);
+    await w.h.provider.revokeConsent(w.who.user.id, w.c.client.id);
+    await grant(w, "openid offline_access");
+    expect(await w.redeem(g)).toMatchObject(refused);
+  });
+  it("consent withdrawn while the code is being redeemed leaves no live refresh token", async () => {
+    const w = await consented(false);
+    const g = await w.mint(OFFLINE);
+    const create = w.h.adapter.createRefreshToken.bind(w.h.adapter);
+    let hash: string | undefined;
+    w.h.adapter.createRefreshToken = async (row) => {
+      await w.h.provider.revokeConsent(w.who.user.id, w.c.client.id);
+      hash = row.tokenHash;
+      return create(row);
+    };
+    expect(await w.redeem(g)).toMatchObject(refused);
+    expect((await w.h.adapter.getRefreshTokenByHash(hash!))!.revokedAt).not.toBeNull();
+  });
+  it.each([undefined, "consent"])("the normal flow records consent before it issues a code (prompt=%s), also for a client that was first-party", async (prompt) => {
+    const w = await world(true);
+    const old = await w.mint(OFFLINE); // issued without asking
+    await w.h.provider.clients.update(w.c.client.id, { firstParty: false });
+    expect(await w.redeem(old)).toMatchObject(refused);
+    const { verifier, challenge } = pkce();
+    const ask = await w.h.provider.authorize(authorizeUrl(w.c.client.id, { challenge, scope: OFFLINE, prompt }), w.who.session);
+    if (ask.type !== "consent") throw new Error(ask.type);
+    const { url } = await w.h.provider.submitConsent(q(ask.url).get("token")!, { approved: true, userId: w.who.user.id });
+    const back = await w.h.provider.authorize(url, w.who.session);
+    if (back.type !== "redirect") throw new Error(back.type);
+    const r = await w.redeem({ code: q(back.url).get("code")!, verifier });
+    expect(r.status).toBe(200);
+    expect(await w.works(r.body!.access_token as string)).toEqual(YES);
   });
 });
 
@@ -206,6 +273,8 @@ describe("revokeOnSignOut", () => {
       const { sessionId: _lost, ...row } = (await get(hash))!;
       return row as Awaited<ReturnType<typeof get>>;
     };
-    expect(await w.redeem(await w.mint(OFFLINE))).toMatchObject({ status: 400, body: { error: "invalid_grant" } });
+    const r = await w.redeem(await w.mint(OFFLINE));
+    expect(r).toMatchObject({ status: 400, body: { error: "invalid_grant" } });
+    expect(r.body!.error_description).toMatch(/names no session/);
   });
 });

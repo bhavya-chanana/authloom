@@ -485,6 +485,13 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
     return body;
   }
 
+  /** First-party clients need no consent; any other needs one on record that covers these scopes. authorize() records it before it issues a code. */
+  async function hasConsent(userId: string, client: OAuthClient, scopes: string[]): Promise<boolean> {
+    if (client.firstParty) return true;
+    const granted = (await adapter.getConsent(userId, client.id))?.scopes;
+    return !!granted && scopes.every((s) => granted.includes(s));
+  }
+
   const issued = (clientId: string, userId: string | null, grantType: string) =>
     internals.emit({ type: "client.token_issued", tenantId, clientId, userId, grantType });
 
@@ -513,6 +520,7 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
     if (await ssoBlocked(user, row.amr)) return invalid("Single sign-on is required");
     const familyId = crypto.generateId();
     const sessionId = row.sessionId ?? null; // an adapter that does not know the field gives undefined
+    if (options.revokeOnSignOut && !sessionId) return invalid("The code names no session (issued before this server was updated, or the adapter does not store it): sign in again");
     // Store the refresh token before consuming the code, so a concurrent replay that sees the code used always revokes it.
     const body = await issueForUser({
       user, client, scopes: parseScope(row.scope), refreshScope: row.scope, amr: row.amr, authTime: row.authTime, nonce: row.nonce, familyId, parentId: null, familyCreatedAt: null, forceRefresh: false,
@@ -524,11 +532,14 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
       const again = await adapter.getAuthorizationCode(hash);
       return reuse(again?.familyId ?? null);
     }
-    // Checked after the refresh token is stored: a sign-out deletes the session, then revokes, so one of the two always sees the other.
-    if (options.revokeOnSignOut && !(await hasLiveSession(internals, user.id, (s) => s.id === sessionId))) {
+    const undo = async (d: string) => {
       await adapter.revokeRefreshTokenFamily(familyId, now());
-      return invalid("The session that authorized this code has ended");
-    }
+      return invalid(d);
+    };
+    // Checked after the refresh token is stored: a sign-out deletes the session, then revokes, so one of the two always sees
+    // the other. Withdrawing consent deletes the consent, then revokes: the same.
+    if (options.revokeOnSignOut && !(await hasLiveSession(internals, user.id, (s) => s.id === sessionId))) return undo("The session that authorized this code has ended");
+    if (!(await hasConsent(user.id, client, parseScope(row.scope)))) return undo("The user has not consented to this app, or no longer does");
     await issued(client.id, user.id, "authorization_code");
     return jsonResponse(200, body);
   }
@@ -602,13 +613,12 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
   }
 
   // ── access token verification (userinfo, introspection) ──
-  /** jwt.checkRevocation for a user's token: what it was issued with (see accessToken) still stands, and SSO enforcement still accepts the sign-in. */
-  async function stillStands(p: JWTPayload, user: User, client: OAuthClient): Promise<boolean> {
+  /** jwt.checkRevocation for a user's token: what it was issued with (see accessToken) and the consent for its scopes still stand, and SSO enforcement still accepts the sign-in. */
+  async function stillStands(p: JWTPayload, user: User, client: OAuthClient, scopes: string[]): Promise<boolean> {
     if (await ssoBlocked(user, Array.isArray(p.amr) ? (p.amr as AuthMethod[]) : [])) return false;
+    if (!(await hasConsent(user.id, client, scopes))) return false;
     if (p.al_rt !== undefined) return refreshTokenStands(internals, tenantId, user.id, p.al_rt);
-    if (typeof p.al_sid !== "string" || !(await hasLiveSession(internals, user.id, (s) => crypto.sha256Hex(s.id) === p.al_sid))) return false;
-    // revokeConsent ends no session, so without a refresh token to revoke, withdrawn consent shows only here.
-    return client.firstParty || !!(await adapter.getConsent(user.id, client.id));
+    return typeof p.al_sid === "string" && hasLiveSession(internals, user.id, (s) => crypto.sha256Hex(s.id) === p.al_sid);
   }
 
   async function verifyAccess(tokenStr: string): Promise<{ payload: JWTPayload; client: OAuthClient; user: User | null; scopes: string[] } | null> {
@@ -617,13 +627,14 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
       if (p.tid !== tenantId || typeof p.sub !== "string" || typeof p.client_id !== "string") return null;
       const client = await loadClient(p.client_id);
       if (!client) return null;
+      const scopes = parseScope(typeof p.scope === "string" ? p.scope : "");
       let user: User | null = null;
       if (p.sub !== client.id) {
         user = await loadUser(p.sub);
         if (!user) return null;
-        if (config.jwt!.checkRevocation && !(await stillStands(p, user, client))) return null;
+        if (config.jwt!.checkRevocation && !(await stillStands(p, user, client, scopes))) return null;
       }
-      return { payload: p, client, user, scopes: parseScope(typeof p.scope === "string" ? p.scope : "") };
+      return { payload: p, client, user, scopes };
     } catch {
       return null;
     }

@@ -702,6 +702,29 @@ export function runAdapterConformance(
         const revoked = async (x: RefreshToken): Promise<boolean> => (await a.getRefreshTokenByHash(x.tokenHash))!.revokedAt !== null;
         expect([await revoked(mine), await revoked(otherSession), await revoked(noSession), await revoked(othersUser)]).toEqual([true, false, false, false]);
       });
+      it("no refresh token outlives a revocation that ran while tokens were being rotated", async () => {
+        const u = await user();
+        for (let round = 0; round < 2; round++) {
+          const familyId = id();
+          const stored: RefreshToken[] = [];
+          // What a refresh does (core/auth.ts, provider/tenant.ts): store the child, re-read the parent, and if that is revoked revoke the family.
+          const rotate = async (parent: RefreshToken, steps: number): Promise<void> => {
+            for (let i = 0; i < steps; i++) {
+              const child = await a.createRefreshToken(mkRefresh(u, { familyId, parentId: parent.id }));
+              stored.push(child);
+              if ((await a.getRefreshTokenByHash(parent.tokenHash))!.revokedAt) return a.revokeRefreshTokenFamily(familyId, at(3));
+              parent = child;
+            }
+          };
+          await Promise.all(Array.from({ length: 1500 }, () => a.createRefreshToken(mkRefresh(u, { familyId, usedAt: at(1) })))); // makes the revocation take a while
+          const parents = await Promise.all(Array.from({ length: 8 }, () => a.createRefreshToken(mkRefresh(u, { familyId }))));
+          const rotations = parents.map((p) => rotate(p, 100)); // 100: far more than fit into one revocation
+          await a.getRefreshTokenByHash(parents[0]!.tokenHash);
+          await (round % 2 ? a.revokeRefreshTokensByUser(u.id, at(2)) : a.revokeRefreshTokenFamily(familyId, at(2)));
+          await Promise.all(rotations);
+          for (const c of stored) expect((await a.getRefreshTokenByHash(c.tokenHash))!.revokedAt).not.toBeNull();
+        }
+      });
     });
 
     describe("verification tokens", () => {

@@ -86,10 +86,10 @@ Decided 2026-12-02: other apps must be able to sign in through Authloom. This tu
 | ID | Requirement |
 |----|-------------|
 | P4.1 | Clients per tenant: confidential (secret, hashed) and public (PKCE only) clients, exact redirect URI allow-lists, allowed grant types and scopes, first-party flag to skip consent. |
-| P4.2 | Authorization code grant with PKCE S256 required for every client (OAuth 2.1); single-use codes valid 60 s; code reuse revokes tokens issued from it. |
+| P4.2 | Authorization code grant with PKCE S256 required for every client (OAuth 2.1); single-use codes valid 60 s; code reuse revokes the refresh token issued from it. |
 | P4.3 | Refresh token grant with rotation (same reuse detection as P1.5), and client credentials grant for service-to-service. No implicit or password grants. |
 | P4.4 | OIDC: `openid profile email offline_access` scopes, ID tokens (with `nonce`, `auth_time`, `amr`, `acr`), `/userinfo`, discovery (`/.well-known/openid-configuration`), JWKS, `prompt` (`none`, `login`, `consent`), `max_age`. |
-| P4.5 | Consent records per user and client; re-prompt when new scopes are asked for. |
+| P4.5 | Consent records per user and client; re-prompt when new scopes are asked for. A code is redeemed only while the consent covers its scopes. |
 | P4.6 | Token revocation (RFC 7009), introspection (RFC 7662), RP-initiated logout. |
 | P4.7 | The login and consent UI stays yours: core exposes the authorization request as data and resumes it after your page signs the user in, Express and Next.js adapters wire the endpoints. |
 
@@ -235,7 +235,7 @@ await auth.rbac.can(user.id, "posts:publish", { tenantId });
 
 `verifyAccessToken` accepts only first-party access tokens: header `typ: JWT`, no `client_id`, no ID-token claims. OIDC-provider access tokens (`typ: at+jwt`) are verified with `authloom/resource`.
 
-Every access token of a user names what backs it: `al_rt` (the stored hash of the refresh token issued with it) or, for a client sign-in without a refresh token, `al_sid` (SHA-256 of the session id). `extraClaims` cannot set either. With `jwt.checkRevocation`, `verifyAccessToken`, userinfo and introspection require that refresh token to be unrevoked, or that session to be live, and refuse a token with neither claim.
+Every access token of a user names what backs it: `al_rt` (the stored hash of the refresh token issued with it) or, for a client sign-in without a refresh token, `al_sid` (SHA-256 of the session id). `extraClaims` cannot set either. With `jwt.checkRevocation`, `verifyAccessToken`, userinfo and introspection require that refresh token to be unrevoked, or that session to be live, and refuse a token with neither claim. Userinfo and introspection also require the user's consent to cover the token's scopes, unless the client is first-party.
 
 ### 3.6 Testing
 

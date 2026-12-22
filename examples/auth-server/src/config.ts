@@ -22,6 +22,13 @@ export interface Config {
   privateKeyPem: string;
   /** Signing algorithm (JWT_ALG). ML-DSA (post-quantum) needs Node.js 24.7+; the image ships Node 24. */
   jwtAlg: JwtAlg;
+  /** CHECK_REVOCATION=1: jwt.checkRevocation, so userinfo and introspection refuse a token as soon as what it came from is revoked. */
+  checkRevocation: boolean;
+  /**
+   * REVOKE_ON_SIGN_OUT=1: the provider's revokeOnSignOut. Signing in again signs the earlier session out (finishSignIn), so
+   * an app that asks for prompt=login then ends the refresh tokens other apps got from that session.
+   */
+  revokeOnSignOut: boolean;
   /** Cookies are Secure (and __Host- prefixed) whenever the issuer is https. */
   secureCookies: boolean;
   /** Passed to express "trust proxy" when set (e.g. "1" behind one reverse proxy). */
@@ -54,6 +61,13 @@ export const DEFAULT_TENANT = "default";
 
 /** Scopes this server offers on top of the OIDC ones. "projects:*" belong to the B2B sample (examples/b2b-express). */
 export const EXTRA_SCOPES = ["orders:read", "projects:read", "projects:write"];
+
+/** An on/off variable: 1, or 0 / empty / unset. Anything else stops startup, so "true" is not silently off. */
+function flag(env: NodeJS.ProcessEnv, name: string): boolean {
+  const v = env[name] || "0";
+  if (v !== "0" && v !== "1") throw new Error(`${name} must be 1 or 0`);
+  return v === "1";
+}
 
 /** Reads a dev secret from `dir`, creating it on first use. */
 function persisted(dir: string, file: string, create: () => string, memory: boolean): string {
@@ -112,6 +126,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     secret,
     privateKeyPem,
     jwtAlg,
+    checkRevocation: flag(env, "CHECK_REVOCATION"),
+    revokeOnSignOut: flag(env, "REVOKE_ON_SIGN_OUT"),
     secureCookies: url.protocol === "https:",
     trustProxy: env.TRUST_PROXY,
   };
