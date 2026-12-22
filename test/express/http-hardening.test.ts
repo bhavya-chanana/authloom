@@ -52,7 +52,7 @@ const find = (r: request.Response, name: string) => setCookies(r).find((c) => c.
 afterEach(() => vi.restoreAllMocks());
 
 describe("L1: OAuth state cookie uses __Host- when Secure", () => {
-  it("sets and reads __Host-authloom.oauth, and still reads the old name", async () => {
+  it("sets and reads __Host-authloom.oauth, and only that name", async () => {
     const { app } = mk({ cookie: { secure: true } });
     const start = await request(app).get("/auth/oauth/fake");
     const raw = find(start, "__Host-authloom.oauth")!;
@@ -63,17 +63,12 @@ describe("L1: OAuth state cookie uses __Host- when Secure", () => {
     const ok = await request(app).get("/auth/oauth/fake/callback?code=c&state=st8").set("Cookie", pair);
     expect(ok.headers.location).toBe("/dash?x=1");
     expect(find(ok, "__Host-authloom.oauth")).toMatch(/Max-Age=0/);
-    // A state minted by this process cannot be re-planted under the unprefixed name (the L1 attack).
-    const replanted = await request(app).get("/auth/oauth/fake/callback?code=c&state=st8").set("Cookie", pair.replace("__Host-", ""));
-    expect(replanted.headers.location).toBe("/login?error=OAUTH_ERROR");
-  });
-  it("still finishes a login started before the upgrade (old cookie name)", async () => {
-    const { createHmac } = await import("node:crypto");
-    const payload = Buffer.from(JSON.stringify({ provider: "fake", state: "st8", codeVerifier: "ver", nonce: "n0", exp: Date.now() + 60_000 })).toString("base64url");
-    const old = `authloom.oauth=${encodeURIComponent(`${payload}.${createHmac("sha256", SECRET).update(payload).digest("base64url")}`)}`;
-    const { app } = mk({ cookie: { secure: true } });
-    const r = await request(app).get("/auth/oauth/fake/callback?code=c&state=st8").set("Cookie", old);
-    expect(r.headers.location).toBe("/dash?x=1");
+    // A valid state planted under the unprefixed name is refused, also by an instance that started after it was minted.
+    for (const target of [app, mk({ cookie: { secure: true } }).app]) {
+      const replanted = await request(target).get("/auth/oauth/fake/callback?code=c&state=st8").set("Cookie", pair.replace("__Host-", ""));
+      expect(replanted.headers.location).toBe("/login?error=OAUTH_ERROR");
+      expect(find(replanted, "__Host-authloom.session")).toBeUndefined();
+    }
   });
   it("keeps the plain name without Secure", async () => {
     const { app } = mk({ cookie: { secure: false } });
@@ -137,6 +132,33 @@ describe("L3: errors are reported, never leaked", () => {
     expect(r.status).toBe(500);
     expect(r.body).toEqual({ error: { code: "INTERNAL", message: "Internal server error" } });
     expect(onError).toHaveBeenCalledWith(expect.objectContaining({ status: 500, code: "CONFIG_ERROR" }));
+  });
+  it("an unexpected error inside an OAuth callback is reported; an expected refusal is not", async () => {
+    const onError = vi.fn();
+    const auth = newAuth();
+    const oauth = fakeOAuth(auth, false);
+    const { app } = mk({ onError, oauth, cookie: { secure: true } });
+    const pair = find(await request(app).get("/auth/oauth/fake"), "__Host-authloom.oauth")!.split(";")[0]!;
+    const cb = () => request(app).get("/auth/oauth/fake/callback?code=c&state=st8").set("Cookie", pair);
+    oauth.handleCallback = () => Promise.reject(new AuthloomError("ACCOUNT_LINK_DENIED"));
+    expect((await cb()).headers.location).toBe("/login?error=ACCOUNT_LINK_DENIED");
+    expect(onError).not.toHaveBeenCalled();
+    oauth.handleCallback = () => Promise.reject(new Error("db down"));
+    expect((await cb()).headers.location).toBe("/login?error=OAUTH_ERROR");
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ status: 500, path: "/oauth/fake/callback" }));
+  });
+  it("an async onError that rejects is contained", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      const { app, auth } = mk({ onError: () => Promise.reject(new Error("sink down")) as unknown as void });
+      vi.spyOn(auth, "signIn").mockRejectedValue(new Error("db down"));
+      expect((await request(app).post("/auth/sign-in").send({ email: "a@b.co", password: PW })).status).toBe(500);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
   });
   it("Next withAuth reports a throwing route handler", async () => {
     const onError = vi.fn();

@@ -83,7 +83,7 @@ export interface CoreOptions {
    */
   sso?: { baseUrl?: string };
   /**
-   * Called for every unexpected (5xx) error and every request rejected by the Origin (CSRF) check. Default:
+   * Called for every unexpected (5xx) error, including one inside an OAuth/SSO callback (which redirects), and every request rejected by the Origin (CSRF) check. Default:
    * `console.error` of method, path, status, code and (5xx only) the error. Request bodies, cookies and headers are never passed.
    */
   onError?: (report: ErrorReport) => void;
@@ -234,7 +234,8 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
   const onError = options.onError ?? logError;
   const report = (error: unknown, req: { method: string; path: string }, status: number, code: string): void => {
     try {
-      onError({ status, code, method: req.method, path: req.path, error });
+      // An async hook may reject: neither that nor a throw may change the response or crash the process.
+      Promise.resolve(onError({ status, code, method: req.method, path: req.path, error }) as unknown).catch(() => undefined);
     } catch {
       // a throwing hook must not change the response
     }
@@ -266,14 +267,8 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
   const oauthAttrs = (maxAge: number): CookieAttrs => ({ maxAge, secure: ck.secure, sameSite: "Lax", path: "/" });
   // __Host- whenever Secure (these are always Path=/ without Domain), so a sibling subdomain cannot plant one.
   const flowCookie = (name: string): string => (ck.secure ? `__Host-${name}` : name);
-  // shortcut: the unprefixed name is still read so logins started before the upgrade finish; drop it next release.
-  // Only states minted before this process started qualify, so a fresh value cannot be re-planted under the old name.
-  const legacyUntil = Date.now() + OAUTH_COOKIE_TTL * 1000;
-  const readFlowCookie = (req: HttpRequest, name: string): { raw: string | undefined; legacy: boolean } => {
-    const all = parseCookies(req.header("cookie"));
-    const cur = all[flowCookie(name)];
-    return cur !== undefined || flowCookie(name) === name ? { raw: cur, legacy: false } : { raw: all[name], legacy: true };
-  };
+  // Only this name is read: a sibling subdomain can plant the unprefixed one, so it is never a fallback.
+  const readFlowCookie = (req: HttpRequest, name: string): string | undefined => parseCookies(req.header("cookie"))[flowCookie(name)];
   const setSession = (cookies: string[], token: string, session: Session): void => {
     // Max-Age from the session's own timestamps so it is independent of the server clock.
     const maxAge = (session.expiresAt.getTime() - session.lastUsedAt.getTime()) / 1000;
@@ -613,7 +608,7 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
       const provider = c.params.provider!;
       try {
         const oauth = oauthFor(c);
-        const { raw, legacy } = readFlowCookie(c.req, OAUTH_COOKIE);
+        const raw = readFlowCookie(c.req, OAUTH_COOKIE);
         if (!raw) throw new AuthloomError("OAUTH_ERROR", "Missing OAuth state");
         const data = (await verifyJson(secret, raw)) as Record<string, unknown> | null;
         if (!isObj(data)) throw new AuthloomError("OAUTH_ERROR", "Bad OAuth state signature");
@@ -623,8 +618,7 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
           typeof data.codeVerifier !== "string" ||
           (data.nonce !== null && typeof data.nonce !== "string") ||
           typeof data.exp !== "number" ||
-          data.exp < Date.now() ||
-          (legacy && data.exp > legacyUntil)
+          data.exp < Date.now()
         ) {
           throw new AuthloomError("OAUTH_ERROR", "Invalid or expired OAuth state");
         }
@@ -638,6 +632,7 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
         setSession(c.cookies, r.sessionToken, r.session);
         return redirect(successUrl);
       } catch (e) {
+        fail(e, c.req); // the browser is redirected, so an unexpected error would otherwise go unseen
         return failRedirect(c, isAuthloomError(e) ? e.code : "OAUTH_ERROR");
       }
     });
@@ -676,12 +671,12 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
     get("/sso/:connectionId/callback", async (c) => {
       const connectionId = c.params.connectionId!;
       try {
-        const { raw, legacy } = readFlowCookie(c.req, SSO_COOKIE);
+        const raw = readFlowCookie(c.req, SSO_COOKIE);
         if (!raw) throw new AuthloomError("OAUTH_ERROR", "Missing SSO state");
         const data = (await verifyJson(secret, raw)) as Record<string, unknown> | null;
         if (!isObj(data)) throw new AuthloomError("OAUTH_ERROR", "Bad SSO state signature");
         // The cookie is bound to the tenant and connection that started the login.
-        if (data.tid !== c.auth.tenantId || data.connectionId !== connectionId || !isObj(data.state) || typeof data.exp !== "number" || data.exp < Date.now() || (legacy && data.exp > legacyUntil)) {
+        if (data.tid !== c.auth.tenantId || data.connectionId !== connectionId || !isObj(data.state) || typeof data.exp !== "number" || data.exp < Date.now()) {
           throw new AuthloomError("OAUTH_ERROR", "Invalid or expired SSO state");
         }
         const r = await c.auth.sso.callback(connectionId, { callbackUrl: c.req.url, state: data.state as unknown as SsoAuthorizationState }, rctx(c));
@@ -690,6 +685,7 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
         setSession(c.cookies, r.sessionToken, r.session);
         return redirect(successUrl);
       } catch (e) {
+        fail(e, c.req); // the browser is redirected, so an unexpected error would otherwise go unseen
         return ssoFail(c, isAuthloomError(e) ? e.code : "OAUTH_ERROR");
       }
     });
