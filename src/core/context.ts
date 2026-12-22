@@ -40,13 +40,14 @@ export const sessionAbsoluteTtl = (c: AuthloomConfig): number => c.session?.abso
  */
 export const refreshAbsoluteTtl = (c: AuthloomConfig, ttl: number): number => c.refreshToken?.absoluteTtlSeconds ?? Math.max(30 * DAY, ttl, sessionAbsoluteTtl(c));
 
-/** Ends a user's sessions (except one), refresh tokens and pending MFA / magic-link sign-ins. */
+/** Ends a user's sessions (except one), refresh tokens and everything pending that could make a new one: codes, MFA challenges, magic and reset links. */
 export async function revokeUserCredentials(internals: AuthloomInternals, tenantId: string, userId: string, exceptSessionId?: string): Promise<void> {
   const { adapter } = internals;
+  // Codes first: a code redeemed just before this already stored its refresh token, which is revoked below.
+  await adapter.invalidateAuthorizationCodesByUser(userId, internals.now());
+  for (const type of ["mfa_pending", "magic_link", "password_reset"] as const) await adapter.deleteVerificationTokens(tenantId, userId, type);
   await adapter.deleteSessionsByUser(userId, exceptSessionId);
   await adapter.revokeRefreshTokensByUser(userId, internals.now());
-  await adapter.deleteVerificationTokens(tenantId, userId, "mfa_pending");
-  await adapter.deleteVerificationTokens(tenantId, userId, "magic_link");
 }
 
 /**
@@ -311,6 +312,12 @@ export function createInternals(config: AuthloomConfig): AuthloomInternals {
         return { mfaRequired: true, mfaToken, userId: user.id, methods, expiresAt };
       }
       const result = await self.createSessionFor(tenantId, user, amr, ctx);
+      // MFA turned on (or the account disabled) while this was in flight: its revocation may have run before the session existed.
+      const current = await adapter.getUserById(user.id);
+      if (!current || current.disabledAt || (current.mfaEnabled && !user.mfaEnabled && !amr.includes("hwk"))) {
+        await adapter.deleteSession(result.session.id);
+        return self.completeSignIn(tenantId, userId, amr, ctx);
+      }
       await self.emit({ type: "user.signed_in", tenantId, userId: user.id, amr: [...amr], ctx });
       return { mfaRequired: false, ...result };
     },

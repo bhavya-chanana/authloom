@@ -175,6 +175,12 @@ export function createMfa(internals: AuthloomInternals, tenantId: string): Mfa {
       const prior = Array.isArray(row.data?.amr) ? (row.data.amr as AuthMethod[]) : [];
       const amr = [...new Set<AuthMethod>([...prior, "otp"])];
       const result = await internals.createSessionFor(tenantId, user, amr, ctx);
+      // A password reset or disable that ran after the challenge was consumed revoked everything but this session.
+      const current = await adapter.getUserById(user.id);
+      if (!current || current.disabledAt || current.passwordHash !== user.passwordHash) {
+        await adapter.deleteSession(result.session.id);
+        throw new AuthloomError("INVALID_TOKEN", "Invalid token");
+      }
       await internals.emit({ type: "user.signed_in", tenantId, userId: user.id, amr: [...amr], ctx });
       return result;
     },

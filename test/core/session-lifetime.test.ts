@@ -47,6 +47,25 @@ describe("absolute lifetime settings", () => {
     expect(() => mk({ session: { absoluteTtlSeconds } })).toThrow(/session\.absoluteTtlSeconds/);
     expect(() => mk({ refreshToken: { absoluteTtlSeconds } })).toThrow(/refreshToken\.absoluteTtlSeconds/);
   });
+  it("a sliding session is extended, but never past its absolute end", async () => {
+    const s = mk({ session: { ttlSeconds: (7 * DAY) / 1000 } });
+    const r = await verifiedUser(s);
+    const end = r.session.createdAt.getTime() + 30 * DAY;
+    let last = 0;
+    for (let d = 5; d < 30; d += 5) {
+      s.clock.advance(5 * DAY);
+      last = (await s.auth.validateSession(r.sessionToken))!.session.expiresAt.getTime();
+      expect(last).toBe(Math.min(s.clock.now().getTime() + 7 * DAY, end));
+    }
+    expect(last).toBe(end);
+  });
+  it("a 0.8.0 session extended past the cap reports its real end", async () => {
+    const s = mk();
+    const r = await verifiedUser(s);
+    s.clock.advance(20 * DAY);
+    await s.adapter.updateSession(r.session.id, { expiresAt: new Date(s.clock.now().getTime() + 30 * DAY), lastUsedAt: s.clock.now() });
+    expect((await s.auth.validateSession(r.sessionToken))!.session.expiresAt.getTime()).toBe(r.session.createdAt.getTime() + 30 * DAY);
+  });
   it("lastUsedAt keeps moving once the session is at its absolute end", async () => {
     const s = mk();
     const r = await verifiedUser(s);
@@ -143,6 +162,12 @@ describe("refresh tokens and the session that minted them (L2)", () => {
     expect(await code(s.auth.issueTokens(r.user.id, undefined, { sessionId: r.session.id }))).toBe("INVALID_TOKEN");
     expect(revoked).toHaveLength(1);
   });
+  it("issueTokens refuses the id of a session that has expired", async () => {
+    const s = mk();
+    const r = await verifiedUser(s);
+    s.clock.advance(31 * DAY);
+    expect(await code(s.auth.issueTokens(r.user.id, undefined, { sessionId: r.session.id }))).toBe("INVALID_TOKEN");
+  });
   it("refresh fails for a disabled user", async () => {
     const s = mk();
     const r = await verifiedUser(s);
@@ -179,6 +204,45 @@ describe("factor changes cut off other sessions and tokens (L5)", () => {
     await s.auth.mfa.removeFactor(a.user.id, enr.factorId, { keepSessionId: a.session.id });
     expect([await alive(s, a.sessionToken), await alive(s, b.sessionToken)]).toEqual([true, false]);
     expect(await code(s.auth.refresh(t.refreshToken))).toBe("INVALID_TOKEN");
+  });
+  it.each(["change", "everywhere"])("a pending reset link dies with the other credentials (%s)", async (how) => {
+    const s = mk();
+    const a = await verifiedUser(s);
+    await s.auth.requestPasswordReset("a@b.co");
+    const link = s.mails.at(-1)!.token;
+    if (how === "change") await s.auth.changePassword(a.user.id, PW, "another long password 1");
+    else await s.auth.signOutEverywhere(a.user.id);
+    expect(await code(s.auth.resetPassword(link, "a third long password 1"))).toBe("INVALID_TOKEN");
+  });
+  /** Runs `during` once, right before the next session row is written. */
+  const beforeNextSession = (s: S, during: () => Promise<unknown>) => {
+    const create = s.adapter.createSession.bind(s.adapter);
+    s.adapter.createSession = async (row) => {
+      s.adapter.createSession = create;
+      await during();
+      return create(row);
+    };
+  };
+  it("a password sign-in in flight while MFA is turned on gets the challenge, not a session", async () => {
+    const s = mk();
+    const a = await verifiedUser(s);
+    const enr = await s.auth.mfa.enrollTotp(a.user.id);
+    beforeNextSession(s, () => s.auth.mfa.confirmTotp(a.user.id, enr.factorId, totp(s, enr.secret), { keepSessionId: a.session.id }));
+    expect((await s.auth.signIn({ email: "a@b.co", password: PW })).mfaRequired).toBe(true);
+    expect((await s.adapter.listSessionsByUser(a.user.id)).map((x) => x.id)).toEqual([a.session.id]);
+  });
+  it("an MFA sign-in in flight during a password reset does not survive it", async () => {
+    const s = mk();
+    const a = await verifiedUser(s);
+    const enr = await s.auth.mfa.enrollTotp(a.user.id);
+    await s.auth.mfa.confirmTotp(a.user.id, enr.factorId, totp(s, enr.secret));
+    s.clock.advance(31_000);
+    const ch = await s.auth.signIn({ email: "a@b.co", password: PW });
+    if (!ch.mfaRequired) throw new Error("expected challenge");
+    await s.auth.requestPasswordReset("a@b.co");
+    beforeNextSession(s, () => s.auth.resetPassword(s.mails.at(-1)!.token, "another long password 1"));
+    expect(await code(s.auth.mfa.verifySignIn(ch.mfaToken, { code: totp(s, enr.secret) }))).toBe("INVALID_TOKEN");
+    expect(await s.adapter.listSessionsByUser(a.user.id)).toEqual([]);
   });
   it("revokeAllCredentials (password reset) also deletes pending MFA and magic-link tokens", async () => {
     const s = mk({ magicLink: {} });

@@ -303,7 +303,7 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
         await adapter.deleteSession(session.id); // enforcement came on after this session was made: end it for good
         return null;
       }
-      let current: Session = session;
+      let current: Session = session.expiresAt.getTime() > end ? { ...session, expiresAt: new Date(end) } : session;
       let extended = false;
       const lastExtended = session.expiresAt.getTime() - sessionTtl * 1000;
       if (t.getTime() - lastExtended > sessionUpdateAge * 1000 && session.expiresAt.getTime() < end) {
@@ -314,7 +314,7 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
         }
       } else if (t.getTime() - session.lastUsedAt.getTime() > sessionUpdateAge * 1000) {
         // Already at its absolute end: nothing to extend, but keep "last used" true.
-        current = (await adapter.updateSession(session.id, { lastUsedAt: t })) ?? session;
+        current = (await adapter.updateSession(session.id, { expiresAt: new Date(end), lastUsedAt: t })) ?? current;
       }
       return { user: toPublicUser(user), session: current, extended };
     },
@@ -352,7 +352,8 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
       if (addSeconds(f.authTime ?? f.familyCreatedAt, refreshAbsolute).getTime() <= now().getTime()) throw new AuthloomError("LOGIN_REQUIRED", "Sign in again to get tokens");
       const result = await pair(userId, f, extraClaims);
       // Close the race with a sign-out that ended the session before this family was stored (signOut deletes, then revokes).
-      if (f.sessionId && !(await adapter.listSessionsByUser(userId)).some((s) => s.id === f.sessionId)) {
+      const live = (s: Session) => s.id === f.sessionId && Math.min(s.expiresAt.getTime(), addSeconds(s.createdAt, sessionAbsolute).getTime()) > now().getTime();
+      if (f.sessionId && !(await adapter.listSessionsByUser(userId)).some(live)) {
         await adapter.revokeRefreshTokenFamily(f.familyId, now());
         throw new AuthloomError("INVALID_TOKEN", "The session has ended");
       }

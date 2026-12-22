@@ -182,7 +182,7 @@ export const { GET, POST, PUT, PATCH, DELETE } = authloomScimNext(auth, { basePa
 
 ```ts
 const { factorId, otpauthUrl } = await auth.mfa.enrollTotp(userId); // show as QR
-const { recoveryCodes } = await auth.mfa.confirmTotp(userId, factorId, code); // ends the user's other sessions and refresh tokens; { keepSessionId } keeps one (same for removeFactor, passkeys.remove)
+const { recoveryCodes } = await auth.mfa.confirmTotp(userId, factorId, code); // ends the user's sessions and refresh tokens; pass { keepSessionId: session.id } to keep the caller signed in (same for removeFactor, passkeys.remove)
 
 // Passkeys need the `webauthn` option above, otherwise these throw CONFIG_ERROR.
 const { challengeId, options } = await auth.passkeys.startRegistration(userId);

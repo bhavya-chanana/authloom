@@ -143,7 +143,7 @@ console.log("authloom migrations applied");
 Postgres also offers two other ways to migrate. Pick one and stick with it:
 
 - `runMigrations(pool, { schema })`, exported from `authloom/adapters/postgres`, applies the same pending migrations.
-- `migrations/*.sql` in the package mirror each migration, for teams that run SQL through their own tooling (Flyway, Atlas, Prisma Migrate). Apply them in order (`0001_init.sql` to `0006_sign_in_attempts.sql`); they are written with `IF NOT EXISTS` so replays are harmless.
+- `migrations/*.sql` in the package mirror each migration, for teams that run SQL through their own tooling (Flyway, Atlas, Prisma Migrate). Apply them in order (`0001_init.sql` to `0007_refresh_token_session.sql`), before you deploy the version that needs them (0007 comes with the absolute lifetimes: without it, issuing tokens and signing out fail); they are written with `IF NOT EXISTS` so replays are harmless.
 
 ### 1.2 Create the authloom instance
 
@@ -462,7 +462,7 @@ The HTTP API is the same as the Express one, mounted under `basePath` (`/api/aut
 
 You can use either or both.
 
-**Sessions (cookies).** The browser holds an opaque token; only its SHA-256 hash is stored. Right for server-rendered apps and SPAs on the same site. Sessions slide: 30 days by default, extended when more than a day old, but never past `session.absoluteTtlSeconds` after sign-in (default 30 days). They are individually revocable (`signOut`, `signOutEverywhere`); `signOut` also revokes the refresh tokens minted from that session via `/token`. Confirming or removing an MFA factor, or removing a passkey, ends the user's other sessions and all their refresh tokens (`keepSessionId` option keeps one session; the HTTP routes keep the caller's).
+**Sessions (cookies).** The browser holds an opaque token; only its SHA-256 hash is stored. Right for server-rendered apps and SPAs on the same site. Sessions slide: 30 days by default, extended when more than a day old, but never past `session.absoluteTtlSeconds` after sign-in (default 30 days). They are individually revocable (`signOut`, `signOutEverywhere`); `signOut` also revokes the refresh tokens minted from that session via `/token`. Confirming or removing an MFA factor, or removing a passkey, ends the user's other sessions and all their refresh tokens (`keepSessionId` option keeps one session; the HTTP routes keep the caller's, direct callers must pass it or the current session ends too). All of these, a password change or reset, disabling and signing out everywhere also cancel what is still pending: authorization codes, MFA challenges, magic links and password-reset links.
 
 **JWT access tokens plus refresh tokens.** Right for mobile apps, third-party API clients, and services that verify tokens without calling you. Access tokens last 15 minutes by default and are verified by signature (JWKS). Refresh tokens last 30 days, rotate on every use (the family ends at `refreshToken.absoluteTtlSeconds`, default 30 days), and reuse of a used token revokes the whole family (`TOKEN_REUSED`). Access tokens are stateless: after sign-out, disable or reset they stay valid until they expire (15 minutes by default); refresh is refused for disabled users.
 

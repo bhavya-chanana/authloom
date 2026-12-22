@@ -122,6 +122,43 @@ describe("token: authorization_code", () => {
     const r = await exchange(c, codeParams(await getCode(h, c.client.id, session, { scope: "openid offline_access" })));
     expect((await refresh(c, r.body!.refresh_token as string)).status).toBe(200);
   });
+  it("a family rotated every day ends 30 days after the sign-in, and a 0.8.0 row 30 days after it was issued", async () => {
+    const c = await confidential();
+    const { session, user } = await signedUp(h);
+    let r = await exchange(c, codeParams(await getCode(h, c.client.id, session, { scope: "openid offline_access" })));
+    for (let d = 1; d < 30; d++) {
+      h.clock.advance(86_400_000);
+      r = await refresh(c, r.body!.refresh_token as string);
+      expect(r.status).toBe(200);
+    }
+    const row = await h.adapter.getRefreshTokenByHash(sha256Hex(r.body!.refresh_token as string));
+    expect(row!.expiresAt.getTime()).toBe(session.authTime.getTime() + 30 * 86_400_000);
+    h.clock.advance(86_400_000);
+    expect((await refresh(c, r.body!.refresh_token as string)).status).toBe(400);
+
+    const t0 = h.clock.now();
+    const at = (ms: number) => new Date(t0.getTime() + ms * 86_400_000);
+    await h.adapter.createRefreshToken({
+      id: "old", userId: user.id, tenantId: "default", clientId: c.client.id, scope: "openid offline_access", amr: ["pwd"], authTime: null, familyCreatedAt: null, sessionId: null,
+      familyId: "old", tokenHash: sha256Hex("old-raw"), parentId: null, expiresAt: at(30), usedAt: null, revokedAt: null, createdAt: t0,
+    });
+    h.clock.advance(20 * 86_400_000);
+    const rotated = (await refresh(c, "old-raw")).body!.refresh_token as string;
+    expect(await h.adapter.getRefreshTokenByHash(sha256Hex(rotated))).toMatchObject({ familyCreatedAt: t0, expiresAt: at(30) });
+    // The cap is checked on use too, not only when the row is written.
+    const stretched = { ...(await h.adapter.getRefreshTokenByHash(sha256Hex(rotated)))!, id: "s", familyId: "s", tokenHash: sha256Hex("stretched"), expiresAt: at(90) };
+    await h.adapter.createRefreshToken(stretched);
+    h.clock.advance(10 * 86_400_000);
+    expect((await refresh(c, "stretched")).status).toBe(400);
+  });
+  it.each(["signOutEverywhere", "changePassword"])("a code not redeemed yet dies with the user's other credentials (%s)", async (how) => {
+    const c = await confidential();
+    const { session, user } = await signedUp(h);
+    const g = await getCode(h, c.client.id, session, { scope: "openid offline_access" });
+    if (how === "changePassword") await h.auth.changePassword(user.id, "correct horse battery", "a brand new password 9");
+    else await h.auth.signOutEverywhere(user.id);
+    expect(err(await exchange(c, codeParams(g)))).toBe("invalid_grant");
+  });
   it("offline_access on a sign-in older than refreshToken.absoluteTtlSeconds asks for a new sign-in", async () => {
     h = setup({ refreshToken: { absoluteTtlSeconds: 3600 } }, { extraScopes: ["api:read", "api:write"] });
     const c = await confidential();

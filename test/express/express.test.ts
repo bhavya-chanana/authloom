@@ -147,6 +147,13 @@ describe("auth routes", () => {
       s.auth.issueTokens = issue;
     }
   });
+  it("POST /token counts the refresh family from the sign-in, not from the call", async () => {
+    const { cookie } = await signedUp(s.app);
+    const issue = vi.spyOn(s.auth, "issueTokens");
+    await request(s.app).post("/auth/token").set("Cookie", cookie);
+    const [session] = await s.auth.adapter.listSessionsByUser((await s.auth.getUserByEmail("a@b.co"))!.id);
+    expect(issue).toHaveBeenCalledWith(session!.userId, undefined, expect.objectContaining({ authTime: session!.createdAt, sessionId: session!.id }));
+  });
   it("tokens route disabled", async () => {
     const t = setup({ routes: { tokens: false } });
     expect((await request(t.app).get("/auth/.well-known/jwks.json")).status).toBe(404);
@@ -701,6 +708,7 @@ describe("new routes (express)", () => {
     expect((await request(s.app).delete("/auth/mfa/factors/f1").set("Cookie", cookie)).status).toBe(204);
     expect((await request(s.app).post("/auth/mfa/factors/f2/delete").set("Cookie", cookie)).status).toBe(204);
     expect(remove.mock.calls.map((x) => x[1])).toEqual(["f1", "f2"]);
+    expect(remove).toHaveBeenCalledWith(id, "f1", expect.objectContaining({ keepSessionId: expect.any(String) }));
     expect((await request(s.app).post("/auth/mfa/recovery-codes").set("Cookie", cookie)).body).toEqual({ recoveryCodes: ["n1"] });
 
     // old session without a strong factor -> REAUTH_REQUIRED
