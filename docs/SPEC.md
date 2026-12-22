@@ -235,7 +235,7 @@ await auth.rbac.can(user.id, "posts:publish", { tenantId });
 
 `verifyAccessToken` accepts only first-party access tokens: header `typ: JWT`, no `client_id`, no ID-token claims. OIDC-provider access tokens (`typ: at+jwt`) are verified with `authloom/resource`.
 
-Every access token of a user names what backs it: `al_rt` (the stored hash of the refresh token issued with it) or, for a client sign-in without a refresh token, `al_sid` (SHA-256 of the session id). `extraClaims` cannot set either. With `jwt.checkRevocation`, `verifyAccessToken`, userinfo and introspection require that refresh token to be unrevoked, or that session to be live, and refuse a token with neither claim. Userinfo and introspection also require the user's consent to cover the token's scopes, unless the client is first-party.
+Every access token of a user names what backs it: `al_rt` (the stored hash of the refresh token issued with it) or, for a client sign-in without a refresh token, `al_sid` (SHA-256 of the session id). `extraClaims` cannot set any of these claims. With `jwt.checkRevocation`, `verifyAccessToken`, userinfo and introspection require that refresh token to be unrevoked, or that session to be live, and refuse a token with neither claim. Unless the client is first-party, userinfo and introspection also require the user's consent to cover the token's scopes and to be the one the token was issued under (`al_con`, when it was given): consent withdrawn and given again does not bring older tokens back.
 
 ### 3.6 Testing
 

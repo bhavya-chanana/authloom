@@ -36,8 +36,8 @@ export interface JwtService {
 }
 
 // azp, nonce and at_hash mark OIDC ID tokens (see authloom/resource), so first-party access tokens never carry them.
-// al_rt and al_sid say which refresh token or session backs a token (jwt.checkRevocation), so callers never set them.
-const RESERVED = new Set(["iss", "aud", "sub", "iat", "exp", "jti", "nbf", "tid", "amr", "azp", "nonce", "at_hash", "client_id", "al_rt", "al_sid"]);
+// al_rt, al_sid and al_con say which refresh token, session and consent back a token (jwt.checkRevocation), so callers never set them.
+const RESERVED = new Set(["iss", "aud", "sub", "iat", "exp", "jti", "nbf", "tid", "amr", "azp", "nonce", "at_hash", "client_id", "al_rt", "al_sid", "al_con"]);
 
 export function generateKeyPairPem(alg: "ES256" | "EdDSA" | "ML-DSA-44" | "ML-DSA-65" | "ML-DSA-87" = "ES256"): { privateKeyPem: string; publicKeyPem: string } {
   const opts = { privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } } as const;

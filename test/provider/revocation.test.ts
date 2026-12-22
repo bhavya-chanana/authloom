@@ -133,6 +133,18 @@ describe("jwt.checkRevocation: provider access tokens at userinfo and introspect
     expect(await w.works(t.access_token)).toEqual(NO);
     expect(await w.works((await w.login("openid")).access_token)).toEqual(YES);
   });
+  it.each([ONLINE, OFFLINE])("withdrawing consent and granting it again does not bring an older token back (%s); widening it leaves tokens alone", async (scope) => {
+    const w = await consented(true);
+    const t = await w.login(scope);
+    w.h.clock.advance(5);
+    await grant(w, `${OFFLINE} api:read`);
+    expect(await w.works(t.access_token)).toEqual(YES);
+    await w.h.provider.revokeConsent(w.who.user.id, w.c.client.id);
+    w.h.clock.advance(5);
+    await grant(w, `${OFFLINE} api:read`);
+    expect(await w.works(t.access_token)).toEqual(NO);
+    expect(await w.works((await w.login(scope)).access_token)).toEqual(YES);
+  });
   it("a token with a refresh token behind it needs consent for its scopes too", async () => {
     const w = await consented(true);
     const t = await w.login(OFFLINE);
@@ -196,6 +208,13 @@ describe("a code needs the consent it was issued under", () => {
     };
     expect(await w.redeem(g)).toMatchObject(refused);
     expect((await w.h.adapter.getRefreshTokenByHash(hash!))!.revokedAt).not.toBeNull();
+  });
+  it("refuses a code issued under a consent that was withdrawn and given again", async () => {
+    const w = await consented(false);
+    const g = await w.mint(OFFLINE);
+    await w.h.provider.revokeConsent(w.who.user.id, w.c.client.id);
+    await grant(w, OFFLINE);
+    expect(await w.redeem(g)).toMatchObject(refused);
   });
   it.each([undefined, "consent"])("the normal flow records consent before it issues a code (prompt=%s), also for a client that was first-party", async (prompt) => {
     const w = await world(true);

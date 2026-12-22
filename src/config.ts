@@ -615,7 +615,7 @@ export interface AuthloomTenant {
   createSession(userId: string, ctx?: RequestContext, opts?: { amr?: AuthMethod[] }): Promise<SessionResult>;
 
   /**
-   * Issue an access + refresh token pair. extraClaims cannot set iss, aud, sub, iat, exp, jti, nbf, tid, amr, azp, nonce, at_hash, client_id, al_rt or al_sid.
+   * Issue an access + refresh token pair. extraClaims cannot set iss, aud, sub, iat, exp, jti, nbf, tid, amr, azp, nonce, at_hash, client_id, al_rt, al_sid or al_con.
    * With sessionId, signing that session out revokes the refresh family (the http `/token` route passes it); it must be a live
    * session of this user, else INVALID_TOKEN. LOGIN_REQUIRED when `authTime` is older than refreshToken.absoluteTtlSeconds.
    */

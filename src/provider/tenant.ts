@@ -34,7 +34,7 @@ const CONSENT_AUD = "authloom:consent";
 const CONSENT_TYP = "al-consent+jwt";
 const AT_TYP = "at+jwt";
 const AL_AFTER_MAX_AGE = 600;
-const RESERVED_CLAIMS = new Set(["iss", "sub", "aud", "exp", "iat", "nbf", "jti", "nonce", "at_hash", "auth_time", "azp", "amr", "tid", "scope", "client_id", "acr", "sid", "al_rt", "al_sid"]);
+const RESERVED_CLAIMS = new Set(["iss", "sub", "aud", "exp", "iat", "nbf", "jti", "nonce", "at_hash", "auth_time", "azp", "amr", "tid", "scope", "client_id", "acr", "sid", "al_rt", "al_sid", "al_con"]);
 const ACR_MFA = "urn:authloom:acr:mfa";
 const ACR_SFA = "urn:authloom:acr:sfa";
 // Passkey sign-ins require user verification (src/core/passkeys.ts), so "hwk" means possession plus
@@ -401,7 +401,7 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
 
   // ── token issuing ──
   /** `backing` names what must still stand for a user's token under jwt.checkRevocation: its refresh token, else its session (hashed: the id is not the client's to know). */
-  async function accessToken(sub: string, client: OAuthClient, scopes: string[], amr: AuthMethod[] | null, backing: { al_rt?: string; al_sid?: string } = {}) {
+  async function accessToken(sub: string, client: OAuthClient, scopes: string[], amr: AuthMethod[] | null, backing: { al_rt?: string; al_sid?: string; al_con?: number } = {}) {
     const token = await (await jwt()).signJwt(
       { scope: scopes.join(" "), client_id: client.id, tid: tenantId, ...(amr ? { amr } : {}), ...backing },
       { issuer, audience: accessAudience, expiresInSeconds: accessTtl, typ: AT_TYP, subject: sub },
@@ -475,7 +475,11 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
     const wantsRefresh = p.client.grantTypes.includes("refresh_token") && (p.forceRefresh || p.scopes.includes("offline_access")) && (!p.authTime || refreshEnd(p.authTime) > now().getTime());
     const refresh = wantsRefresh ? crypto.randomToken() : null;
     const refreshHash = refresh && crypto.sha256Hex(refresh);
-    const access = await accessToken(p.user.id, p.client, p.scopes, p.amr, refreshHash ? { al_rt: refreshHash } : p.sessionId ? { al_sid: crypto.sha256Hex(p.sessionId) } : {});
+    const consent = p.client.firstParty ? null : await adapter.getConsent(p.user.id, p.client.id);
+    const access = await accessToken(p.user.id, p.client, p.scopes, p.amr, {
+      ...(refreshHash ? { al_rt: refreshHash } : p.sessionId ? { al_sid: crypto.sha256Hex(p.sessionId) } : {}),
+      ...(consent ? { al_con: consent.createdAt.getTime() } : {}),
+    });
     const body: Record<string, unknown> = { access_token: access, token_type: "Bearer", expires_in: accessTtl, scope: p.scopes.join(" ") };
     if (p.scopes.includes("openid")) body.id_token = await idToken(p.user, p.client, p.scopes, access, p.amr, p.authTime, p.nonce);
     if (refreshHash) {
@@ -485,11 +489,15 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
     return body;
   }
 
-  /** First-party clients need no consent; any other needs one on record that covers these scopes. authorize() records it before it issues a code. */
-  async function hasConsent(userId: string, client: OAuthClient, scopes: string[]): Promise<boolean> {
+  /**
+   * First-party clients need no consent; any other needs one on record that covers these scopes. authorize() records it before
+   * it issues a code. `since`: it must be the consent given at that time (a token's `al_con`), not one given again after a
+   * withdrawal: withdrawing deletes the record, and widening it keeps `createdAt`.
+   */
+  async function hasConsent(userId: string, client: OAuthClient, scopes: string[], since?: { al_con: unknown }): Promise<boolean> {
     if (client.firstParty) return true;
-    const granted = (await adapter.getConsent(userId, client.id))?.scopes;
-    return !!granted && scopes.every((s) => granted.includes(s));
+    const c = await adapter.getConsent(userId, client.id);
+    return !!c && scopes.every((s) => c.scopes.includes(s)) && (!since || c.createdAt.getTime() === since.al_con);
   }
 
   const issued = (clientId: string, userId: string | null, grantType: string) =>
@@ -621,7 +629,7 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
   /** jwt.checkRevocation for a user's token: what it was issued with (see accessToken) and the consent for its scopes still stand, and SSO enforcement still accepts the sign-in. */
   async function stillStands(p: JWTPayload, user: User, client: OAuthClient, scopes: string[]): Promise<boolean> {
     if (await ssoBlocked(user, Array.isArray(p.amr) ? (p.amr as AuthMethod[]) : [])) return false;
-    if (!(await hasConsent(user.id, client, scopes))) return false;
+    if (!(await hasConsent(user.id, client, scopes, { al_con: p.al_con }))) return false;
     if (p.al_rt !== undefined) return refreshTokenStands(internals, tenantId, user.id, p.al_rt);
     return typeof p.al_sid === "string" && hasLiveSession(internals, user.id, (s) => crypto.sha256Hex(s.id) === p.al_sid);
   }
@@ -762,6 +770,8 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
     const u = await adapter.getUserById(userId);
     if (!u || u.tenantId !== tenantId || !(await loadClient(clientId))) return;
     await adapter.deleteConsent(userId, clientId);
+    // A code issued under this consent must not work under a later one. Codes live a minute; other apps' sign-ins in progress start again.
+    await adapter.invalidateAuthorizationCodesByUser(userId, now());
     await adapter.revokeRefreshTokensByUser(userId, now(), { clientId });
   }
 
