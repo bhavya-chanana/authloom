@@ -1430,15 +1430,19 @@ The email links to your page `/accept-invite?token=...`, which posts to the tena
 // file: web/accept-invite.ts
 import { api } from "./auth-client.js";
 
-type Result = { created: boolean } & ({ mfaRequired: false; user: { id: string } } | { mfaRequired: true; mfaToken: string });
+type Result = { created: boolean } & (
+  | { signInRequired: true; user: { id: string } } // an account that already existed: send them to sign in
+  | { signInRequired?: false; mfaRequired: false; user: { id: string } }
+  | { signInRequired?: false; mfaRequired: true; mfaToken: string }
+);
 
-/** Accepting is single use. A new user needs a password (or sets one later); an existing user just gains the roles. */
+/** Accepting is single use. A new user needs a password (or sets one later); an existing user just gains the roles and signs in as usual. */
 export async function acceptInvite(token: string, password?: string, name?: string): Promise<Result> {
   return api<Result>("/invitations/accept", { body: { token, ...(password ? { password } : {}), ...(name ? { name } : {}) } });
 }
 ```
 
-An invitation always works, whatever the sign-up policy, and it creates the user with a verified email. A user who already has a verified account joins and the answer is `signInRequired: true` (HTTP 200, no cookie): an invitation link is not a sign-in link, so the app sends them to its sign-in page. Under `invite-only` or `domain`, plain sign-up, magic links and social or SSO just-in-time provisioning for refused addresses answer `SIGNUP_NOT_ALLOWED` (403); a refused magic-link request stays silent. Existing users keep signing in.
+An invitation always works, whatever the sign-up policy, and it creates the user with a verified email. Only a newly created user is signed in. Any existing account, verified or not, joins and the answer is `signInRequired: true` (HTTP 200, no cookie): an invitation link is not a sign-in link, so the app sends them to its sign-in page. An unverified account is scrubbed and verified first (its earlier password, factors and sessions are removed), then signs in through a magic link or a password reset, so configure at least one of them. A `password` sent for an existing account is ignored. Under `invite-only` or `domain`, plain sign-up, magic links and social or SSO just-in-time provisioning for refused addresses answer `SIGNUP_NOT_ALLOWED` (403); a refused magic-link request stays silent. Existing users keep signing in.
 
 ### 3.3 Verified domains, auto-join and discovery
 

@@ -45,7 +45,8 @@ export function signInPage(c: FormContext & { email?: string; reauth?: boolean }
   <input id="password" name="password" type="password" autocomplete="current-password" required>
   <button type="submit">Sign in</button>
 </form>
-<p class="muted">New here? <a href="${c.base}/sign-up${esc(q)}">Create an account</a></p>`);
+<p class="muted">New here? <a href="${c.base}/sign-up${esc(q)}">Create an account</a></p>${c.base ? `
+<p class="muted"><a href="${c.base}/forgot-password">Forgot your password?</a></p>` : ""}`);
 }
 
 export function signUpPage(c: FormContext & { email?: string; name?: string }): string {
