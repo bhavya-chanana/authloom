@@ -44,8 +44,9 @@ const printable = (s: string, max: number) => (s.length > max ? `${s.slice(0, ma
 
 /** One line per rejected form or sign-in state. `reason` is ours: never put a token, cookie or form field in it. */
 export function logRejected(req: Request, status: number, reason: string): void {
-  // originalUrl, because routers are mounted under /t/<id>; without the query string, which can hold tokens.
-  const path = printable(req.originalUrl.split(/[?#]/, 1)[0]!, 200);
+  // baseUrl, because routers are mounted under /t/<id>. Never originalUrl: its query string can hold tokens, and an
+  // absolute-form request target (http://user:pass@host/path) credentials.
+  const path = printable(req.baseUrl + req.path, 200);
   console.warn(`[auth-server] ${req.method} ${path} -> ${status} ${reason}`);
 }
 

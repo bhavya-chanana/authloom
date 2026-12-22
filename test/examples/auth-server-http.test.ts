@@ -1,9 +1,12 @@
 import { createHmac, hkdfSync } from "node:crypto";
+import { createServer } from "node:http";
+import { connect, type AddressInfo } from "node:net";
 import express from "express";
 import type { Request, Response } from "express";
 import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearCookie, csrf, parseCookies, sameOriginPosts, securityHeaders, signedValue } from "../../examples/auth-server/src/http.js";
+import { startFakeProvider, type FakeProvider } from "../oauth/fake-provider.js";
 import { bootAuthServer } from "./auth-server.js";
 
 function fakeRes() {
@@ -66,6 +69,21 @@ function formApp() {
   router.get("/form", (req, res) => void res.send(guard.token(req, res)));
   router.post("/form", sameOriginPosts(ORIGIN), express.urlencoded({ extended: false }), guard.check, (_req, res) => void res.send("accepted"));
   return express().use("/t/:tenant", router);
+}
+/** Sends the request target exactly as given (HTTP clients rewrite or refuse the absolute form). Resolves to the status. */
+async function rawRequest(app: express.Express, method: string, target: string, headers: Record<string, string> = {}): Promise<number> {
+  const server = createServer(app);
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  try {
+    const head = Object.entries({ host: "login.example", connection: "close", "content-length": "0", ...headers }).map(([k, v]) => `${k}: ${v}\r\n`);
+    return await new Promise((resolve, reject) => {
+      let data = "";
+      const socket = connect((server.address() as AddressInfo).port, "127.0.0.1", () => void socket.write(`${method} ${target} HTTP/1.1\r\n${head.join("")}\r\n`));
+      socket.on("data", (d) => (data += d.toString("latin1"))).on("error", reject).on("close", () => resolve(Number(data.split(" ")[1])));
+    });
+  } finally {
+    await new Promise((done) => server.close(done));
+  }
 }
 const post = (path = "/t/acme/form") => request(formApp()).post(path).type("form");
 const tokenFor = async (id: string) => (await request(formApp()).get("/t/acme/form").set("Cookie", `idp.csrf=${id}`)).text;
@@ -139,8 +157,9 @@ describe("auth-server rejected form logging", () => {
   it("keeps a hostile path and origin on one short printable line", () => {
     const res = { status: () => res, type: () => res, send: () => res } as unknown as Response;
     const bad = "\r\n[auth-server] forged\u001b[2J\u009b\u2028\u0000";
-    const send = (originalUrl: string, origin: string) =>
-      sameOriginPosts(ORIGIN)({ method: "POST", originalUrl, headers: { origin } } as unknown as Request, res, () => expect.unreachable());
+    // Express's own request prototype, so req.path is the real one.
+    const send = (url: string, origin: string) =>
+      sameOriginPosts(ORIGIN)(Object.assign(Object.create(express.request) as Request, { method: "POST", url, originalUrl: url, baseUrl: "", headers: { origin } }), res, () => expect.unreachable());
     send(`/a${bad}?q=query-secret`, `https://evil${bad}"`);
     send(`/${"p".repeat(20_000)}`, `https://${"o".repeat(20_000)}`);
     send("/a#frag-secret", "null");
@@ -160,5 +179,78 @@ describe("auth-server rejected form logging", () => {
     const r = await browser.get("/t/globex/sso/conn1/callback?code=query-secret&state=state-secret");
     expect(r.status).toBe(400);
     expect(lines).toEqual([["warn", "[auth-server] GET /t/globex/sso/conn1/callback -> 400 sso state cookie missing or invalid"]]);
+  });
+
+  it("logs only the path of an absolute-form request target, never its userinfo or host", async () => {
+    const { app, auth } = await bootAuthServer();
+    await auth.tenants.create({ id: "globex", name: "Globex" });
+    lines = [];
+    const at = (path: string) => `http://proxy-user:proxy-pass@login.example${path}?token=query-secret`;
+    expect(await rawRequest(formApp(), "POST", at("/t/acme/form"), { origin: "https://evil.example" })).toBe(403);
+    expect(await rawRequest(formApp(), "POST", at("/t/acme/form"))).toBe(403);
+    expect(await rawRequest(app, "POST", at("/sign-in"))).toBe(403); // mounted at the root
+    expect(await rawRequest(app, "GET", at("/t/globex/sso/conn1/callback"))).toBe(400);
+    expect(lines).toEqual([
+      ["warn", '[auth-server] POST /t/acme/form -> 403 cross-origin request, origin "https://evil.example"'],
+      ["warn", "[auth-server] POST /t/acme/form -> 403 csrf cookie missing"],
+      ["warn", "[auth-server] POST /sign-in -> 403 csrf cookie missing"],
+      ["warn", "[auth-server] GET /t/globex/sso/conn1/callback -> 400 sso state cookie missing or invalid"],
+    ]);
+  });
+
+  describe("SSO callback with a valid state cookie", () => {
+    let fake: FakeProvider;
+    beforeEach(async () => void (fake = await startFakeProvider("ES256")));
+    afterEach(() => fake.close());
+
+    /** An organization with a connection, and a browser that has just started signing in through it. */
+    async function begin() {
+      const { app, auth, browser } = await bootAuthServer();
+      await auth.tenants.create({ id: "globex", name: "Globex" });
+      const c = await auth.tenant("globex").sso.create({ name: "IdP", issuer: fake.issuer, clientId: fake.clientId, clientSecret: fake.clientSecret });
+      const start = await browser.get(`/t/globex/sso/${c.id}`);
+      expect(start.status).toBe(303);
+      lines = [];
+      const url = start.headers.location!;
+      const cookie = (start.headers["set-cookie"] as unknown as string[]).map((v) => v.split(";")[0]!).join("; ");
+      return { app, auth, browser, path: `/t/globex/sso/${c.id}/callback`, cookie, url, state: new URL(url).searchParams.get("state")! };
+    }
+    const refused = (path: string) => [["warn", `[auth-server] GET ${path} -> 400 sso callback refused: OAUTH_ERROR`]];
+
+    it("logs a forged state once, by error code, without the state or the code", async () => {
+      const { browser, path, url, state } = await begin();
+      const code = fake.issueCode(url);
+      expect((await browser.get(`${path}?code=${code}&state=forged-state`)).status).toBe(400);
+      expect(lines).toEqual(refused(path));
+      for (const secret of ["forged-state", state, code]) expect(JSON.stringify(lines)).not.toContain(secret);
+    });
+
+    it("logs a refusal by the provider once, without the provider's text", async () => {
+      const { browser, path, state } = await begin();
+      const q = new URLSearchParams({ error: "access_denied", error_description: "provider text\r\n[auth-server] forged", state });
+      expect((await browser.get(`${path}?${q}`)).status).toBe(400);
+      expect(lines).toEqual(refused(path));
+    });
+
+    it("logs only the path when the target is in absolute form", async () => {
+      const { app, path, cookie } = await begin();
+      expect(await rawRequest(app, "GET", `http://proxy-user:proxy-pass@login.example${path}?code=c&state=forged-state`, { cookie })).toBe(400);
+      expect(lines).toEqual(refused(path));
+    });
+
+    it("logs an unexpected error once, as an error", async () => {
+      const { auth, browser, path, state } = await begin();
+      const tenant = auth.tenant("globex");
+      vi.spyOn(auth, "tenant").mockReturnValue({ ...tenant, sso: { ...tenant.sso, callback: () => Promise.reject(new Error("database down")) } });
+      expect((await browser.get(`${path}?code=c&state=${state}`)).status).toBe(500);
+      expect(lines).toEqual([["error", "[auth-server]", "Error: database down"]]);
+    });
+
+    it("logs nothing for a completed sign-in", async () => {
+      const { browser, path, url, state } = await begin();
+      const code = fake.issueCode(url, { claims: { sub: "u-1", email: "pat@globex.example", email_verified: true } });
+      expect((await browser.get(`${path}?code=${code}&state=${state}`)).status).toBe(303);
+      expect(lines).toEqual([]);
+    });
   });
 });

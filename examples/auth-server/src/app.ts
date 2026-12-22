@@ -289,6 +289,7 @@ export function createApp(config: Config, { auth, provider }: Services): express
       if (r.mfaRequired) return html(res, 200, v.totpPage({ ...formCtx(req, res, returnTo), mfaToken: r.mfaToken }));
       await finishSignIn(req, res, r, returnTo);
     } catch (e) {
+      if (isAuthloomError(e) && e.status < 500) logRejected(req, e.status, `sso callback refused: ${e.code}`); // messageOf logs the rest
       html(res, statusOf(e), o.orgSignInPage({ ...formCtx(req, res, null), error: messageOf(e) }));
     }
   });
