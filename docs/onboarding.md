@@ -1647,7 +1647,7 @@ Tick these off before launch. Each item says where in authloom it lives.
 - [ ] The JWT private key is a real key (`generateKeyPairPem`), not shared across environments.
 - [ ] You have rehearsed rotation.
 
-Rotate the **secret** by listing the new one first. New values use the first entry; old values still decrypt and are re-encrypted with the current secret the next time they are written (OAuth tokens on sign-in and refresh). Drop an old secret only after its values have been rewritten. Values written by 0.8.0 keep decrypting after an upgrade and are rewritten in the current format the same way (TOTP secrets after the user's next successful code); newly written TOTP ciphertexts are bound to its tenant, user and factor.
+Rotate the **secret** by listing the new one first. New values use the first entry; old values still decrypt and are re-encrypted with the current secret the next time they are written (OAuth tokens on sign-in and refresh). Drop an old secret only after its values have been rewritten. Values written by 0.8.0 keep decrypting after an upgrade and are rewritten in the current format the same way (TOTP secrets after the user's next successful code); newly written TOTP ciphertexts are bound to their tenant, user and factor. Version 0.8.0 cannot read values written by a newer version, so update every instance together (no rolling deploy) and do not roll back to it: a user whose TOTP secret was already rewritten could not finish an MFA sign-in there. A value written by 0.8.0 stays unbound until it is rewritten.
 
 ```ts
 // file: lib/rotation.ts
