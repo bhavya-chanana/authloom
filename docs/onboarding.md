@@ -389,11 +389,17 @@ Your own routes can be protected three ways: `a.requireAuth()` (cookie or Bearer
 
 The Next.js adapter is built on the Fetch API (`Request`/`Response`), so it works in any runtime that has them. It needs the Node.js runtime because of argon2 and database drivers.
 
+Next.js resolves TypeScript imports without the `.js` extension that the samples above use for Node, and its build stops at `Can't resolve './env.js'`. In a Next.js project, drop the extension from the relative imports in the files you copied:
+
+```bash
+perl -pi -e 's/(from "\.[^"]*)\.js"/$1"/' lib/*.ts
+```
+
 ```ts
 // file: lib/auth-http.ts
 import { authloomNext } from "authloom/next";
-import { auth } from "./authloom.js";
-import { required } from "./env.js";
+import { auth } from "./authloom";
+import { required } from "./env";
 
 export const authHttp = authloomNext(auth, {
   secret: required("AUTHLOOM_SECRET"),
@@ -439,22 +445,22 @@ export default async function Dashboard() {
 }
 ```
 
-Middleware. Next middleware runs on the Edge runtime by default, where argon2 and database drivers do not run. In `mode: "cookie"` it only checks that a session cookie is present. That is a convenience redirect, not a security boundary: always validate again with `getSession` or `withAuth` where the data is read.
+Redirecting signed-out visitors. Next.js 16 runs `proxy.ts` before a request, on the Node.js runtime. In `mode: "cookie"` the helper only checks that a session cookie is present. That is a convenience redirect, not a security boundary: always validate again with `getSession` or `withAuth` where the data is read.
 
 ```ts
-// file: middleware.ts
+// file: proxy.ts
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { authHttp } from "@/lib/auth-http";
 
-const mw = authHttp.middleware({ mode: "cookie", protect: (p) => p.startsWith("/dashboard"), redirectTo: "/login" });
+const guard = authHttp.middleware({ mode: "cookie", protect: (p) => p.startsWith("/dashboard"), redirectTo: "/login" });
 
-export async function middleware(req: NextRequest) {
-  return (await mw(req)) ?? NextResponse.next();
+export async function proxy(req: NextRequest) {
+  return (await guard(req)) ?? NextResponse.next();
 }
 ```
 
-(`lib/auth-http.ts` imports the database adapter, which is not edge-safe. If your middleware runs on the Edge runtime, create the middleware helper from a module that does not import `lib/authloom`, or set `export const runtime = "nodejs"` in `middleware.ts` on Next 15.2+.)
+On Next.js 15 the file is `middleware.ts` and the function is `middleware`. That file runs on the Edge runtime by default, where argon2 and database drivers do not run, and `lib/auth-http.ts` imports both: add `export const config = { runtime: "nodejs" }` (stable since 15.5), or create the helper from a module that does not import `lib/authloom`.
 
 The HTTP API is the same as the Express one, mounted under `basePath` (`/api/auth/sign-in`, and so on). Use the same browser helper with `fetch("/api/auth" + path)`.
 
@@ -687,8 +693,8 @@ On the Next.js adapter pass the same `oauth` option, but the routes live under `
 ```ts
 // file: lib/oauth.next.ts
 import { createOAuth, github, google } from "authloom/oauth";
-import { auth, APP_URL } from "./authloom.js";
-import { required } from "./env.js";
+import { auth, APP_URL } from "./authloom";
+import { required } from "./env";
 
 // Same as lib/oauth.ts, with redirect URIs under /api/auth (the basePath of lib/auth-http.ts).
 export const oauth = createOAuth(auth, {
@@ -1118,7 +1124,7 @@ console.log("WORKER client id:", worker.client.id, "secret (shown once):", worke
 
 // A demo user, so the flow can be tried end to end.
 try {
-  const r = await auth.signUp({ email: "demo@example.com", password: "demo-password-123" });
+  const r = await auth.signUp({ email: "demo@example.com", password: "velvet-tractor-lantern" });
   if (!r.verificationRequired) await auth.signOut(r.sessionToken);
 } catch (e) {
   if (!isAuthloomError(e) || e.code !== "EMAIL_TAKEN") throw e;
@@ -1153,7 +1159,7 @@ APIs verify these tokens with `authloom/resource` exactly as in [1.12](#112-api-
 
 ### 2.4 Integrate an app (relying party)
 
-An app built with authloom needs its own `createAuthloom` (for its local user records and session) and the generic `oidc()` provider pointed at the login service. authloom does discovery, PKCE, state, nonce and ID token validation. The app gets its own users: the first sign-in creates a local user from the ID token's `sub` and email (linked by verified email afterwards).
+An app built with authloom needs its own `createAuthloom` (for its local user records and session) and the generic `oidc()` provider pointed at the login service. authloom does discovery, PKCE, state, nonce and ID token validation. The app gets its own users (copy `lib/env.ts` from section 1 into its `lib/`): the first sign-in creates a local user from the ID token's `sub` and email (linked by verified email afterwards).
 
 ```ts
 // file: shop/lib/auth.ts
@@ -1162,7 +1168,7 @@ import { createAuthloom } from "authloom";
 import { postgresAdapter } from "authloom/adapters/postgres";
 import { authloomNext } from "authloom/next";
 import { createOAuth, oidc } from "authloom/oauth";
-import { required } from "../../lib/env.js";
+import { required } from "./env";
 
 const APP_URL = required("APP_URL").replace(/\/+$/, ""); // https://shop.example.com
 const secure = APP_URL.startsWith("https:");
@@ -1189,6 +1195,7 @@ export const oauth = createOAuth(auth, {
     }),
   ],
   storeTokens: true, // keep the access token (encrypted at rest) so server code can call APIs for the user
+  // allowInsecureRequests: true, // local development only: lets the issuer be http://localhost
 });
 
 export const authHttp = authloomNext(auth, {
@@ -1221,7 +1228,7 @@ The sign-in link is `<a href="/api/auth/oauth/acme">Sign in</a>`. After the call
 
 ```ts
 // file: shop/lib/api.ts
-import { oauth, PROVIDER_ID } from "./auth.js";
+import { oauth, PROVIDER_ID } from "./auth";
 
 /** The user's access token for the login service's APIs, or null when it expired (send them through sign-in again). */
 export async function accessTokenFor(userId: string): Promise<string | null> {
@@ -1470,6 +1477,9 @@ A claim is not permanent: DNS can change after verification. Run `acme.domains.r
 
 ```ts
 // file: jobs/recheck-domains.ts
+import { auth } from "../lib/authloom.js";
+
+const acme = auth.tenant("acme");
 for (const d of await acme.domains.list()) {
   const { verified } = await acme.domains.recheck(d.id);
   if (!verified) console.warn(`domain ${d.domain} no longer verified`);
