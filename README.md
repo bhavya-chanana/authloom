@@ -16,7 +16,7 @@ Self-hosted authentication and authorization for Node.js. Use it for in-house au
 - Frameworks: Express, Next.js App Router (any Fetch API runtime)
 - API security: resource server for verifying access tokens in any API, signing key rotation, secret rotation with optional KMS envelope encryption
 
-> Status: pre-release (0.x). Not yet published to npm. See [docs/SPEC.md](docs/SPEC.md) for the spec and roadmap.
+> Status: pre-release (0.x), published to npm under the `next` tag. See [docs/SPEC.md](docs/SPEC.md) for the spec and roadmap.
 
 **New here? Start with the [onboarding guide](docs/onboarding.md):** choose a mode (embedded, central login service, B2B), follow a runnable path, then use the production checklist and troubleshooting tables.
 

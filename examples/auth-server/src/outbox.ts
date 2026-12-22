@@ -28,7 +28,7 @@ export function createOutbox(dir: string | null) {
         const name = `${Date.now()}-${randomBytes(6).toString("hex")}.json`;
         writeFileSync(join(dir, name), JSON.stringify({ ...mail, createdAt: new Date().toISOString() }, null, 2) + "\n", { mode: 0o600 });
       }
-      console.log(`[auth-server] ${mail.kind} email for ${mail.tenantId} queued${dir ? ` in ${dir}` : " (no outbox with an in-memory database, so it is dropped)"}`);
+      console.log(`[auth-server] ${mail.kind} email for ${mail.tenantId} queued${dir ? ` in ${dir}` : " (no mail transport and no OUTBOX_DIR, so it is dropped)"}`);
     },
   };
 }

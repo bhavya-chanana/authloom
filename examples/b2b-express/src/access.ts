@@ -49,8 +49,8 @@ export async function loadMember(config: Config, token: VerifiedToken, accessTok
   if (!res.ok) throw new AccessError(502, "userinfo_unavailable", "The sign-in service could not be reached");
   const info = (await res.json().catch(() => null)) as Record<string, unknown> | null;
   if (!info || info.sub !== token.sub) throw new AccessError(401, "invalid_token", "The access token does not match its user");
-  // Membership is proven, not assumed: a valid token only says someone signed in. At a domain sign-up policy anyone can
-  // create an account at the domain and sign in before confirming the address; roles are granted only after confirmation
+  // Membership is proven, not assumed: a valid token only says someone signed in. Where sign-up is open anyone can
+  // create an account and sign in before confirming the address; roles are granted only after confirmation
   // (auto-join), by an accepted invitation, or by SCIM. So organization data needs a confirmed email AND a role.
   const roles = strings(info.roles);
   if (info.email_verified !== true) throw new AccessError(403, "insufficient_role", "Confirm your email address to join the organization");
