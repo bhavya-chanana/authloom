@@ -251,8 +251,10 @@ describe("hardening", () => {
 
     expect((await b.request(`${stack.idp}/sign-in`, { form: fields })).status).toBe(403); // no token
     expect((await b.request(`${stack.idp}/sign-in`, { form: { ...fields, _csrf: "forged" } })).status).toBe(403);
-    const evil = await b.request(`${stack.idp}/sign-in`, { form: { ...hiddenFields(page.text), ...fields }, headers: { origin: "https://evil.example" } });
-    expect(evil.status).toBe(403);
+    for (const origin of ["https://evil.example", "null"]) {
+      const evil = await b.request(`${stack.idp}/sign-in`, { form: { ...hiddenFields(page.text), ...fields }, headers: { origin } });
+      expect(evil.status, origin).toBe(403);
+    }
     // Sanity check: the genuine form is accepted (unknown account: 401, not 403).
     expect((await b.submit(page, fields)).status).toBe(401);
   });
