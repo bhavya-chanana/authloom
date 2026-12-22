@@ -923,6 +923,8 @@ export function runAdapterConformance(
         const f = await a.createMfaFactor(mkFactor(u.id));
         expect(await a.updateMfaFactor(f.id, { secret: "v3.lost" }, "v2.other")).toBeNull();
         expect(await a.getMfaFactor(f.id)).toEqual(f);
+        expect(await a.updateMfaFactor(f.id, {}, "v2.other")).toBeNull();
+        expect(await a.updateMfaFactor(f.id, {}, f.secret)).toEqual(f);
         expect((await a.updateMfaFactor(f.id, { secret: "v3.new", label: "L" }, f.secret))!).toMatchObject({ secret: "v3.new", label: "L" });
         const won = (await Promise.all(["a", "b", "c", "d"].map((s) => a.updateMfaFactor(f.id, { secret: s }, "v3.new")))).filter(Boolean);
         expect(won).toHaveLength(1);

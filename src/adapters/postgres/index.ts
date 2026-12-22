@@ -79,8 +79,8 @@ export function postgresAdapter(opts: PostgresAdapterOptions): DatabaseAdapter {
       params.push(isJson ? JSON.stringify(v) : v);
       sets.push(`${col} = $${params.length}${isJson ? "::jsonb" : ""}`);
     }
-    if (sets.length === 0) return one(`SELECT * FROM ${T(table)} WHERE id = $1`, [id], map);
     const guard = only ? ` AND ${only[0]} = $${params.push(only[1])}` : "";
+    if (sets.length === 0) return one(`SELECT * FROM ${T(table)} WHERE id = $1${guard}`, params, map);
     return one(`UPDATE ${T(table)} SET ${sets.join(", ")} WHERE id = $1${guard} RETURNING *`, params, map);
   };
 

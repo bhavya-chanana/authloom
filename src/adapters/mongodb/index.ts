@@ -222,7 +222,7 @@ export function mongodbAdapter(opts: MongodbAdapterOptions): DatabaseAdapter {
       const v = patch[k];
       if (v !== undefined) $set[k] = copy(v);
     }
-    if (Object.keys($set).length === 0) return getOne(col, { _id: id }, map);
+    if (Object.keys($set).length === 0) return getOne(col, { ...only, _id: id }, map);
     try {
       const d = await col.findOneAndUpdate({ ...only, _id: id }, { $set }, { returnDocument: "after" });
       return d ? map(d) : null;

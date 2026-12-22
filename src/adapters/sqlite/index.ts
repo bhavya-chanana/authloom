@@ -114,9 +114,10 @@ export function sqliteAdapter(opts: SqliteAdapterOptions): DatabaseAdapter {
       sets.push(`${column} = ?`);
     }
     params.push(id);
-    if (sets.length === 0) return one(`SELECT * FROM ${T(table)} WHERE id = ?`, [id], map);
     if (only) params.push(only[1]);
-    return one(`UPDATE ${T(table)} SET ${sets.join(", ")} WHERE id = ?${only ? ` AND ${only[0]} = ?` : ""} RETURNING *`, params, map);
+    const where = `WHERE id = ?${only ? ` AND ${only[0]} = ?` : ""}`;
+    if (sets.length === 0) return one(`SELECT * FROM ${T(table)} ${where}`, params, map);
+    return one(`UPDATE ${T(table)} SET ${sets.join(", ")} ${where} RETURNING *`, params, map);
   };
 
   /** Runs `fn` inside a SAVEPOINT (valid whether or not the caller already has a transaction open). */

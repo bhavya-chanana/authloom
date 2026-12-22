@@ -52,7 +52,7 @@ export type AuthloomEvent = { tenantId: string } & (
   | { type: "mfa.recovery_code_used"; userId: string; remaining: number }
   /**
    * A code was not checked against this factor. "unbound": `mfa.unboundSecrets: "reject"` refuses it. "unreadable": no
-   * configured `secret` or `kms` key opens it. The caller only sees a wrong code, or CONFIG_ERROR if none of the user's factors opens.
+   * configured `secret` or `kms` key opens it. The caller only sees a wrong code, or CONFIG_ERROR if that leaves no factor to check it against.
    */
   | { type: "mfa.factor_refused"; userId: string; factorId: string; reason: "unbound" | "unreadable" }
   | { type: "passkey.registered"; userId: string; passkeyId: string }

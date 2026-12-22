@@ -165,7 +165,9 @@ export function createMfa(internals: AuthloomInternals, tenantId: string): Mfa {
 
   /**
    * Finds the confirmed factor whose code matches and atomically records the step. Null on no match or replay.
-   * A factor whose secret does not open is skipped, so it can't block the user's others; if that leaves none to check a code against (kms down), it throws, so no correct code counts as a wrong one.
+   * A factor whose secret does not open is skipped, so it can't block the user's others; if that leaves none to
+   * check a code against (kms down), it throws and nothing is counted. With another factor to check, a code for the unreadable
+   * one is a wrong code and counts: otherwise an unreadable factor would allow unlimited guesses at the other.
    */
   async function matchTotp(userId: string, code: string, now: Date): Promise<MfaFactor | null> {
     const factors = (await adapter.listMfaFactors(userId)).filter((f) => f.confirmedAt && f.type === "totp");
