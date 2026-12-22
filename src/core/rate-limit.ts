@@ -30,7 +30,7 @@ const SWEEP_MS = 10_000;
  */
 class SharedCounters {
   private readonly counts: Uint32Array;
-  /** End of each counter's window in Unix seconds (32 bits last until 2106), rounded up so none ends early; 0 = no window. */
+  /** End of each counter's window in Unix seconds (32 bits last until 2106), rounded up so none ends early (see capEnds for the one exception); 0 = no window. */
   private readonly ends: Uint32Array;
   /** When the last window in here ends, in ms. */
   lastEnd = 0;
@@ -50,7 +50,8 @@ class SharedCounters {
   private endFrom(t: number): number {
     return this.windowSeconds > 0 ? Math.min(MAX_U32, Math.max(1, Math.ceil(t / 1000 + this.windowSeconds))) : 0;
   }
-  /** No window may end later than one that starts now. Only finds any after the clock was set back, so it rarely has to look. */
+  /** No window may end later than one that starts now. Only finds any after the clock was set back, so it rarely has to look.
+   * Which of the two times was wrong is unknown then: if the clock later jumps forward again, a capped window ends early by that step. */
   capEnds(t: number): void {
     const max = this.endFrom(t);
     if (this.lastEnd <= max * 1000) return;
@@ -108,14 +109,14 @@ export function memoryRateLimiter(now: () => Date = () => new Date(), maxKeys = 
 }
 
 /** memoryRateLimiter with its sizes open to tests. Not part of the public API. */
-export function createMemoryRateLimiter({ now, maxKeys, slots = OVERFLOW_SLOTS, tables = new Map(), buckets = new Map() }: {
+export function createMemoryRateLimiter({ now, maxKeys, slots = OVERFLOW_SLOTS, tables = new Map(), buckets = new Map(), seed = randomBytes(16) }: {
   now: () => Date;
   maxKeys: number;
   slots?: number;
   tables?: Map<string, Overflow>;
   buckets?: Map<string, Bucket>;
+  seed?: Buffer;
 }): RateLimiter {
-  const seed = randomBytes(16);
   let nextSweep = 0;
   type Opts = RateLimitWindow & { action?: string };
   const allowed = () => ({ allowed: true, retryAfterSeconds: 0 });

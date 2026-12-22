@@ -30,9 +30,10 @@ describe("memoryRateLimiter under a flood of one action", () => {
     expect(await refused(rl, 1000, innocent)).toBeLessThan(10);
   });
 
-  // The rest uses a small table (4,096 counters: /48 budget 16 counters' worth of attempts, /29 budget 64) to stay quick.
+  // The rest uses a small table (4,096 counters: /48 budget 16 counters' worth of attempts, /29 budget 64) to stay quick, and a
+  // fixed seed: with so few counters, two networks would share one in about 1 of 200 runs.
   const small = (o: { now?: () => Date; maxKeys?: number; slots?: number; tables?: Map<string, unknown>; buckets?: Map<string, unknown> } = {}): RateLimiter =>
-    createMemoryRateLimiter({ ...(o as Parameters<typeof createMemoryRateLimiter>[0]), now: o.now ?? (() => new Date()), maxKeys: o.maxKeys ?? 1, slots: o.slots ?? 4096 });
+    createMemoryRateLimiter({ ...(o as Parameters<typeof createMemoryRateLimiter>[0]), now: o.now ?? (() => new Date()), maxKeys: o.maxKeys ?? 1, slots: o.slots ?? 4096, seed: Buffer.alloc(16, 7) });
   const full = async (o: Parameters<typeof small>[0] = {}) => {
     const rl = small(o);
     for (let i = 0; i < (o.maxKeys ?? 1); i++) await rl.consume(`filler${i}`, { limit: 1, windowSeconds: 86_400 });
