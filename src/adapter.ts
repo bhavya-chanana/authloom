@@ -141,7 +141,8 @@ export interface DatabaseAdapter {
   createMfaFactor(factor: MfaFactor): Promise<MfaFactor>;
   getMfaFactor(id: string): Promise<MfaFactor | null>;
   listMfaFactors(userId: string): Promise<MfaFactor[]>;
-  updateMfaFactor(id: string, patch: Partial<Pick<MfaFactor, "confirmedAt" | "label" | "secret">>): Promise<MfaFactor | null>;
+  /** With `ifSecret`, atomically only while the stored secret still equals it; null when it does not (or the factor is missing). */
+  updateMfaFactor(id: string, patch: Partial<Pick<MfaFactor, "confirmedAt" | "label" | "secret">>, ifSecret?: string): Promise<MfaFactor | null>;
   /**
    * Atomically set lastUsedStep only if the stored value is null or less than `step`.
    * Returns the updated factor, or null when the step was already used (replay) or the factor is missing.

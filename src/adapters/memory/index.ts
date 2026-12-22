@@ -399,9 +399,9 @@ export function memoryAdapter(): DatabaseAdapter {
     async listMfaFactors(userId) {
       return sortedCopies([...factors.values()].filter((f) => f.userId === userId), (f) => f.id);
     },
-    async updateMfaFactor(id, patch) {
+    async updateMfaFactor(id, patch, ifSecret) {
       const f = factors.get(id);
-      if (!f) return null;
+      if (!f || (ifSecret !== undefined && f.secret !== ifSecret)) return null;
       const next = { ...f, ...clone(defined(patch)) };
       factors.set(id, next);
       return clone(next);

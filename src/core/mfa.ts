@@ -80,7 +80,9 @@ export function createBindTotpSecrets(internals: AuthloomInternals): Authloom["b
       const opened = await openTotp(box, f.secret, aad).catch(() => null);
       if (opened?.bound) return null;
       if (!opened || hashOf(opened.plain) !== hash) return "skipped";
-      return (await adapter.updateMfaFactor(f.id, { secret: await box.encrypt(opened.plain, aad) })) ? "bound" : null;
+      // Only over the value just read: a sign-in on an instance with a newer key may rewrite it while this encrypts.
+      if (await adapter.updateMfaFactor(f.id, { secret: await box.encrypt(opened.plain, aad) }, f.secret)) return "bound";
+      return (await adapter.getMfaFactor(f.id)) ? "skipped" : null;
     }
 
     // Second pass: secrets are random, so one on several factors was copied and nothing says whose it is.
@@ -186,9 +188,9 @@ export function createMfa(internals: AuthloomInternals, tenantId: string): Mfa {
       const advanced = await adapter.advanceMfaFactorStep(f.id, step);
       if (advanced && stale) {
         // Lazy rotation: rewrite a secret stored under an old key once the user proves they hold it.
-        // A failed rewrite must not fail the sign-in; the old value still decrypts.
+        // A failed rewrite must not fail the sign-in; the old value still decrypts. Not over a value someone else wrote meanwhile.
         try {
-          return (await adapter.updateMfaFactor(f.id, { secret: await getBox().encrypt(plain, aadOf(userId, f.id)) })) ?? advanced;
+          return (await adapter.updateMfaFactor(f.id, { secret: await getBox().encrypt(plain, aadOf(userId, f.id)) }, f.secret)) ?? advanced;
         } catch {
           return advanced;
         }

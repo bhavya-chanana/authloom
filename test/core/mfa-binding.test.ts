@@ -271,9 +271,9 @@ describe("bindTotpSecrets", () => {
     const inner = memoryAdapter();
     const secrets = [newSecret(), newSecret(), newSecret()] as const;
     const broken = Object.assign(new Error(`write failed: ${secrets[0]}`), { code: "57014" });
-    const adapter: DatabaseAdapter = { ...inner, updateMfaFactor: async (id, patch) => {
+    const adapter: DatabaseAdapter = { ...inner, updateMfaFactor: async (id, patch, ifSecret) => {
       if (id === "f-a") throw broken;
-      return inner.updateMfaFactor(id, patch);
+      return inner.updateMfaFactor(id, patch, ifSecret);
     } };
     const kms = localKms(S2, "kid");
     let wraps = 0;
@@ -288,6 +288,31 @@ describe("bindTotpSecrets", () => {
       ["[authloom] bindTotpSecrets could not bind factor f-a:", "Error 57014"],
       ["[authloom] bindTotpSecrets could not bind factor f-b:", "Error"],
     ]);
+  });
+
+  it.each(["bindTotpSecrets", "a sign-in"])("%s on an instance with an older key does not overwrite what a sign-in under the newer key just wrote", async (who) => {
+    const inner = localKms(S2, "old");
+    const b32 = newSecret();
+    let race: (() => Promise<unknown>) | null = null;
+    const kms: KeyManagementProvider = { ...inner, wrapKey: async (k) => {
+      const run = race;
+      race = null;
+      await run?.();
+      return inner.wrapKey(k);
+    } };
+    const w = world(memoryAdapter(), { secret: S1, kms });
+    const newer = localKms(S1, "new");
+    const upgraded = w.instance({ kms: { ...newer, unwrapKey: (v, id) => (id === "new" ? newer : inner).unwrapKey(v, id) } });
+    await w.addFactor(await w.addUser("a"), legacy(b32));
+    if (who === "a sign-in") w.tick();
+    const early = w.codeFor(b32);
+    race = async () => {
+      w.tick();
+      expect(await upgraded.mfa.verifyCode("a", w.codeFor(b32))).toBe(true);
+    };
+    if (who === "a sign-in") expect(await w.auth.mfa.verifyCode("a", early)).toBe(true);
+    else expect(await w.auth.bindTotpSecrets()).toEqual(report({ checked: 1, skipped: [ref("a")] }));
+    expect((await w.stored("f-a")).split(".")[1]).toBe(Buffer.from("new").toString("base64url"));
   });
 
   it("lets other work run between pages of users and between batches of writes", async () => {
