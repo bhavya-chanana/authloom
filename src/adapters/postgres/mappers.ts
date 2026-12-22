@@ -214,6 +214,7 @@ export const mapAuthCode = (r: Row): AuthorizationCode => ({
   authTime: r.auth_time as Date,
   amr: strs(r.amr) as AuthMethod[],
   expiresAt: r.expires_at as Date,
+  sessionId: str(r.session_id),
   usedAt: date(r.used_at),
   familyId: str(r.family_id),
   createdAt: r.created_at as Date,

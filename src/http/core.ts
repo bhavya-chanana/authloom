@@ -719,7 +719,7 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
         return null;
       }
       if (r.extended) setSession(c.cookies, token, r.session);
-      return { token, info: { userId: r.user.id, authTime: r.session.createdAt, amr: r.session.amr } };
+      return { token, info: { userId: r.user.id, authTime: r.session.createdAt, amr: r.session.amr, sessionId: r.session.id } };
     }
 
     get("/.well-known/openid-configuration", async (c) => {

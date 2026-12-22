@@ -442,9 +442,9 @@ export function postgresAdapter(opts: PostgresAdapterOptions): DatabaseAdapter {
     },
     createAuthorizationCode: (c) =>
       insert(
-        `INSERT INTO ${T("authorization_codes")} (code_hash, client_id, user_id, tenant_id, redirect_uri, scope, code_challenge, code_challenge_method, nonce, auth_time, amr, expires_at, used_at, family_id, created_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING *`,
-        [c.codeHash, c.clientId, c.userId, c.tenantId, c.redirectUri, c.scope, c.codeChallenge, c.codeChallengeMethod, c.nonce, c.authTime, c.amr, c.expiresAt, c.usedAt, c.familyId, c.createdAt],
+        `INSERT INTO ${T("authorization_codes")} (code_hash, client_id, user_id, tenant_id, redirect_uri, scope, code_challenge, code_challenge_method, nonce, auth_time, amr, expires_at, used_at, family_id, created_at, session_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING *`,
+        [c.codeHash, c.clientId, c.userId, c.tenantId, c.redirectUri, c.scope, c.codeChallenge, c.codeChallengeMethod, c.nonce, c.authTime, c.amr, c.expiresAt, c.usedAt, c.familyId, c.createdAt, c.sessionId],
         mapAuthCode,
       ),
     getAuthorizationCode: (codeHash) =>

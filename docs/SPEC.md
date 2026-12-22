@@ -38,7 +38,7 @@ It runs inside your server process and stores data in your database. No hosted s
 | P1.4 | Database sessions: opaque random token, only its SHA-256 hash stored, sliding expiry (default 30 days, refreshed when older than 1 day), revocable individually or per user. **[default]** |
 | P1.5 | Token mode: short-lived signed JWT access tokens (default 15 min) plus rotating refresh tokens (default 30 days) with reuse detection that revokes the whole token family. **[default]** |
 | P1.5a | Reuse interval: `refreshToken.reuseIntervalSeconds` (default `0`, strict RFC 9700). With `0`, concurrent refreshes of the same token are reuse: the family is revoked and no token issued during the race survives. With a positive interval, presenting an already-rotated token again within that many seconds of its first rotation is not reuse: it gets a fresh rotation from the same parent (a sibling token in the same family). Returning the original successor is impossible because only token hashes are stored. Revoked families stay revoked; outside the window, reuse revokes the family. Race-safe on every adapter: the first presentation still wins the atomic `markRefreshTokenUsed`, losers re-read the parent's `usedAt` and are judged against the window. Applies to `auth.refresh` and the provider's refresh grant (P4.3). Implemented. **[default: strict]** |
-| P1.6 | Sign out (current session / refresh family) and sign out everywhere. |
+| P1.6 | Sign out (current session / refresh family) and sign out everywhere. Access tokens already issued run until they expire unless `jwt.checkRevocation` is on; client refresh tokens survive a plain sign-out unless the provider's `revokeOnSignOut` is on. **[default: both off]** |
 | P1.7 | Email verification: generate single-use, hashed, expiring token (default 24h); call `sendVerificationEmail` hook; verify endpoint. Unverified sign-in allowed by default, configurable to block. **[default]** |
 | P1.8 | Password reset: request (always reports success to the caller, no enumeration), single-use hashed token (default 1h), reset revokes all sessions and refresh tokens. |
 | P1.9 | Change password (requires current password), revokes other sessions. |
@@ -179,13 +179,13 @@ All IDs are strings (UUIDv7, generated in core so every adapter behaves the same
 - `users`: id, tenant_id, email (unique per tenant, normalized), email_verified_at, password_hash (nullable), name, image, metadata, mfa_enabled, external_id (nullable, unique per tenant when set), created_at, updated_at, disabled_at.
 - `accounts`: OAuth identities. Unique (tenant_id, provider, provider_account_id).
 - `sessions`: id, user_id, tenant_id, token_hash (unique), amr, expires_at, last_used_at, ip, user_agent, created_at.
-- `refresh_tokens`: id, user_id, tenant_id, client_id (null for first-party), scope, family_id, token_hash (unique), parent_id, expires_at, used_at, revoked_at, created_at, family_created_at (when the family started; null on rows from before 0007), session_id (nullable: the session a first-party family came from).
+- `refresh_tokens`: id, user_id, tenant_id, client_id (null for first-party), scope, family_id, token_hash (unique), parent_id, expires_at, used_at, revoked_at, created_at, family_created_at (when the family started; null on rows from before 0007), session_id (nullable: the session the family came from; for client tokens only with the provider option `revokeOnSignOut`).
 - `verification_tokens`: id, tenant_id, identifier, type (`email_verification`, `password_reset`, `magic_link`, `mfa_pending`, `webauthn_challenge`), token_hash (unique), data (json), expires_at, created_at.
 - `roles`: id, tenant_id, name (unique per tenant), description; `role_permissions(role_id, permission)`; `user_roles(user_id, role_id, scope nullable)`.
 - `mfa_factors`: id, user_id, type (`totp`), secret (encrypted), label, confirmed_at, last_used_step, created_at. `recovery_codes`: id, user_id, code_hash, used_at.
 - `passkeys`: id (credential id), user_id, tenant_id, public_key, counter, transports, device_type, backed_up, name, created_at, last_used_at.
 - `oauth_clients` (phase 4): id (client_id), tenant_id, name, secret_hash, redirect_uris, post_logout_redirect_uris, grant_types, scopes, token_endpoint_auth_method, first_party, created_at.
-- `authorization_codes` (phase 4): code_hash, client_id, user_id, tenant_id, redirect_uri, scope, code_challenge, nonce, auth_time, amr, expires_at.
+- `authorization_codes` (phase 4): code_hash, client_id, user_id, tenant_id, redirect_uri, scope, code_challenge, nonce, auth_time, amr, session_id (nullable: the session that authorized it), expires_at.
 - `consents` (phase 4): user_id, client_id, scopes, created_at, updated_at.
 - `api_keys` (phase 6): id, tenant_id, user_id (nullable: service keys), name, public_id (unique), secret_hash (SHA-256 of the secret part; the secret is shown once), scopes, expires_at, last_used_at, revoked_at, created_at. Deleting the tenant or user cascades.
 - `invitations`: id, tenant_id, email (normalized), roles (names), token_hash (unique; the token is shown once), invited_by (nullable, set null when that user is deleted), expires_at, accepted_at, accepted_user_id (nullable, set null on user delete), revoked_at, created_at. Status (pending, accepted, revoked, expired) is derived. Deleting the tenant cascades.
@@ -234,6 +234,8 @@ await auth.rbac.can(user.id, "posts:publish", { tenantId });
 ```
 
 `verifyAccessToken` accepts only first-party access tokens: header `typ: JWT`, no `client_id`, no ID-token claims. OIDC-provider access tokens (`typ: at+jwt`) are verified with `authloom/resource`.
+
+Every access token of a user names what backs it: `al_rt` (the stored hash of the refresh token issued with it) or, for a client sign-in without a refresh token, `al_sid` (SHA-256 of the session id). `extraClaims` cannot set either. With `jwt.checkRevocation`, `verifyAccessToken`, userinfo and introspection require that refresh token to be unrevoked, or that session to be live, and refuse a token with neither claim.
 
 ### 3.6 Testing
 

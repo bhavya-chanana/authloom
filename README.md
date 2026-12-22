@@ -5,7 +5,7 @@
 
 Self-hosted authentication and authorization for Node.js. Use it for in-house auth inside one app, or run it as the OAuth 2.1 / OpenID Connect provider your other apps sign in through.
 
-- Email + password (argon2id), database sessions and/or JWT access tokens with rotating refresh tokens and reuse detection. Sessions and refresh families end 30 days after they start (`session.absoluteTtlSeconds`, `refreshToken.absoluteTtlSeconds`); `signOut` revokes the refresh tokens minted from that session; access tokens are stateless JWTs and stay valid until they expire (15 minutes by default)
+- Email + password (argon2id), database sessions and/or JWT access tokens with rotating refresh tokens and reuse detection. Sessions and refresh families end 30 days after they start (`session.absoluteTtlSeconds`, `refreshToken.absoluteTtlSeconds`); `signOut` revokes the refresh tokens minted from that session; access tokens are stateless JWTs and stay valid until they expire (15 minutes by default), or end at once with sign-out, disable and reset if you turn on `jwt.checkRevocation` (a few indexed reads per request)
 - Email verification, password reset, magic links (you send the email, authloom handles the tokens)
 - MFA with TOTP and recovery codes; passkeys (WebAuthn), which also satisfy MFA
 - RBAC per tenant with wildcard permissions and optional scoped assignments
@@ -277,6 +277,8 @@ app.use("/", authloomExpress(auth, { secret, provider }).router);
 // Next.js serves under basePath (default "/api/auth"), so the issuer must be origin + basePath,
 // e.g. jwt.issuer "https://auth.example.com/api/auth" with authloomNext(auth, { secret, provider }).
 ```
+
+Client refresh tokens (`offline_access`) survive a normal sign-out, as OpenID Connect expects; `createProvider(auth, { revokeOnSignOut: true, ... })` ends them with the session that authorized them.
 
 Discovery is at `{issuer}/.well-known/openid-configuration`; non-default tenants are served under `{issuer}/t/{tenantId}`. The login and consent pages stay yours: after your page signs the user in, send the browser back to `returnTo`.
 

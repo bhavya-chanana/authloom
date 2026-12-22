@@ -136,6 +136,15 @@ export interface JwtConfig {
   accessTokenTtlSeconds?: number;
   /** Allowed clock skew when verifying, seconds. Default 30, at most 300 (larger values are a CONFIG_ERROR). */
   clockToleranceSeconds?: number;
+  /**
+   * Look every access token of a user up in the database when it is verified, so that sign-out, disable, a password reset
+   * and every other revocation end it at once instead of when it expires. Default false. Applies to `verifyAccessToken`
+   * (and so `requireAuth`, `requireApiAuth`, next `getAuth`) and to the OIDC provider's userinfo and introspection.
+   * `authloom/resource` verifies by signature only and is not affected. Costs indexed reads per request (the refresh token
+   * issued with the access token, the user, the tenant's settings), about what a cookie session costs. Tokens issued by
+   * a version without this option are refused while it is on; clients refresh.
+   */
+  checkRevocation?: boolean;
 }
 
 /** WebAuthn relying party settings. A function lets each tenant (app) have its own RP. */
@@ -606,7 +615,7 @@ export interface AuthloomTenant {
   createSession(userId: string, ctx?: RequestContext, opts?: { amr?: AuthMethod[] }): Promise<SessionResult>;
 
   /**
-   * Issue an access + refresh token pair. extraClaims cannot set iss, aud, sub, iat, exp, jti, nbf, tid, amr, azp, nonce or at_hash.
+   * Issue an access + refresh token pair. extraClaims cannot set iss, aud, sub, iat, exp, jti, nbf, tid, amr, azp, nonce, at_hash, client_id, al_rt or al_sid.
    * With sessionId, signing that session out revokes the refresh family (the http `/token` route passes it); it must be a live
    * session of this user, else INVALID_TOKEN. LOGIN_REQUIRED when `authTime` is older than refreshToken.absoluteTtlSeconds.
    */
@@ -614,8 +623,11 @@ export interface AuthloomTenant {
   /** Rotates the refresh token. Reuse of a used token (outside refreshToken.reuseIntervalSeconds) revokes the family and throws TOKEN_REUSED. */
   refresh(refreshToken: string): Promise<TokenPair>;
   revokeRefreshToken(refreshToken: string): Promise<void>;
-  /** Rejects tokens from other tenants (tid and iss must match). */
-  verifyAccessToken(accessToken: string, opts?: { audience?: string | string[] }): Promise<AccessTokenClaims>;
+  /**
+   * Rejects tokens from other tenants (tid and iss must match). `checkRevocation` overrides `jwt.checkRevocation` for this
+   * call; with the check on, a revoked token, a disabled user or a sign-in that enforced SSO no longer accepts is INVALID_TOKEN.
+   */
+  verifyAccessToken(accessToken: string, opts?: { audience?: string | string[]; checkRevocation?: boolean }): Promise<AccessTokenClaims>;
 
   requestEmailVerification(userId: string): Promise<void>;
   /**

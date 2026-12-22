@@ -93,9 +93,9 @@ export interface DatabaseAdapter {
    * Returns the updated token, or null if it was already used/revoked/missing.
    */
   markRefreshTokenUsed(id: string, usedAt: Date): Promise<RefreshToken | null>;
-  /** Revoke every not-yet-revoked token in a family. */
+  /** Revoke every not-yet-revoked token in a family, used ones included: `jwt.checkRevocation` reads the row an access token was issued with. */
   revokeRefreshTokenFamily(familyId: string, revokedAt: Date): Promise<void>;
-  /** Revoke every not-yet-revoked token of a user; with clientId / sessionId, only that client's / session's tokens. */
+  /** Revoke every not-yet-revoked token of a user, used ones included; with clientId / sessionId, only that client's / session's tokens. */
   revokeRefreshTokensByUser(userId: string, revokedAt: Date, opts?: { clientId?: string; sessionId?: string }): Promise<void>;
 
   // ── verification tokens ─────────────────────────────────

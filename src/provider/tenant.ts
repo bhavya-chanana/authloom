@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { JWTPayload } from "jose";
 import type { Authloom } from "../config.js";
-import { getInternals, addSeconds, claimRefreshToken, refreshAbsoluteTtl, type AuthloomInternals } from "../core/context.js";
+import { getInternals, addSeconds, claimRefreshToken, hasLiveSession, refreshAbsoluteTtl, refreshTokenStands, type AuthloomInternals } from "../core/context.js";
 import type { JwtService } from "../core/jwt.js";
 import { ssoConnectionRequiredFor } from "../core/org.js";
 import { isAuthloomError, AuthloomError } from "../errors.js";
@@ -34,7 +34,7 @@ const CONSENT_AUD = "authloom:consent";
 const CONSENT_TYP = "al-consent+jwt";
 const AT_TYP = "at+jwt";
 const AL_AFTER_MAX_AGE = 600;
-const RESERVED_CLAIMS = new Set(["iss", "sub", "aud", "exp", "iat", "nbf", "jti", "nonce", "at_hash", "auth_time", "azp", "amr", "tid", "scope", "client_id", "acr", "sid"]);
+const RESERVED_CLAIMS = new Set(["iss", "sub", "aud", "exp", "iat", "nbf", "jti", "nonce", "at_hash", "auth_time", "azp", "amr", "tid", "scope", "client_id", "acr", "sid", "al_rt", "al_sid"]);
 const ACR_MFA = "urn:authloom:acr:mfa";
 const ACR_SFA = "urn:authloom:acr:sfa";
 // Passkey sign-ins require user verification (src/core/passkeys.ts), so "hwk" means possession plus
@@ -259,6 +259,7 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
     }
 
     // ── issue code ──
+    if (options.revokeOnSignOut && !s.sessionId) throw new AuthloomError("CONFIG_ERROR", "revokeOnSignOut needs the session's id: pass sessionId in ProviderSessionInfo");
     const code = crypto.randomToken(32);
     const t = now();
     await adapter.createAuthorizationCode({
@@ -273,6 +274,7 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
       nonce: nonce || null,
       authTime: s.authTime,
       amr: [...s.amr],
+      sessionId: s.sessionId ?? null,
       expiresAt: addSeconds(t, codeTtl),
       usedAt: null,
       familyId: null,
@@ -398,9 +400,10 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
   }
 
   // ── token issuing ──
-  async function accessToken(sub: string, client: OAuthClient, scopes: string[], amr: AuthMethod[] | null) {
+  /** `backing` names what must still stand for a user's token under jwt.checkRevocation: its refresh token, else its session (hashed: the id is not the client's to know). */
+  async function accessToken(sub: string, client: OAuthClient, scopes: string[], amr: AuthMethod[] | null, backing: { al_rt?: string; al_sid?: string } = {}) {
     const token = await (await jwt()).signJwt(
-      { scope: scopes.join(" "), client_id: client.id, tid: tenantId, ...(amr ? { amr } : {}) },
+      { scope: scopes.join(" "), client_id: client.id, tid: tenantId, ...(amr ? { amr } : {}), ...backing },
       { issuer, audience: accessAudience, expiresInSeconds: accessTtl, typ: AT_TYP, subject: sub },
     );
     return token;
@@ -429,8 +432,7 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
     );
   }
 
-  async function newRefresh(user: User, client: OAuthClient, scope: string, amr: AuthMethod[], authTime: Date | null, familyId: string, parentId: string | null, familyCreatedAt: Date | null) {
-    const raw = crypto.randomToken();
+  async function storeRefresh(tokenHash: string, user: User, client: OAuthClient, scope: string, amr: AuthMethod[], authTime: Date | null, familyId: string, parentId: string | null, familyCreatedAt: Date | null, sessionId: string | null) {
     const t = now();
     const end = refreshEnd(authTime ?? familyCreatedAt ?? t);
     await adapter.createRefreshToken({
@@ -442,16 +444,15 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
       amr: [...amr],
       authTime: authTime ? new Date(authTime) : null,
       familyCreatedAt: new Date(familyCreatedAt ?? t),
-      sessionId: null,
+      sessionId,
       familyId,
-      tokenHash: crypto.sha256Hex(raw),
+      tokenHash,
       parentId,
       expiresAt: new Date(Math.min(addSeconds(t, refreshTtl).getTime(), end)),
       usedAt: null,
       revokedAt: null,
       createdAt: t,
     });
-    return raw;
   }
 
   async function issueForUser(p: {
@@ -466,12 +467,21 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
     parentId: string | null;
     familyCreatedAt: Date | null;
     forceRefresh: boolean;
+    /** The session that authorized this, if known. */
+    sessionId: string | null;
+    /** The session whose sign-out revokes the refresh token, if any. */
+    refreshSessionId: string | null;
   }) {
-    const access = await accessToken(p.user.id, p.client, p.scopes, p.amr);
+    const wantsRefresh = p.client.grantTypes.includes("refresh_token") && (p.forceRefresh || p.scopes.includes("offline_access")) && (!p.authTime || refreshEnd(p.authTime) > now().getTime());
+    const refresh = wantsRefresh ? crypto.randomToken() : null;
+    const refreshHash = refresh && crypto.sha256Hex(refresh);
+    const access = await accessToken(p.user.id, p.client, p.scopes, p.amr, refreshHash ? { al_rt: refreshHash } : p.sessionId ? { al_sid: crypto.sha256Hex(p.sessionId) } : {});
     const body: Record<string, unknown> = { access_token: access, token_type: "Bearer", expires_in: accessTtl, scope: p.scopes.join(" ") };
     if (p.scopes.includes("openid")) body.id_token = await idToken(p.user, p.client, p.scopes, access, p.amr, p.authTime, p.nonce);
-    const wantsRefresh = p.client.grantTypes.includes("refresh_token") && (p.forceRefresh || p.scopes.includes("offline_access")) && (!p.authTime || refreshEnd(p.authTime) > now().getTime());
-    if (wantsRefresh) body.refresh_token = await newRefresh(p.user, p.client, p.refreshScope, p.amr, p.authTime, p.familyId, p.parentId, p.familyCreatedAt);
+    if (refreshHash) {
+      await storeRefresh(refreshHash, p.user, p.client, p.refreshScope, p.amr, p.authTime, p.familyId, p.parentId, p.familyCreatedAt, p.refreshSessionId);
+      body.refresh_token = refresh;
+    }
     return body;
   }
 
@@ -502,15 +512,22 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
     if (!user) return invalid("User is no longer valid");
     if (await ssoBlocked(user, row.amr)) return invalid("Single sign-on is required");
     const familyId = crypto.generateId();
+    const sessionId = row.sessionId ?? null; // an adapter that does not know the field gives undefined
     // Store the refresh token before consuming the code, so a concurrent replay that sees the code used always revokes it.
     const body = await issueForUser({
       user, client, scopes: parseScope(row.scope), refreshScope: row.scope, amr: row.amr, authTime: row.authTime, nonce: row.nonce, familyId, parentId: null, familyCreatedAt: null, forceRefresh: false,
+      sessionId, refreshSessionId: options.revokeOnSignOut ? sessionId : null,
     });
     const marked = await adapter.markAuthorizationCodeUsed(hash, now(), familyId);
     if (!marked) {
       await adapter.revokeRefreshTokenFamily(familyId, now());
       const again = await adapter.getAuthorizationCode(hash);
       return reuse(again?.familyId ?? null);
+    }
+    // Checked after the refresh token is stored: a sign-out deletes the session, then revokes, so one of the two always sees the other.
+    if (options.revokeOnSignOut && !(await hasLiveSession(internals, user.id, (s) => s.id === sessionId))) {
+      await adapter.revokeRefreshTokenFamily(familyId, now());
+      return invalid("The session that authorized this code has ended");
     }
     await issued(client.id, user.id, "authorization_code");
     return jsonResponse(200, body);
@@ -546,6 +563,7 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
     }
     const body = await issueForUser({
       user, client, scopes, refreshScope: row.scope ?? "", amr: row.amr, authTime: row.authTime, nonce: null, familyId: row.familyId, parentId: row.id, familyCreatedAt, forceRefresh: true,
+      sessionId: null, refreshSessionId: row.sessionId ?? null,
     });
     // Close the rotation race: a concurrent reuse may have revoked the family while the child was issued.
     const after = await adapter.getRefreshTokenByHash(row.tokenHash);
@@ -584,6 +602,15 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
   }
 
   // ── access token verification (userinfo, introspection) ──
+  /** jwt.checkRevocation for a user's token: what it was issued with (see accessToken) still stands, and SSO enforcement still accepts the sign-in. */
+  async function stillStands(p: JWTPayload, user: User, client: OAuthClient): Promise<boolean> {
+    if (await ssoBlocked(user, Array.isArray(p.amr) ? (p.amr as AuthMethod[]) : [])) return false;
+    if (p.al_rt !== undefined) return refreshTokenStands(internals, tenantId, user.id, p.al_rt);
+    if (typeof p.al_sid !== "string" || !(await hasLiveSession(internals, user.id, (s) => crypto.sha256Hex(s.id) === p.al_sid))) return false;
+    // revokeConsent ends no session, so without a refresh token to revoke, withdrawn consent shows only here.
+    return client.firstParty || !!(await adapter.getConsent(user.id, client.id));
+  }
+
   async function verifyAccess(tokenStr: string): Promise<{ payload: JWTPayload; client: OAuthClient; user: User | null; scopes: string[] } | null> {
     try {
       const p = await (await jwt()).verifyJwt(tokenStr, { issuer, audience: accessAudience, typ: AT_TYP });
@@ -594,6 +621,7 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
       if (p.sub !== client.id) {
         user = await loadUser(p.sub);
         if (!user) return null;
+        if (config.jwt!.checkRevocation && !(await stillStands(p, user, client))) return null;
       }
       return { payload: p, client, user, scopes: parseScope(typeof p.scope === "string" ? p.scope : "") };
     } catch {

@@ -406,6 +406,7 @@ describe("invitations.accept: existing user", () => {
       nonce: null,
       authTime: t,
       amr: ["pwd"],
+      sessionId: null,
       expiresAt: new Date(t.getTime() + 60_000),
       usedAt: null,
       familyId: null,

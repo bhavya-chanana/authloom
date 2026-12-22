@@ -34,6 +34,14 @@ export interface ProviderOptions {
   refreshTokenTtlSeconds?: number;
   /** Scopes beyond the OIDC ones that clients may be allowed to request (e.g. "api:read"). */
   extraScopes?: string[];
+  /**
+   * Tie each client refresh token to the session that authorized it, so signing that session out (`signOut`, the sign-out
+   * and logout routes) revokes it, and a code whose session has ended gives no tokens. Default false: OpenID Connect
+   * Back-Channel Logout 1.0 section 2.7 says refresh tokens granted with offline_access normally survive a logout. Applies
+   * to refresh tokens issued while it is on. Needs `ProviderSessionInfo.sessionId` and an adapter that stores
+   * `AuthorizationCode.sessionId` (authloom's own do); without either, sign-ins of clients fail.
+   */
+  revokeOnSignOut?: boolean;
   /** Audience of access tokens issued to clients. Default: config.jwt.audience. */
   accessTokenAudience?: string | string[];
   /** Add custom claims to ID tokens and userinfo (e.g. roles). Return only JSON values. */
@@ -73,6 +81,11 @@ export interface ProviderSessionInfo {
   /** When the user authenticated (session.createdAt). */
   authTime: Date;
   amr: AuthMethod[];
+  /**
+   * session.id. The framework adapters always set it. `revokeOnSignOut` requires it; with `jwt.checkRevocation`, userinfo
+   * and introspection refuse access tokens of a sign-in without it, unless a refresh token was issued too.
+   */
+  sessionId?: string;
 }
 
 export type AuthorizeResult =

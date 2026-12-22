@@ -17,7 +17,7 @@ import type {
   SignInResult,
 } from "../config.js";
 import { AuthloomError } from "../errors.js";
-import type { AuthMethod, PublicUser, RefreshToken, RequestContext, User } from "../types.js";
+import type { AuthMethod, PublicUser, RefreshToken, RequestContext, Session, User } from "../types.js";
 import { defaultTenantSettings } from "../settings.js";
 import { generateId, randomToken, sha256Hex } from "./crypto.js";
 import { assertSsoNotRequired, verificationRequired } from "./org.js";
@@ -63,6 +63,23 @@ export async function claimRefreshToken(internals: AuthloomInternals, row: Refre
   const intervalMs = (config.refreshToken?.reuseIntervalSeconds ?? 0) * 1000;
   // abs(): a clock behind the server that rotated the token (skew, NTP step) must not widen the window or bypass strict mode.
   return intervalMs > 0 && !!used.usedAt && !used.revokedAt && Math.abs(now().getTime() - used.usedAt.getTime()) < intervalMs;
+}
+
+/** Does the user still have a session that matches, not past its absolute end? Read only: unlike validateSession it neither extends nor deletes. */
+export async function hasLiveSession(internals: AuthloomInternals, userId: string, match: (s: Session) => boolean): Promise<boolean> {
+  const t = internals.now().getTime();
+  const absolute = sessionAbsoluteTtl(internals.config);
+  return (await internals.adapter.listSessionsByUser(userId)).some((s) => match(s) && Math.min(s.expiresAt.getTime(), addSeconds(s.createdAt, absolute).getTime()) > t);
+}
+
+/**
+ * Is the refresh token an access token was issued with (its `al_rt` claim) still unrevoked? Used (rotated) or expired is
+ * fine: every revocation covers the whole family, used rows included. No claim or no row means no.
+ */
+export async function refreshTokenStands(internals: AuthloomInternals, tenantId: string, userId: string, tokenHash: unknown): Promise<boolean> {
+  if (typeof tokenHash !== "string" || !tokenHash) return false;
+  const row = await internals.adapter.getRefreshTokenByHash(tokenHash);
+  return !!row && !row.revokedAt && row.userId === userId && row.tenantId === tenantId;
 }
 
 export function toPublicUser(user: User): PublicUser {
