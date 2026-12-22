@@ -6,7 +6,8 @@ export function parseCookies(header: string | undefined): Record<string, string>
   for (const part of (header ?? "").split(";")) {
     const i = part.indexOf("=");
     if (i < 0) continue;
-    const name = part.slice(0, i).trim();
+    // Only space and tab: trim() would also strip characters browsers keep, and so let a planted name pass as `__Host-`.
+    const name = part.slice(0, i).replace(/^[ \t]+|[ \t]+$/g, "");
     if (!name || name in out) continue;
     try {
       out[name] = decodeURIComponent(part.slice(i + 1).trim());

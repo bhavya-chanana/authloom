@@ -6,8 +6,10 @@ export function parseCookies(header: string | null | undefined): Record<string, 
   for (const part of header.split(";")) {
     const i = part.indexOf("=");
     if (i < 0) continue;
-    const name = part.slice(0, i).trim();
-    let value = part.slice(i + 1).trim();
+    // Only space and tab, as browsers do: trim() would also strip e.g. U+00A0, so a cookie a browser does not treat as
+    // `__Host-` (and lets a sibling subdomain set) would be read as one.
+    const name = part.slice(0, i).replace(/^[ \t]+|[ \t]+$/g, "");
+    let value = part.slice(i + 1).replace(/^[ \t]+|[ \t]+$/g, "");
     if (!name || name in out) continue;
     if (value.startsWith('"') && value.endsWith('"') && value.length >= 2) value = value.slice(1, -1);
     try {
