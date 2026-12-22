@@ -89,7 +89,7 @@ Decided 2026-12-02: other apps must be able to sign in through Authloom. This tu
 | P4.2 | Authorization code grant with PKCE S256 required for every client (OAuth 2.1); single-use codes valid 60 s; code reuse revokes the refresh token issued from it. |
 | P4.3 | Refresh token grant with rotation (same reuse detection as P1.5), and client credentials grant for service-to-service. No implicit or password grants. |
 | P4.4 | OIDC: `openid profile email offline_access` scopes, ID tokens (with `nonce`, `auth_time`, `amr`, `acr`), `/userinfo`, discovery (`/.well-known/openid-configuration`), JWKS, `prompt` (`none`, `login`, `consent`), `max_age`. |
-| P4.5 | Consent records per user and client; re-prompt when new scopes are asked for. A code is redeemed only while the consent covers its scopes. |
+| P4.5 | Consent records per user and client; re-prompt when new scopes are asked for. A code is redeemed, and a refresh token accepted, only while the consent covers its scopes. |
 | P4.6 | Token revocation (RFC 7009), introspection (RFC 7662), RP-initiated logout. |
 | P4.7 | The login and consent UI stays yours: core exposes the authorization request as data and resumes it after your page signs the user in, Express and Next.js adapters wire the endpoints. |
 

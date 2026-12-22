@@ -330,7 +330,7 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
       userId: c.userId,
       clientId: c.client.id,
       scopes: [...new Set([...(existing?.scopes ?? []), ...c.scopes])],
-      createdAt: existing?.createdAt ?? t,
+      createdAt: t, // the stored consent keeps its own; one withdrawn since the read must not come back with its old time (al_con)
       updatedAt: t,
     });
     return { url: c.returnTo };
@@ -710,7 +710,7 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
     const row = await adapter.getRefreshTokenByHash(crypto.sha256Hex(tokenStr));
     if (!row || row.tenantId !== tenantId || row.clientId !== a.client.id || row.usedAt || row.revokedAt || row.expiresAt.getTime() <= now().getTime()) return inactive;
     const owner = await loadUser(row.userId);
-    if (!owner || (await ssoBlocked(owner, row.amr))) return inactive;
+    if (!owner || (await ssoBlocked(owner, row.amr)) || !(await hasConsent(owner.id, a.client, parseScope(row.scope)))) return inactive;
     return jsonResponse(200, {
       active: true,
       scope: row.scope ?? "",

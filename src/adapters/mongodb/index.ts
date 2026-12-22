@@ -239,7 +239,7 @@ export function mongodbAdapter(opts: MongodbAdapterOptions): DatabaseAdapter {
   const revokeRefreshTokens = async (filter: Filter<Doc>, revokedAt: Date): Promise<void> => {
     const live = { ...filter, revokedAt: null };
     do await refreshTokens.updateMany(live, { $set: { revokedAt: new Date(revokedAt) } });
-    while (await refreshTokens.findOne(live, { projection: { _id: 1 } }));
+    while (await refreshTokens.findOne(live, { projection: { _id: 1 }, readPreference: "primary" })); // a secondary may lag behind
   };
 
   /** All `_id`s matching a filter (used by cascades). */

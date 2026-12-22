@@ -145,6 +145,21 @@ describe("jwt.checkRevocation: provider access tokens at userinfo and introspect
     expect(await w.works(t.access_token)).toEqual(NO);
     expect(await w.works((await w.login(scope)).access_token)).toEqual(YES);
   });
+  it("an approval saved while consent is being withdrawn does not bring an older token back", async () => {
+    const w = await consented(true);
+    const t = await w.login(ONLINE);
+    const { challenge } = pkce();
+    const ask = await w.h.provider.authorize(authorizeUrl(w.c.client.id, { challenge, scope: `${OFFLINE} api:read` }), w.who.session);
+    if (ask.type !== "consent") throw new Error(ask.type);
+    const upsert = w.h.adapter.upsertConsent;
+    w.h.adapter.upsertConsent = async (c) => {
+      await w.h.provider.revokeConsent(w.who.user.id, w.c.client.id);
+      return upsert(c);
+    };
+    w.h.clock.advance(5);
+    await w.h.provider.submitConsent(q(ask.url).get("token")!, { approved: true, userId: w.who.user.id });
+    expect(await w.works(t.access_token)).toEqual(NO);
+  });
   it("a token with a refresh token behind it needs consent for its scopes too", async () => {
     const w = await consented(true);
     const t = await w.login(OFFLINE);
@@ -236,6 +251,7 @@ describe("a code needs the consent it was issued under", () => {
     const t = await w.login(OFFLINE);
     await w.h.provider.clients.update(w.c.client.id, { firstParty: false });
     const refresh = () => w.h.provider.token(form({ grant_type: "refresh_token", refresh_token: t.refresh_token! }, w.auth));
+    expect((await w.h.provider.introspect(form({ token: t.refresh_token! }, w.auth))).body).toEqual({ active: false });
     expect(await refresh()).toMatchObject(refused);
     await grant(w, OFFLINE); // consent given later starts a new family, it does not revive this one
     expect(await refresh()).toMatchObject(refused);

@@ -62,7 +62,8 @@ export interface CreateClientInput {
   tokenEndpointAuthMethod?: ClientAuthMethod;
   /**
    * Skip the consent screen: only for apps you own. Default false. Changed from true to false, users are asked at their next
-   * sign-in to the app; until then its unredeemed codes, its refresh tokens and, with `jwt.checkRevocation`, its access tokens are refused.
+   * sign-in to the app; until then its unredeemed codes and refresh tokens are refused. With `jwt.checkRevocation`,
+   * access tokens it already holds are refused for good.
    */
   firstParty?: boolean;
   metadata?: Record<string, Json>;
@@ -158,6 +159,7 @@ export interface ProviderTenant {
   endSession(req: EndpointRequest): Promise<{ url: string | null; signOutUserId: string | null }>;
   /** Users can revoke an app's access from your account settings. */
   listConsents(userId: string): Promise<Array<{ clientId: string; clientName: string; scopes: string[]; updatedAt: Date }>>;
+  /** Ends the app's consent and refresh tokens. Codes of this user not redeemed yet (they live a minute) stop working for every app. */
   revokeConsent(userId: string, clientId: string): Promise<void>;
 }
 
