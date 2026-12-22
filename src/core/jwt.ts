@@ -68,6 +68,10 @@ export async function createJwtService(cfg: JwtConfig, now: () => Date): Promise
   let alg: Alg = cfg.alg ?? "ES256";
   const ttl = cfg.accessTokenTtlSeconds ?? 900;
   const tolerance = cfg.clockToleranceSeconds ?? 30;
+  // RFC 8725 3.10: a small leeway, a few minutes at most.
+  if (typeof tolerance !== "number" || !(tolerance >= 0 && tolerance <= 300)) {
+    throw new AuthloomError("CONFIG_ERROR", "jwt.clockToleranceSeconds must be a number from 0 to 300");
+  }
 
   let signKey: KeyObject | Uint8Array;
   let kid: string;
@@ -173,20 +177,25 @@ export async function createJwtService(cfg: JwtConfig, now: () => Date): Promise
       return jwt.sign(signKey);
     },
     async verifyJwt(token, o) {
+      let payload: JWTPayload;
+      const at = now();
       try {
-        const { payload } = await jwtVerify(token, resolveKey, {
+        ({ payload } = await jwtVerify(token, resolveKey, {
           issuer: o.issuer,
           ...(o.audience !== undefined ? { audience: o.audience } : {}),
           ...(o.typ ? { typ: o.typ } : {}),
           algorithms,
-          clockTolerance: o.ignoreExpiration ? 10 * 365 * 86_400 : tolerance,
-          currentDate: now(),
-        });
-        return payload;
+          clockTolerance: tolerance,
+          currentDate: at,
+        }));
       } catch (e) {
-        if (e instanceof errors.JWTExpired) throw new AuthloomError("TOKEN_EXPIRED", "Token expired");
-        throw new AuthloomError("INVALID_TOKEN", "Invalid token");
+        // jose checks `exp` last, after the signature and every other claim (nbf included) passed.
+        if (o.ignoreExpiration && e instanceof errors.JWTExpired && e.claim === "exp") payload = e.payload;
+        else if (e instanceof errors.JWTExpired) throw new AuthloomError("TOKEN_EXPIRED", "Token expired");
+        else throw new AuthloomError("INVALID_TOKEN", "Invalid token");
       }
+      if (typeof payload.iat === "number" && payload.iat > at.getTime() / 1000 + tolerance) throw new AuthloomError("INVALID_TOKEN", "Invalid token");
+      return payload;
     },
     async sign(sub, extraClaims = {}, opts = {}) {
       const claims: Record<string, unknown> = {};

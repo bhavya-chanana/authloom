@@ -313,16 +313,16 @@ describe("storeTokens", () => {
     const s = setup({ storeTokens: true });
     await s.login({ claims: alice });
     const a1 = await s.adapter.getAccount("default", "fake", "g-1");
-    expect(a1?.accessToken).toMatch(/^v2\./);
-    expect(a1?.refreshToken).toMatch(/^v2\./);
+    expect(a1?.accessToken).toMatch(/^v3\./);
+    expect(a1?.refreshToken).toMatch(/^v3\./);
     expect(a1?.scope).toBe("openid email profile");
     expect(a1?.expiresAt).toBeInstanceOf(Date);
     await s.login({ claims: alice });
     const a2 = await s.adapter.getAccount("default", "fake", "g-1");
     expect(a2?.id).toBe(a1?.id);
     expect(a2?.accessToken).not.toBe(a1?.accessToken);
-    expect(a2?.accessToken).toMatch(/^v2\./);
-    expect(a2?.refreshToken).toMatch(/^v2\./);
+    expect(a2?.accessToken).toMatch(/^v3\./);
+    expect(a2?.refreshToken).toMatch(/^v3\./);
   });
 });
 
@@ -372,7 +372,7 @@ describe("token encryption at rest", () => {
     const r = await s.login({ claims: alice });
     await s.login({ claims: alice });
     const a = (await s.adapter.getAccount("default", "fake", "g-1"))!;
-    expect(a.refreshToken).toMatch(/^v2\./);
+    expect(a.refreshToken).toMatch(/^v3\./);
     expect((await s.oauth.getAccountTokens(r.user.id, "fake"))?.refreshToken).toMatch(/^rt-/);
   });
   it("keeps a valid stored refresh token but drops a legacy plaintext one when the provider sends none", async () => {
@@ -405,7 +405,7 @@ describe("token encryption at rest", () => {
     const s1 = setup({ storeTokens: true });
     await s1.login({ claims: alice });
     const stored = (await s1.adapter.getAccount("default", "fake", "g-1"))!.refreshToken;
-    expect(stored).toMatch(/^v2\./);
+    expect(stored).toMatch(/^v3\./);
     const base = localKms(SECRET, "k1");
     // the first wrap (the new access token) succeeds, the second (re-encrypting the kept refresh token) is throttled
     let wraps = 0;

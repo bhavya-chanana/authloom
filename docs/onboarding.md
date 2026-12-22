@@ -304,7 +304,7 @@ The router `a.router` mounts these routes (paths are relative to where you mount
 | --- | --- | --- |
 | `POST /sign-up` | none | `{ email, password, name? }` → 201 `{ user }` and the session cookie. When verification is required (below): 202 `{ verificationRequired: true }`, no cookie, the same for taken addresses |
 | `POST /sign-in` | none | `{ email, password }` → 200 `{ mfaRequired: false, user }` + cookie, or `{ mfaRequired: true, mfaToken, methods, expiresAt }` and no cookie |
-| `POST /mfa/verify` | `mfaToken` | `{ mfaToken, code }` or `{ mfaToken, recoveryCode }` → cookie |
+| `POST /mfa/verify` | `mfaToken` | `{ mfaToken, code }` or `{ mfaToken, recoveryCode }` → cookie. After an OAuth/SSO login leave `mfaToken` out: it is read from the MFA cookie |
 | `POST /sign-out`, `POST /sign-out-everywhere` | cookie | clears the cookie and revokes the refresh tokens minted from that session via `/token`; the second revokes every session and refresh token |
 | `GET /session` | cookie | `{ user, session: { id, expiresAt } }` |
 | `POST /token`, `POST /token/refresh`, `POST /token/revoke`, `GET /.well-known/jwks.json` | cookie / refresh token | JWT mode, see [1.5](#15-sessions-or-jwt) |
@@ -608,7 +608,7 @@ export async function newRecoveryCodes(): Promise<string[]> {
 Details worth knowing:
 
 - Every sign-in method (password, magic link, OAuth, SSO, invitation) returns the MFA challenge for a user with MFA on. Passkey sign-in does not: it counts as multi-factor by itself (`amr: ["hwk"]`).
-- The `mfaToken` is valid for 5 minutes (`mfa.pendingTtlSeconds`). OAuth and SSO callbacks redirect to `oauthRedirect.success` with `?mfa=<token>` and no cookie; your page collects the code and calls `POST /mfa/verify`.
+- The `mfaToken` is valid for 5 minutes (`mfa.pendingTtlSeconds`). OAuth and SSO callbacks redirect to `oauthRedirect.success` with `?mfa=1` and no session cookie. The token is never in the URL: it is in an HttpOnly cookie that lives as long as the token (`__Host-authloom.mfa` when Secure). Your page sees `mfa=1`, collects the code and calls `POST /mfa/verify` with `{ code }` (or `{ recoveryCode }`); the cookie is cleared on success. In 0.8 the token itself was in `?mfa=`: a page that copied it into the body must now leave the field out.
 - Step-up: enrolling, removing a factor, regenerating recovery codes and `POST /password/set` need a session cookie that was created less than 10 minutes ago (a second factor of any age no longer counts), as do passkey register (`/passkeys/register/options`) and `DELETE /passkeys/:id`, which no longer accept Bearer tokens. Otherwise they answer 403 `REAUTH_REQUIRED`: ask the user to sign in again and retry.
 - Removing the last confirmed factor turns MFA off and deletes the recovery codes.
 - For your own sensitive actions: `auth.mfa.verifyCode(userId, code)` is a step-up check that consumes the TOTP step.
@@ -701,7 +701,7 @@ export const oauth = createOAuth(auth, {
 
 How it behaves:
 
-- On success the browser lands on `oauthRedirect.success` with the session cookie set. A user with MFA gets `?mfa=<token>` instead and no cookie.
+- On success the browser lands on `oauthRedirect.success` with the session cookie set. A user with MFA gets `?mfa=1` instead and no session cookie; finish with `POST /mfa/verify { code }` (see [1.8](#18-mfa-totp-and-recovery-codes)). The OAuth state cookie is `__Host-authloom.oauth` when cookies are Secure.
 - On failure it lands on `oauthRedirect.failure?error=<CODE>` (`OAUTH_ERROR`, `ACCOUNT_LINK_DENIED`, `SIGNUP_NOT_ALLOWED`, `USER_DISABLED`, ...).
 - An identity links to an existing user only when the provider says the email is verified. If the existing account's email was never verified, its password, sessions, passkeys and API keys are removed first, so someone who pre-registered the address cannot keep access. Microsoft multi-tenant endpoints validate each token's own tenant issuer; use a tenant GUID for internal apps.
 - Link or unlink while signed in with `oauth.linkAccount(userId, providerId, input)` and `oauth.unlinkAccount(userId, providerId)`. The last way to sign in cannot be unlinked.
@@ -897,8 +897,8 @@ Endpoints (per tenant issuer; default tenant at `/`, other tenants under `/t/<te
 | JWKS | `/.well-known/jwks.json` |
 | Authorize | `GET /oauth2/authorize` |
 | Token | `POST /oauth2/token` |
-| Userinfo | `GET`/`POST /oauth2/userinfo` |
-| Revoke, introspect | `POST /oauth2/revoke`, `POST /oauth2/introspect` |
+| Userinfo | `GET`/`POST /oauth2/userinfo` (token in the `Authorization: Bearer` header, or `access_token` in a POST form body; never in the URL) |
+| Revoke, introspect | `POST /oauth2/revoke` (any `token_type_hint`), `POST /oauth2/introspect` (a client can introspect only tokens issued to it) |
 | End session (logout) | `GET /oauth2/logout` |
 
 Mount it. The login and consent pages below talk to the router's own JSON endpoints, so they need no custom cookie handling: `POST /sign-in` sets the same session cookie that `/oauth2/authorize` reads.
@@ -1431,15 +1431,19 @@ The email links to your page `/accept-invite?token=...`, which posts to the tena
 // file: web/accept-invite.ts
 import { api } from "./auth-client.js";
 
-type Result = { created: boolean } & ({ mfaRequired: false; user: { id: string } } | { mfaRequired: true; mfaToken: string });
+type Result = { created: boolean } & (
+  | { signInRequired: true; user: { id: string } } // an account that already existed: send them to sign in
+  | { signInRequired?: false; mfaRequired: false; user: { id: string } }
+  | { signInRequired?: false; mfaRequired: true; mfaToken: string }
+);
 
-/** Accepting is single use. A new user needs a password (or sets one later); an existing user just gains the roles. */
+/** Accepting is single use. A new user needs a password (or sets one later); an existing user just gains the roles and signs in as usual. */
 export async function acceptInvite(token: string, password?: string, name?: string): Promise<Result> {
   return api<Result>("/invitations/accept", { body: { token, ...(password ? { password } : {}), ...(name ? { name } : {}) } });
 }
 ```
 
-An invitation always works, whatever the sign-up policy, and it creates the user with a verified email. A user who already has a verified account joins and the answer is `signInRequired: true` (HTTP 200, no cookie): an invitation link is not a sign-in link, so the app sends them to its sign-in page. Under `invite-only` or `domain`, plain sign-up, magic links and social or SSO just-in-time provisioning for refused addresses answer `SIGNUP_NOT_ALLOWED` (403); a refused magic-link request stays silent. Existing users keep signing in.
+An invitation always works, whatever the sign-up policy, and it creates the user with a verified email. Only a newly created user is signed in. Any existing account, verified or not, joins and the answer is `signInRequired: true` (HTTP 200, no cookie): an invitation link is not a sign-in link, so the app sends them to its sign-in page. An unverified account is scrubbed and verified first (its earlier password, factors and sessions are removed), then signs in through a magic link or a password reset, so configure at least one of them. A `password` sent for an existing account is ignored. Under `invite-only` or `domain`, plain sign-up, magic links and social or SSO just-in-time provisioning for refused addresses answer `SIGNUP_NOT_ALLOWED` (403); a refused magic-link request stays silent. Existing users keep signing in.
 
 ### 3.3 Verified domains, auto-join and discovery
 
@@ -1527,7 +1531,7 @@ await acme.sso.update(conn.id, {
 - **Issuer.** Okta: your org URL (`https://acme.okta.com`) or a custom authorization server (`https://acme.okta.com/oauth2/default`). Entra ID: the tenant-specific v2 issuer. Entra's `common`, `organizations` and `consumers` endpoints are refused because their issuer differs per token; use the tenant GUID. Google Workspace: `https://accounts.google.com`. The issuer cannot be changed later (subject ids are only unique per issuer): create a new connection instead.
 - **`tokenEndpointAuthMethod`** is how the client secret reaches the IdP's token endpoint. The default is `client_secret_basic`, the OIDC default. If the IdP app is registered for `client_secret_post` (or the IdP answers `invalid_client`), change it with `sso.update` and retry. It is ignored for a public client (no secret).
 - **Email is required.** The IdP must return a usable email (`SSO_EMAIL_REQUIRED`, 400 otherwise). An existing user is linked only if the IdP says `email_verified` and the email's domain is verified for this tenant, otherwise sign-in fails with `ACCOUNT_LINK_DENIED` (accounts linked earlier keep working); an unverified existing account is scrubbed first (password, second factors, passkeys, sessions, linked identities, API keys, authorization codes). New users are created after the sign-up policy check, and auto-join applies.
-- **The login** is `GET /auth/sso/<connectionId>` (state in a signed `authloom.sso` cookie for 10 minutes, bound to the tenant and connection). Results land on `oauthRedirect.success` (with `?mfa=<token>` for MFA users) or `oauthRedirect.failure?error=<CODE>`.
+- **The login** is `GET /auth/sso/<connectionId>` (state in a signed `__Host-authloom.sso` cookie, plain `authloom.sso` without Secure, for 10 minutes, bound to the tenant and connection). Results land on `oauthRedirect.success` (with `?mfa=1` for MFA users, token in an HttpOnly cookie) or `oauthRedirect.failure?error=<CODE>`.
 - **Fetch guard.** Discovery and key (JWKS) requests refuse loopback, private, link-local and metadata addresses, follow no redirects, and time out. For an on-prem IdP at a private address set `sso: { allowPrivateNetwork: true }`. A custom `sso.fetch` replaces the guard entirely: it is then yours to restrict, and it is the way to reach an IdP through an egress proxy (the default fetch ignores proxy environment variables). The IdP's `jwks_uri` must be https (http only with `allowInsecureRequests`). A failed discovery is not retried for 30 seconds.
 - Behind a proxy set `trust proxy` so the derived callback is `https://...`. Plain-http IdPs and localhost issuers need `sso: { allowInsecureRequests: true }` in `createAuthloom`, for development only.
 
@@ -1644,11 +1648,11 @@ Tick these off before launch. Each item says where in authloom it lives.
 
 **Secrets and keys**
 
-- [ ] `AUTHLOOM_SECRET` is random, at least 32 characters, and comes from a secrets manager, not the repository. It protects TOTP secrets, stored OAuth tokens and SSO client secrets. If you lose it, those values cannot be decrypted (`CONFIG_ERROR: cannot decrypt`) and users must re-enrol MFA. Back it up separately from the database.
+- [ ] `AUTHLOOM_SECRET` is random (`openssl rand -base64 48`, not a passphrase), at least 32 characters, and comes from a secrets manager, not the repository. It protects TOTP secrets, stored OAuth tokens and SSO client secrets. If you lose it, those values cannot be decrypted (`CONFIG_ERROR: cannot decrypt`) and users must re-enrol MFA. Back it up separately from the database.
 - [ ] The JWT private key is a real key (`generateKeyPairPem`), not shared across environments.
 - [ ] You have rehearsed rotation.
 
-Rotate the **secret** by listing the new one first. New values use the first entry; old values still decrypt and are re-encrypted with the current secret the next time they are written (OAuth tokens on sign-in and refresh). Drop an old secret only after its values have been rewritten.
+Rotate the **secret** by listing the new one first. New values use the first entry; old values still decrypt and are re-encrypted with the current secret the next time they are written (OAuth tokens on sign-in and refresh). Drop an old secret only after its values have been rewritten. Values written by 0.8.0 keep decrypting after an upgrade and are rewritten in the current format the same way (TOTP secrets after the user's next successful code); newly written TOTP ciphertexts are bound to their tenant, user and factor. Version 0.8.0 cannot read values written by a newer version, so update every instance together (no rolling deploy) and do not roll back to it: a user whose TOTP secret was already rewritten could not finish an MFA sign-in there. A value written by 0.8.0 stays unbound until it is rewritten.
 
 ```ts
 // file: lib/rotation.ts
@@ -1785,7 +1789,7 @@ export const devKms = (secret: string): KeyManagementProvider => localKms(secret
   Serverless runtimes can cut off the detached mails (reset, verification, magic link) once the response returns. Set `hooks.waitUntil` to keep them alive: Vercel `waitUntil` from `@vercel/functions` (`hooks: { waitUntil }`), Next 15 `hooks: { waitUntil: (p) => after(() => p) }` with `after` from `next/server`, Cloudflare `hooks: { waitUntil: (p) => ctx.waitUntil(p) }`.
 
   On `CAPTCHA_REQUIRED`, show the widget and resend the sign-in with the token. Per-IP and per-(email, IP) sign-in rate limits still block.
-- [ ] **Multi-instance deployments need a shared limiter.** The default is in memory, per process, so ten instances allow ten times the attempts. Pass a `RateLimiter` backed by Redis or similar:
+- [ ] **Multi-instance deployments need a shared limiter.** The default is in memory, per process, so ten instances allow ten times the attempts. It holds at most 100,000 exact counters and never drops one early; past that, new keys share a fixed set of counters, separate for each action, so limits still hold and a flood of one action does not block the others; a large flood can still refuse most new callers of the action it hits (up to that action's window). A shared limiter avoids that too. Pass a `RateLimiter` backed by Redis or similar:
 
 ```ts
 // file: lib/rate-limit.ts
@@ -1915,13 +1919,13 @@ Errors are `AuthloomError`s with a `code` (see `src/errors.ts`) and an HTTP stat
 | `FORBIDDEN` (403) "Cross-origin request rejected" | The CSRF origin check failed. | The browser's `Origin` is not your origin or in `allowedOrigins`. Behind a TLS-terminating proxy without `trust proxy`, authloom sees `http://`. |
 | `REAUTH_REQUIRED` (403) | A sensitive action (factor or passkey changes, `/password/set`) needs a session created less than 10 minutes ago, or `POST /token` was called on a sign-in older than `refreshToken.absoluteTtlSeconds`. | Ask the user to sign in again, then retry. |
 | `BAD_REQUEST` (400) | Missing or invalid body field, bad JSON, or a body over 100 KB. | Send JSON (`content-type: application/json`) with the documented fields. |
-| `NOT_FOUND` (404), `INTERNAL` (500) | Unknown route or provider, or an unexpected error (message hidden on purpose). | Mount path versus `basePath`; check your server log. |
+| `NOT_FOUND` (404), `INTERNAL` (500) | Unknown route or provider, or an unexpected error or `CONFIG_ERROR` (message hidden on purpose). | Mount path versus `basePath`; check your server log (the `onError` option, default `console.error`). |
 
 **Configuration**
 
 | Code (status) | What it means | What to check |
 | --- | --- | --- |
-| `CONFIG_ERROR` (500) | Setup problem. Messages tell you which: `` `secret` (at least 32 characters) or `kms` is required `` (MFA, `storeTokens`, SSO secrets); `Token mode requires the `jwt` config option`; `hooks.sendMagicLink is not configured` (and the other hooks); `Passkeys require the `webauthn` config option`; `Invalid private key for ES256` (the PEM lost its newlines or is not PKCS#8); `cannot decrypt` (the secret changed or was dropped from the list); `authloomExpress: `secret` must be at least 32 characters`. | Read the message; it names the missing option. |
+| `CONFIG_ERROR` (500; over HTTP the body is the generic `INTERNAL` and the message goes to `onError`) | Setup problem. Messages tell you which: `` `secret` (at least 32 characters) or `kms` is required `` (MFA, `storeTokens`, SSO secrets); `Token mode requires the `jwt` config option`; `hooks.sendMagicLink is not configured` (and the other hooks); `Passkeys require the `webauthn` config option`; `Invalid private key for ES256` (the PEM lost its newlines or is not PKCS#8); `cannot decrypt` (the secret changed or was dropped from the list); `authloomExpress: `secret` must be at least 32 characters`. | Read the message; it names the missing option. |
 | `TENANT_NOT_FOUND` (404), `TENANT_EXISTS` (409) | Unknown tenant id (often a tenant resolver returning `www` or a typo), or creating one twice. | Make the resolver return only existing tenants; create tenants before use. |
 
 **RBAC, API keys, B2B**

@@ -40,7 +40,8 @@ import type { AccessTokenClaims, Authloom } from "../config.js";
 import { createCore } from "../http/core.js";
 import type { ApiKeyIdentity, CoreOptions, HttpRequest, HttpResult, Identity } from "../http/core.js";
 import { bearerToken } from "../http/cookies.js";
-import { HttpError, errorResponse } from "../http/errors.js";
+import { HttpError } from "../http/errors.js";
+import type { ErrorResponse } from "../http/errors.js";
 import { AuthloomError } from "../errors.js";
 import type { OAuth } from "../oauth/types.js";
 import type { PublicUser, Session } from "../types.js";
@@ -60,6 +61,7 @@ export interface AuthloomNextOptions extends Omit<CoreOptions, "oauth"> {
 }
 
 export type AuthloomIdentity = Identity;
+export type { ErrorReport } from "../http/core.js";
 
 /** Cookie string (e.g. `cookies().toString()`) and optional headers, for contexts without a Request. */
 export interface SessionInput {
@@ -133,8 +135,7 @@ function toResponse(r: HttpResult): Response {
   return new Response(r.status === 204 || r.status === 304 ? null : body, { status: r.status, headers });
 }
 
-function errResponse(e: unknown, cookies: string[] = []): Response {
-  const er = errorResponse(e);
+function errResponse(er: ErrorResponse, cookies: string[] = []): Response {
   return toResponse({ status: er.status, headers: { ...er.headers, "Cache-Control": "no-store" }, cookies, json: er.body });
 }
 
@@ -196,6 +197,8 @@ export function authloomNext(auth: Authloom, options: AuthloomNextOptions): Auth
   const core = createCore(auth, options);
   const basePath = ("/" + (options.basePath ?? "/api/auth").replace(/^\/+|\/+$/g, "")).replace(/^\/$/, "");
   const tenantOf = (req: Request): string | undefined => options.tenant?.(req) || undefined;
+  const failed = (e: unknown, req: Request, cookies: string[] = []): Response =>
+    errResponse(core.fail(e, { method: req.method, path: new URL(req.url).pathname }), cookies);
 
   function relPath(pathname: string): string | null {
     if (basePath === "") return pathname;
@@ -218,12 +221,12 @@ export function authloomNext(auth: Authloom, options: AuthloomNextOptions): Auth
     try {
       const url = new URL(req.url);
       const path = relPath(url.pathname);
-      if (path === null) return errResponse(new HttpError(404, "NOT_FOUND", "Not found"));
+      if (path === null) return failed(new HttpError(404, "NOT_FOUND", "Not found"), req);
       const body = await readBody(req);
       const r = await core.handle(toHttp(req, body, path), () => tenantOf(req));
-      return r ? toResponse(r) : errResponse(new HttpError(404, "NOT_FOUND", "Not found"));
+      return r ? toResponse(r) : failed(new HttpError(404, "NOT_FOUND", "Not found"), req);
     } catch (e) {
-      return errResponse(e);
+      return failed(e, req);
     }
   }
 
@@ -301,7 +304,7 @@ export function authloomNext(auth: Authloom, options: AuthloomNextOptions): Auth
       const cookies: string[] = [];
       try {
         const tenantId = tenantOf(req);
-        const id = await core.authenticate(toHttp(req, {}, "/"), tenantId, true, cookies);
+        const id = await core.authenticate(toHttp(req, {}, new URL(req.url).pathname), tenantId, true, cookies);
         if (!id) throw new HttpError(401, "UNAUTHENTICATED", "Authentication required");
         if (opts.permission) {
           const scope = opts.scope?.(req, ctx);
@@ -314,7 +317,7 @@ export function authloomNext(auth: Authloom, options: AuthloomNextOptions): Auth
         for (const c of cookies) out.headers.append("Set-Cookie", c);
         return out;
       } catch (e) {
-        return errResponse(e, cookies);
+        return failed(e, req, cookies);
       }
     };
   }
@@ -327,13 +330,13 @@ export function authloomNext(auth: Authloom, options: AuthloomNextOptions): Auth
     ): ((req: Request, ctx: C) => Promise<Response>) =>
     async (req, ctx) => {
       try {
-        const r = await core.authenticateApi(toHttp(req, {}, "/"), tenantOf(req), { allowToken, ...(opts.scopes ? { scopes: opts.scopes } : {}) });
+        const r = await core.authenticateApi(toHttp(req, {}, new URL(req.url).pathname), tenantOf(req), { allowToken, ...(opts.scopes ? { scopes: opts.scopes } : {}) });
         const apiCtx: ApiContext = {};
         if (r.apiKey) apiCtx.apiKey = r.apiKey;
         if (r.identity) apiCtx.authloom = r.identity;
         return await fn(req, { ...(ctx as object), ...apiCtx } as C & ApiContext);
       } catch (e) {
-        return errResponse(e);
+        return failed(e, req);
       }
     };
 

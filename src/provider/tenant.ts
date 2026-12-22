@@ -498,19 +498,20 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
     const verifier = p.code_verifier;
     if (!verifier || !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier)) return invalid("Invalid code_verifier");
     if (!equalStr(createHash("sha256").update(verifier).digest("base64url"), row.codeChallenge)) return invalid("PKCE verification failed");
-    const familyId = crypto.generateId();
-    const marked = await adapter.markAuthorizationCodeUsed(hash, now(), familyId);
-    if (!marked) {
-      const again = await adapter.getAuthorizationCode(hash);
-      return reuse(again?.familyId ?? null);
-    }
     const user = await loadUser(row.userId);
     if (!user) return invalid("User is no longer valid");
     if (await ssoBlocked(user, row.amr)) return invalid("Single sign-on is required");
-    const scopes = parseScope(row.scope);
+    const familyId = crypto.generateId();
+    // Store the refresh token before consuming the code, so a concurrent replay that sees the code used always revokes it.
     const body = await issueForUser({
-      user, client, scopes, refreshScope: row.scope, amr: row.amr, authTime: row.authTime, nonce: row.nonce, familyId, parentId: null, familyCreatedAt: null, forceRefresh: false,
+      user, client, scopes: parseScope(row.scope), refreshScope: row.scope, amr: row.amr, authTime: row.authTime, nonce: row.nonce, familyId, parentId: null, familyCreatedAt: null, forceRefresh: false,
     });
+    const marked = await adapter.markAuthorizationCodeUsed(hash, now(), familyId);
+    if (!marked) {
+      await adapter.revokeRefreshTokenFamily(familyId, now());
+      const again = await adapter.getAuthorizationCode(hash);
+      return reuse(again?.familyId ?? null);
+    }
     await issued(client.id, user.id, "authorization_code");
     return jsonResponse(200, body);
   }
@@ -621,10 +622,9 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
     const tokenStr = req.params.token;
     if (!tokenStr) return oauthError(400, "invalid_request", "token is required");
     // Access tokens are self-contained JWTs and cannot be revoked individually; RFC 7009 still says 200.
-    if (req.params.token_type_hint !== "access_token") {
-      const row = await adapter.getRefreshTokenByHash(crypto.sha256Hex(tokenStr));
-      if (row && row.tenantId === tenantId && row.clientId === a.client.id) await adapter.revokeRefreshTokenFamily(row.familyId, now());
-    }
+    // token_type_hint is only a hint (RFC 7009 §2.1): always look the token up as a refresh token.
+    const row = await adapter.getRefreshTokenByHash(crypto.sha256Hex(tokenStr));
+    if (row && row.tenantId === tenantId && row.clientId === a.client.id) await adapter.revokeRefreshTokenFamily(row.familyId, now());
     return jsonResponse(200, null);
   }
 
@@ -638,7 +638,8 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
     const inactive = jsonResponse(200, { active: false });
     if (tokenStr.split(".").length === 3) {
       const v = await verifyAccess(tokenStr);
-      if (!v) return inactive;
+      // Only the client the token was issued to may introspect it (RFC 7662 §4).
+      if (!v || v.client.id !== a.client.id) return inactive;
       const p = v.payload;
       return jsonResponse(200, {
         active: true,

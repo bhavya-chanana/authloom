@@ -1,3 +1,4 @@
+import { createHmac, randomBytes } from "node:crypto";
 import { isIP } from "node:net";
 import type { RateLimiter, RateLimitAction, RateLimitWindow } from "../config.js";
 
@@ -16,30 +17,57 @@ export const DEFAULT_LIMITS: Record<RateLimitAction, RateLimitWindow> = {
   discover: { limit: 30, windowSeconds: 60 },
 };
 
-/** Fixed-window in-memory limiter. Single-process only. */
-export function memoryRateLimiter(now: () => Date = () => new Date()): RateLimiter {
-  const buckets = new Map<string, { count: number; resetAt: number }>();
+/** Shared counters per action once the in-memory limiter is full. */
+const OVERFLOW_SLOTS = 16_384;
+
+/**
+ * Fixed-window in-memory limiter. Single-process only. Expired windows are swept at most every 10 s. It holds at
+ * most `maxKeys` exact counters; live counters are never dropped (that would reset enforcement). When it is full, new
+ * keys share a fixed number of overflow counters instead: a shared window counts at least every attempt of each key in it.
+ * Each action has its own overflow counters, so a flood of one (say, password resets) does not refuse another (sign-in); a
+ * large enough flood of the same action can still refuse most of its new keys, which only a shared limiter with its own
+ * eviction or an upstream filter avoids. The key-to-counter mapping is random per process so nobody can aim at someone else's.
+ */
+export function memoryRateLimiter(now: () => Date = () => new Date(), maxKeys = 100_000): RateLimiter {
+  type Bucket = { count: number; resetAt: number };
+  const buckets = new Map<string, Bucket>();
+  const overflow = new Map<string, Bucket>();
+  const seed = randomBytes(16);
+  let nextSweep = 0;
+  const live = (b: Bucket | undefined, t: number): b is Bucket => !!b && b.resetAt > t;
+  type Opts = RateLimitWindow & { action?: string };
+  const overflowKey = (key: string, w: Opts): string =>
+    `${w.action ?? ""}:${w.limit}:${w.windowSeconds}:${createHmac("sha256", seed).update(key).digest().readUInt32BE(0) % OVERFLOW_SLOTS}`;
+  /** The live counter that covers `key`: its own, else the shared one (also after room frees up, so its count is not forgotten). */
+  const find = (key: string, w: Opts, t: number): Bucket | undefined => {
+    const own = buckets.get(key);
+    if (live(own, t)) return own;
+    const shared = overflow.size > 0 ? overflow.get(overflowKey(key, w)) : undefined;
+    return live(shared, t) ? shared : undefined;
+  };
   return {
-    async consume(key, { limit, windowSeconds }) {
+    async consume(key, w) {
       const t = now().getTime();
-      if (buckets.size > 10_000) {
-        for (const [k, b] of buckets) if (b.resetAt <= t) buckets.delete(k);
+      if (t >= nextSweep) {
+        nextSweep = t + 10_000;
+        for (const m of [buckets, overflow]) for (const [k, b] of m) if (b.resetAt <= t) m.delete(k);
       }
-      let b = buckets.get(key);
-      if (!b || b.resetAt <= t) {
-        b = { count: 0, resetAt: t + windowSeconds * 1000 };
-        buckets.set(key, b);
+      let b = find(key, w, t);
+      if (!b) {
+        b = { count: 0, resetAt: t + w.windowSeconds * 1000 };
+        if (buckets.has(key) || buckets.size < maxKeys) buckets.set(key, b);
+        else overflow.set(overflowKey(key, w), b);
       }
-      if (b.count >= limit) {
+      if (b.count >= w.limit) {
         return { allowed: false, retryAfterSeconds: Math.max(1, Math.ceil((b.resetAt - t) / 1000)) };
       }
       b.count++;
       return { allowed: true, retryAfterSeconds: 0 };
     },
-    async peek(key, { limit }) {
+    async peek(key, w) {
       const t = now().getTime();
-      const b = buckets.get(key);
-      if (!b || b.resetAt <= t || b.count < limit) return { allowed: true, retryAfterSeconds: 0 };
+      const b = find(key, w, t);
+      if (!b || b.count < w.limit) return { allowed: true, retryAfterSeconds: 0 };
       return { allowed: false, retryAfterSeconds: Math.max(1, Math.ceil((b.resetAt - t) / 1000)) };
     },
   };

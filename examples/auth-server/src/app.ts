@@ -313,7 +313,7 @@ export function createApp(config: Config, { auth, provider }: Services): express
         return html(res, 400, o.acceptInvitationPage({ ...base(req, res), token, error: "Choose a password to accept your invitation." }));
       }
       const r = await sc.auth.invitations.accept(token, { ...(password ? { password } : {}), ...(name ? { name } : {}) }, ctx(req));
-      if (r.signInRequired) return res.redirect(303, `${sc.base}/sign-in`);
+      if (r.signInRequired) return html(res, 200, o.joinedPage(base(req, res)));
       if (passwordless) {
         // The invitation is used and its roles are granted. Proving the inbox is not signing in: when single sign-on is
         // required for this address, the session accepting created is ended and the person goes to their identity provider.
@@ -329,6 +329,32 @@ export function createApp(config: Config, { auth, provider }: Services): express
       const connectionId = ssoConnectionOf(e);
       if (connectionId) return html(res, 403, o.ssoInvitationPage({ ...formCtx(req, res, null), token, name }));
       html(res, statusOf(e), o.acceptInvitationPage({ ...base(req, res), token, error: messageOf(e) }));
+    }
+  });
+
+  // ── set a new password ──
+  pages.get("/forgot-password", orgOnly, (req, res) => html(res, 200, o.forgotPasswordPage(base(req, res))));
+  pages.post("/forgot-password", orgOnly, ...form, async (req, res) => {
+    try {
+      await scope(res).auth.requestPasswordReset(field(req, "email"), ctx(req));
+      // The same answer whether or not the address has an account.
+      message(res, 200, "Check your email", "If this address can be used, we sent a link to set a new password.");
+    } catch (e) {
+      html(res, statusOf(e), o.forgotPasswordPage({ ...base(req, res), error: messageOf(e) }));
+    }
+  });
+  pages.get("/reset-password", orgOnly, (req, res) => {
+    const token = typeof req.query.token === "string" ? req.query.token : "";
+    if (!token) return message(res, 400, "Set a new password", "This link is incomplete.");
+    html(res, 200, o.resetPasswordPage({ ...base(req, res), token }));
+  });
+  pages.post("/reset-password", orgOnly, ...form, async (req, res) => {
+    const token = field(req, "token");
+    try {
+      await scope(res).auth.resetPassword(token, field(req, "password"));
+      message(res, 200, "Password set", "Your new password is set. You can sign in with it now.");
+    } catch (e) {
+      html(res, statusOf(e), o.resetPasswordPage({ ...base(req, res), token, error: messageOf(e) }));
     }
   });
 

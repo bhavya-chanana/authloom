@@ -21,13 +21,14 @@ import type {
 
 /** Pluggable rate limiter. Return allowed=false to reject with RATE_LIMITED. */
 export interface RateLimiter {
-  consume(key: string, opts: { limit: number; windowSeconds: number }): Promise<{ allowed: boolean; retryAfterSeconds: number }>;
+  /** `action` says which limit this is (informational: `key` already identifies the counter). */
+  consume(key: string, opts: { limit: number; windowSeconds: number; action?: string }): Promise<{ allowed: boolean; retryAfterSeconds: number }>;
   /**
    * Optional: report whether `consume` would currently be allowed, without counting an attempt.
    * Used by API-key verification to block an exhausted IP before comparing, while only counting
    * failures. Limiters without it still count failures but cannot pre-block.
    */
-  peek?(key: string, opts: { limit: number; windowSeconds: number }): Promise<{ allowed: boolean; retryAfterSeconds: number }>;
+  peek?(key: string, opts: { limit: number; windowSeconds: number; action?: string }): Promise<{ allowed: boolean; retryAfterSeconds: number }>;
 }
 
 export type RateLimitWindow = { limit: number; windowSeconds: number };
@@ -133,7 +134,7 @@ export interface JwtConfig {
   keys?: JwtSigningKey[];
   /** Access token lifetime in seconds. Default 900 (15 min). */
   accessTokenTtlSeconds?: number;
-  /** Allowed clock skew when verifying, seconds. Default 30. */
+  /** Allowed clock skew when verifying, seconds. Default 30, at most 300 (larger values are a CONFIG_ERROR). */
   clockToleranceSeconds?: number;
 }
 
@@ -149,8 +150,9 @@ export interface WebAuthnRpConfig {
 export interface AuthloomConfig {
   adapter: DatabaseAdapter;
   /**
-   * App secret, >= 32 characters. Used to encrypt TOTP secrets and stored OAuth tokens at rest (AES-256-GCM,
-   * key derived with HKDF). Required for MFA. To rotate, pass `[current, ...previous]`: new values use the
+   * App secret, >= 32 characters; use a random value (e.g. `openssl rand -base64 48`), not a passphrase. Used to
+   * encrypt TOTP secrets and stored OAuth tokens at rest (AES-256-GCM, a separate key per purpose derived with
+   * salted HKDF). Required for MFA. To rotate, pass `[current, ...previous]`: new values use the
    * first secret, old values still decrypt and are re-encrypted the next time they are written.
    */
   secret?: string | string[];
@@ -452,8 +454,8 @@ export interface InvitationCreateInput {
   expiresInSeconds?: number;
 }
 
-/** What `invitations.accept` returns: the session (or an MFA challenge for an existing user with MFA on) plus whether the user was created. */
-/** An existing, already verified user who accepts joins the tenant but gets no session (`signInRequired`): an invitation link is not a sign-in link. */
+/** What `invitations.accept` returns: the new user's session (or an MFA challenge) plus whether the user was created. */
+/** Only a user this accept creates gets a session. Any existing account (verified or not) joins the tenant with `signInRequired` and no session: an invitation link is not a sign-in link. A `password` sent for an existing account is ignored; a scrubbed unverified account signs in later through a magic link or a password reset. */
 export type AcceptInvitationResult =
   | (SignInResult & { user: PublicUser; created: boolean; signInRequired?: false })
   | { signInRequired: true; mfaRequired: false; user: PublicUser; created: false };

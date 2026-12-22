@@ -177,7 +177,7 @@ export function createInternals(config: AuthloomConfig): AuthloomInternals {
         if (!k) continue;
         const key = ipBucketKey(k);
         for (const w of windowsOf(action)) {
-          const r = await limiter.consume(`${key}:w${w.windowSeconds}`, w);
+          const r = await limiter.consume(`${key}:w${w.windowSeconds}`, { ...w, action });
           if (!r.allowed) {
             await self.emit({ type: "rate_limited", tenantId, action, key });
             throw new AuthloomError("RATE_LIMITED", "Too many requests", { retryAfterSeconds: r.retryAfterSeconds });
@@ -192,7 +192,7 @@ export function createInternals(config: AuthloomConfig): AuthloomInternals {
         if (!k) continue;
         const key = ipBucketKey(k);
         for (const w of windowsOf(action)) {
-          const r = await limiter.peek(`${key}:w${w.windowSeconds}`, w);
+          const r = await limiter.peek(`${key}:w${w.windowSeconds}`, { ...w, action });
           if (!r.allowed) {
             await self.emit({ type: "rate_limited", tenantId, action, key });
             throw new AuthloomError("RATE_LIMITED", "Too many requests", { retryAfterSeconds: r.retryAfterSeconds });
@@ -203,11 +203,11 @@ export function createInternals(config: AuthloomConfig): AuthloomInternals {
 
     async captchaNeeded(key, limit, windowSeconds) {
       if (!limiter) return false;
-      return !(await (limiter.peek ? limiter.peek(key, { limit, windowSeconds }) : limiter.consume(key, { limit, windowSeconds }))).allowed;
+      return !(await (limiter.peek ? limiter.peek(key, { limit, windowSeconds, action: "signInCaptcha" }) : limiter.consume(key, { limit, windowSeconds, action: "signInCaptcha" }))).allowed;
     },
 
     async captchaFailed(key, limit, windowSeconds) {
-      if (limiter?.peek) await limiter.consume(key, { limit, windowSeconds });
+      if (limiter?.peek) await limiter.consume(key, { limit, windowSeconds, action: "signInCaptcha" });
     },
 
     sendDetached(label, send) {

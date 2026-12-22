@@ -458,13 +458,12 @@ describe("oauth routes", () => {
     const [name, val] = [pair.split("=")[0]!, decodeURIComponent(pair.slice(pair.indexOf("=") + 1))];
     const [payload, sig] = val.split(".") as [string, string];
     const tamperedPayload = Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(payload, "base64url").toString()), state: "evil" })).toString("base64url");
-    const exp = Buffer.from(JSON.stringify({ provider: "fake", state: "st8", codeVerifier: "ver", nonce: null, exp: Date.now() - 1 })).toString("base64url");
-    const { createHmac } = await import("node:crypto");
-    const expSig = createHmac("sha256", SECRET).update(exp).digest("base64url");
+    const { signJson } = await import("../../src/http/signed.js");
+    const expired = await signJson(SECRET, { provider: "fake", state: "st8", codeVerifier: "ver", nonce: null, exp: Date.now() - 1 });
     const cases: string[] = [
       "",
       `${name}=${encodeURIComponent(`${tamperedPayload}.${sig}`)}`,
-      `${name}=${encodeURIComponent(`${exp}.${expSig}`)}`,
+      `${name}=${encodeURIComponent(expired)}`,
       `${name}=garbage`,
     ];
     for (const c of cases) {
@@ -485,12 +484,13 @@ describe("oauth routes", () => {
     expect(r.headers.location).toBe("/?error=OAUTH_ERROR");
     expect(r.headers.location).not.toContain("secret");
   });
-  it("an MFA challenge redirects to the success URL with ?mfa= and sets no session cookie", async () => {
+  it("an MFA challenge redirects to the success URL with ?mfa=1, the token in a cookie, and no session cookie", async () => {
     const { app } = mk({ oauthRedirect: { success: "/dashboard?x=1", failure: "/login" } }, { mfa: true });
     const { pair } = await begin(app);
     const r = await request(app).get("/auth/oauth/fake/callback?code=c&state=st8").set("Cookie", pair);
     expect(r.status).toBe(302);
-    expect(r.headers.location).toBe("/dashboard?x=1&mfa=mfa-tok");
+    expect(r.headers.location).toBe("/dashboard?x=1&mfa=1");
+    expect(cookieOf(r).some((c) => c.startsWith("authloom.mfa=mfa-tok;") && /HttpOnly/.test(c))).toBe(true);
     expect(cookieOf(r).some((c) => c.startsWith("authloom.session="))).toBe(false);
     expect(cookieOf(r).some((c) => c.startsWith("authloom.oauth=;") && /Max-Age=0/.test(c))).toBe(true);
   });
@@ -823,6 +823,9 @@ describe("new routes (express)", () => {
     expect(pre.status).toBe(204);
     expect(pre.headers["access-control-allow-headers"]).toMatch(/Authorization/);
     expect((await request(app).get("/auth/oauth2/userinfo?a=1").set("Authorization", "Bearer t")).body).toEqual({ sub: "u" });
+    // A bearer token in the URL is never read (RFC 9700 §4.3.2, OAuth 2.1 §5.2).
+    await request(app).get("/auth/oauth2/userinfo?access_token=leak");
+    expect(fp.calls.userinfo!.at(-1)).toEqual({ params: {}, authorization: null });
     const cs = await request(app).get(`/auth/oauth2/consent?consent_token=tok:${id}`).set("Cookie", cookie);
     expect(cs.body.clientId).toBe("c1");
     expect((await request(app).get("/auth/oauth2/consent?consent_token=tok:zzz").set("Cookie", cookie)).status).toBe(403);

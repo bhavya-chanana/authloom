@@ -86,7 +86,14 @@ export async function createServices(config: Config, overrides: ServiceOverrides
         if (tenantId === DEFAULT_TENANT) return;
         await outbox.send({ kind: "verification", tenantId, to: user.email, subject: "Confirm your email address", link: link(tenantId, "/verify-email", token) });
       },
+      // Also how someone whose unconfirmed account was reset by accepting an invitation gets a password.
+      sendPasswordResetEmail: async ({ tenantId, user, token }) => {
+        if (tenantId === DEFAULT_TENANT) return;
+        await outbox.send({ kind: "password-reset", tenantId, to: user.email, subject: "Set a new password", link: link(tenantId, "/reset-password", token) });
+      },
     },
+    // The reset hook would switch the default to "reset" (wrong guesses lock the account until a reset): keep plain rate limits.
+    signIn: { onMaxAttempts: "none" },
   });
 
   const provider = createProvider(auth, {

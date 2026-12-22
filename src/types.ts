@@ -67,7 +67,7 @@ export interface Account {
   /** e.g. "google", "github". */
   provider: string;
   providerAccountId: string;
-  /** Only stored when OAuthOptions.storeTokens is on. Stored encrypted (AES-256-GCM, versioned `v1.` ciphertext keyed from config.secret); read them back with oauth.getAccountTokens(). */
+  /** Only stored when OAuthOptions.storeTokens is on. Stored encrypted (AES-256-GCM, versioned ciphertext keyed from config.secret); read them back with oauth.getAccountTokens(). */
   accessToken: string | null;
   refreshToken: string | null;
   expiresAt: Date | null;
