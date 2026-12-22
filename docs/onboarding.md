@@ -1430,9 +1430,13 @@ The email links to your page `/accept-invite?token=...`, which posts to the tena
 // file: web/accept-invite.ts
 import { api } from "./auth-client.js";
 
-type Result = { created: boolean } & ({ mfaRequired: false; user: { id: string } } | { mfaRequired: true; mfaToken: string });
+type Result = { created: boolean } & (
+  | { signInRequired: true; user: { id: string } } // an account that already existed: send them to sign in
+  | { signInRequired?: false; mfaRequired: false; user: { id: string } }
+  | { signInRequired?: false; mfaRequired: true; mfaToken: string }
+);
 
-/** Accepting is single use. A new user needs a password (or sets one later); an existing user just gains the roles. */
+/** Accepting is single use. A new user needs a password (or sets one later); an existing user just gains the roles and signs in as usual. */
 export async function acceptInvite(token: string, password?: string, name?: string): Promise<Result> {
   return api<Result>("/invitations/accept", { body: { token, ...(password ? { password } : {}), ...(name ? { name } : {}) } });
 }
