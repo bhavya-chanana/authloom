@@ -19,9 +19,10 @@ export const DEFAULT_LIMITS: Record<RateLimitAction, RateLimitWindow> = {
 
 /** Shared counters per action, limit and window once the in-memory limiter is full (a power of two; 8 bytes each). */
 const OVERFLOW_SLOTS = 2 ** 20;
-/** Unit of the stored window ends: 32 bits of it are 13 years. */
-const TICK_MS = 100;
 const MAX_U32 = 2 ** 32 - 1;
+/** Longer keys (they hold caller text, like an email) are stored by their hash, so a flood of them cannot take gigabytes. */
+const MAX_KEY_LENGTH = 256;
+const SWEEP_MS = 10_000;
 
 /**
  * A fixed number of counters in typed arrays, each with its own window. Several keys can share one, so a counter holds at
@@ -29,31 +30,42 @@ const MAX_U32 = 2 ** 32 - 1;
  */
 class SharedCounters {
   private readonly counts: Uint32Array;
-  /** End of each counter's window in ticks after `epoch`, rounded up so none ends early; 0 = never used. */
+  /** End of each counter's window in Unix seconds (32 bits last until 2106), rounded up so none ends early; 0 = no window. */
   private readonly ends: Uint32Array;
-  /** When the last window in here ends. */
-  lastEnd = -Infinity;
-  constructor(private readonly slots: number, private readonly epoch: number) {
+  /** When the last window in here ends, in ms. */
+  lastEnd = 0;
+  constructor(private readonly slots: number, private readonly windowSeconds: number) {
     this.counts = new Uint32Array(slots);
     this.ends = new Uint32Array(slots);
   }
   slot(seed: Buffer, key: string): number {
     return createHmac("sha256", seed).update(key).digest().readUInt32BE(0) % this.slots;
   }
-  /** End of the window running in slot `i`, or null when there is none. */
+  /** End (in ms) of the window running in slot `i`, or null when there is none. */
   end(i: number, t: number): number | null {
-    const e = this.epoch + this.ends[i]! * TICK_MS;
-    return this.ends[i]! > 0 && e > t ? e : null;
+    const e = this.ends[i]! * 1000;
+    return e > 0 && e > t ? e : null;
+  }
+  /** The stored end of a window that starts at `t`; 0 for a window without a length, which counts nothing (as an own counter does). */
+  private endFrom(t: number): number {
+    return this.windowSeconds > 0 ? Math.min(MAX_U32, Math.max(1, Math.ceil(t / 1000 + this.windowSeconds))) : 0;
+  }
+  /** No window may end later than one that starts now. Only finds any after the clock was set back, so it rarely has to look. */
+  capEnds(t: number): void {
+    const max = this.endFrom(t);
+    if (this.lastEnd <= max * 1000) return;
+    for (let i = 0; i < this.slots; i++) if (this.ends[i]! > max) this.ends[i] = max;
+    this.lastEnd = max * 1000;
   }
   /** Stops at the largest count, so a limit above that is enforced there instead of never. */
   exhausted(i: number, limit: number, t: number): boolean {
     return (this.end(i, t) === null ? 0 : this.counts[i]!) >= (limit === Infinity ? limit : Math.min(limit, MAX_U32));
   }
-  add(i: number, windowSeconds: number, t: number): void {
+  add(i: number, t: number): void {
     if (this.end(i, t) === null) {
       this.counts[i] = 0;
-      this.ends[i] = Math.min(MAX_U32, Math.max(1, Math.ceil((t + windowSeconds * 1000 - this.epoch) / TICK_MS)));
-      this.lastEnd = Math.max(this.lastEnd, this.end(i, t) ?? -Infinity);
+      this.ends[i] = this.endFrom(t);
+      this.lastEnd = Math.max(this.lastEnd, this.ends[i]! * 1000);
     }
     if (this.counts[i]! < MAX_U32) this.counts[i]!++;
   }
@@ -61,6 +73,7 @@ class SharedCounters {
 
 /** What a full limiter counts on for one action, limit and window: the keys, and the attempts per IPv6 /48 and /29. */
 type Overflow = { keys: SharedCounters; net48: SharedCounters; net29: SharedCounters };
+type Bucket = { count: number; resetAt: number };
 
 /**
  * The IPv6 network in a key that names nothing but an address (as ipBucketKey writes it). Keys that also hold an email or
@@ -69,44 +82,64 @@ type Overflow = { keys: SharedCounters; net48: SharedCounters; net29: SharedCoun
 const V6_KEY = /^[^:]*(?::[^:]*)?:ip:(([0-9a-f]+):([0-9a-f]+):[0-9a-f]+):[0-9a-f]+::\/64(?::w|$)/;
 
 /**
- * Fixed-window in-memory limiter. Single-process only. Expired windows are swept at most every 10 s. It holds at
- * most `maxKeys` exact counters; live counters are never dropped (that would reset enforcement). When it is full, new
- * keys share 2^20 overflow counters instead: a shared window counts at least every attempt of each key in it.
- * Each action has its own overflow counters (8 MB, plus 1 MB for the network budgets below; allocated when the action first
- * needs them, freed once all have expired), so a flood of one (say, password resets) does not refuse another (sign-in).
- * The key-to-counter mapping is random per process so nobody can aim at someone else's.
+ * Fixed-window in-memory limiter. Single-process only. Expired windows are swept at most every 10 s. It holds at most
+ * `maxKeys` exact counters, under keys of at most 256 characters (a longer one by its hash); live counters are never
+ * dropped (that would reset enforcement). When it is full, new keys share 2^20 overflow counters instead: a shared window
+ * counts at least every attempt of each key in it and ends up to a second late. Each action has its own overflow counters
+ * (8 MB, plus 1 MB for the network budgets below; allocated when the action first needs them, freed once all have
+ * expired), so a flood of one (say, password resets) does not refuse another (sign-in). The key-to-counter mapping is
+ * random per process so nobody can aim at someone else's.
  *
- * To refuse a share of the new callers of one action, a flood has to use up that share of its overflow counters: `limit`
- * attempts each, so about 5 million counted attempts per window for 60% at a limit of 5. IPv6 makes the addresses for that
- * free, so while the limiter is full the per-address counters of one /48 (one site) may take at most 1/256 of it and those of
- * one /29 (the most a provider gets at RIPE without justifying it) at most 1/64: at a limit of 5, 20,480 and 81,920 attempts
- * per window, far above what one process serves to real users there. Beyond that only new callers from that network are
- * refused. IPv4 has no such budget: a whole /16 cannot take more than 1/16. A flood that large from many networks can still
- * refuse new callers of the action it hits, which only a shared limiter with its own eviction or an upstream filter avoids.
+ * To refuse a share of the new callers of one action, a flood has to use up a like share of its overflow counters: `limit`
+ * attempts each, so millions per window at a limit of 5. IPv6 makes the addresses for that free, so while the limiter is full
+ * the per-address counters of one /48 (one site) may take at most 1/256 of it and those of one /29 (the most a provider gets
+ * at RIPE without justifying it) at most 1/64: at a limit of 5, 20,480 and 81,920 attempts per window, far above what one
+ * process serves to real users there. Beyond that only new callers from that network are refused. IPv4 has no such budget: a
+ * whole /16 has 1/16 as many addresses as there are counters.
+ *
+ * The budgets cover the per-address keys only. Password reset, magic link, email verification and sign-in also count one
+ * or two keys with an email the caller chooses, and a caller is refused when any of their keys is. So the most one
+ * network can make those refuse of everyone else's new requests is about 1.5% from a /48, 6% from a /29 and 21% from an
+ * IPv4 /16 (4%, 13% and 41% for sign-in with neither a lock nor a CAPTCHA, which counts a third key). A large flood from
+ * many networks can refuse more, which only a shared limiter with its own eviction or an upstream filter avoids.
  */
 export function memoryRateLimiter(now: () => Date = () => new Date(), maxKeys = 100_000): RateLimiter {
   return createMemoryRateLimiter({ now, maxKeys });
 }
 
 /** memoryRateLimiter with its sizes open to tests. Not part of the public API. */
-export function createMemoryRateLimiter({ now, maxKeys, slots = OVERFLOW_SLOTS, tables = new Map() }: {
+export function createMemoryRateLimiter({ now, maxKeys, slots = OVERFLOW_SLOTS, tables = new Map(), buckets = new Map() }: {
   now: () => Date;
   maxKeys: number;
   slots?: number;
   tables?: Map<string, Overflow>;
+  buckets?: Map<string, Bucket>;
 }): RateLimiter {
-  type Bucket = { count: number; resetAt: number };
-  const buckets = new Map<string, Bucket>();
   const seed = randomBytes(16);
   let nextSweep = 0;
   type Opts = RateLimitWindow & { action?: string };
   const allowed = () => ({ allowed: true, retryAfterSeconds: 0 });
   const refusal = (until: number, t: number) => ({ allowed: false, retryAfterSeconds: Math.max(1, Math.ceil((until - t) / 1000)) });
+  /** The name `key` is counted under. A seeded hash, so no caller can pick text that is another key's name; UTF-16 keeps all keys apart. */
+  const nameOf = (key: string) =>
+    key.length > MAX_KEY_LENGTH ? `#${createHmac("sha256", seed).update(Buffer.from(key, "utf16le")).digest("hex")}` : key;
+  /** Frees what has expired, at most every 10 s (or at once when the clock was set back). Both calls do it, so both see the same room. */
+  const sweep = (t: number): void => {
+    if (t < nextSweep && t >= nextSweep - SWEEP_MS) return;
+    nextSweep = t + SWEEP_MS;
+    for (const [k, b] of buckets) if (b.resetAt <= t) buckets.delete(k);
+    for (const [k, o] of tables) {
+      const all = [o.keys, o.net48, o.net29];
+      for (const c of all) c.capEnds(t);
+      if (all.every((c) => c.lastEnd <= t)) tables.delete(k);
+    }
+  };
   /**
-   * The shared counters `key` counts on, each with its limit; none when it has (or can get) an own counter. A live shared
+   * The shared counters a key counts on, each with its limit; none when it has (or can get) an own counter. A live shared
    * counter also applies after room frees up, so its count is not forgotten; the network budgets only while there is no room.
+   * `key` is the name it is counted under, `raw` the key as given: a hash no longer shows the network.
    */
-  const shared = (key: string, w: Opts, t: number, create: boolean): Array<{ c: SharedCounters; i: number; limit: number }> => {
+  const shared = (key: string, raw: string, w: Opts, t: number, create: boolean): Array<{ c: SharedCounters; i: number; limit: number }> => {
     const full = !buckets.has(key) && buckets.size >= maxKeys;
     if (!full && tables.size === 0) return [];
     const id = `${w.action ?? ""}:${w.limit}:${w.windowSeconds}`;
@@ -114,12 +147,12 @@ export function createMemoryRateLimiter({ now, maxKeys, slots = OVERFLOW_SLOTS, 
     if (!o) {
       if (!full || !create) return [];
       const nets = Math.ceil(slots / 16);
-      o = { keys: new SharedCounters(slots, t), net48: new SharedCounters(nets, t), net29: new SharedCounters(nets, t) };
+      o = { keys: new SharedCounters(slots, w.windowSeconds), net48: new SharedCounters(nets, w.windowSeconds), net29: new SharedCounters(nets, w.windowSeconds) };
       tables.set(id, o);
     }
     const own = { c: o.keys, i: o.keys.slot(seed, key), limit: w.limit };
     if (!full) return own.c.end(own.i, t) === null ? [] : [own];
-    const [, p48, hi, lo] = V6_KEY.exec(key) ?? [];
+    const [, p48, hi, lo] = V6_KEY.exec(raw) ?? [];
     if (!p48 || !lo) return [own];
     return [
       own,
@@ -128,21 +161,18 @@ export function createMemoryRateLimiter({ now, maxKeys, slots = OVERFLOW_SLOTS, 
     ];
   };
   return {
-    async consume(key, w) {
+    async consume(raw, w) {
       const t = now().getTime();
-      if (t >= nextSweep) {
-        nextSweep = t + 10_000;
-        for (const [k, b] of buckets) if (b.resetAt <= t) buckets.delete(k);
-        for (const [k, o] of tables) if (Math.max(o.keys.lastEnd, o.net48.lastEnd, o.net29.lastEnd) <= t) tables.delete(k);
-      }
+      sweep(t);
+      const key = nameOf(raw);
       let b = buckets.get(key);
       if (!b || !(b.resetAt > t)) {
-        const on = shared(key, w, t, true);
+        const on = shared(key, raw, w, t, true);
         if (on.length > 0) {
           // A refused attempt counts nowhere, so a network's refused flood does not use up the shared counters.
           const spent = on.find(({ c, i, limit }) => c.exhausted(i, limit, t));
           if (spent) return refusal(spent.c.end(spent.i, t) ?? t + w.windowSeconds * 1000, t);
-          for (const { c, i } of on) c.add(i, w.windowSeconds, t);
+          for (const { c, i } of on) c.add(i, t);
           return allowed();
         }
         b = { count: 0, resetAt: t + w.windowSeconds * 1000 };
@@ -152,12 +182,14 @@ export function createMemoryRateLimiter({ now, maxKeys, slots = OVERFLOW_SLOTS, 
       b.count++;
       return allowed();
     },
-    async peek(key, w) {
+    async peek(raw, w) {
       const t = now().getTime();
+      sweep(t);
+      const key = nameOf(raw);
       const b = buckets.get(key);
       if (b && b.resetAt > t) return b.count < w.limit ? allowed() : refusal(b.resetAt, t);
       // Must see the network budgets too: callers that count only failures would otherwise go on unblocked and uncounted.
-      const spent = shared(key, w, t, false).find(({ c, i, limit }) => c.exhausted(i, limit, t));
+      const spent = shared(key, raw, w, t, false).find(({ c, i, limit }) => c.exhausted(i, limit, t));
       return spent ? refusal(spent.c.end(spent.i, t) ?? t + w.windowSeconds * 1000, t) : allowed();
     },
   };
