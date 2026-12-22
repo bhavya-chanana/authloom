@@ -4,7 +4,7 @@ authloom as a **central login service** ("Sign in with Acme Accounts") and a sam
 
 | Directory | What it shows |
 | --- | --- |
-| `auth-server/` | Express app running authloom as an OpenID Connect provider: sign up, sign in (password + optional TOTP), consent, sign out. Server-rendered pages, CSRF-protected forms, SQLite storage. |
+| `auth-server/` | Express app running authloom as an OpenID Connect provider: sign up, email confirmation, sign in (password + optional TOTP, once the email is confirmed), consent, sign out. Server-rendered pages, CSRF-protected forms, SQLite storage. |
 | `b2c-next/` | "B2C Shop", a Next.js App Router relying party. Uses `authloom/oauth` (`oidc()`, PKCE, state, nonce) for sign-in and `authloom/resource` to verify the bearer token on `/api/orders`. Pages: home, profile, sign out (RP-initiated logout). |
 | `b2b-express/` | "Acme Projects", an Express relying party for organizations (B2B). Sign-in starts from a work email: the auth server's discovery picks the organization, then the OIDC code flow (PKCE, state, nonce) runs against that organization's issuer `/t/<id>`. `/api/projects` is protected by `authloom/resource` and scoped to the token's tenant; creating and deleting need the `admin` role (403 otherwise). Pages: dashboard, members, sign out (RP-initiated logout). |
 | `e2e/` | HTTP-level end-to-end tests (no browser) that start the apps and drive the whole flows with a cookie jar: `central-login.test.ts` (B2C) and `b2b.test.ts` (organizations: invitations, verified domains and auto-join, enterprise SSO with a fake in-process IdP, SCIM provisioning and deactivation, tenant isolation). |
@@ -28,7 +28,7 @@ cd examples/auth-server && npm start     # http://localhost:4000
 cd examples/b2c-next && npm run dev      # http://localhost:3000
 ```
 
-Open http://localhost:3000, press Sign in, and use the demo user (`demo@example.com` / `demo-password-123`) or sign up.
+Open http://localhost:3000, press Sign in, and use the demo user (`demo@example.com` / `velvet-tractor-lantern`) or sign up.
 
 ### Organizations (B2B)
 
@@ -39,7 +39,7 @@ The same seed also registers Acme Projects in each organization and writes `../b
 cd examples/b2b-express && npm start     # http://localhost:3100 (restart the auth server after seeding)
 ```
 
-Open http://localhost:3100 and enter `admin@acme.example` or `admin@globex.example` (password `admin-password-123`, or `ADMIN_PASSWORD`). The admin console is at http://localhost:4000/t/acme/admin. Without a mail transport (`SMTP_URL` or `RESEND_API_KEY`, see Configuration), invitation and confirmation links are written to `data/outbox/` (JSON files, mode 0600, gitignored). To verify a domain without DNS, set `DEV_DNS_FILE` to a JSON file of TXT records (`{"_authloom.example.com": ["authloom-verification=..."]}`); it is refused when `NODE_ENV=production`.
+Open http://localhost:3100 and enter `admin@acme.example` or `admin@globex.example` (password `granite-otter-compass`, or `ADMIN_PASSWORD`). The admin console is at http://localhost:4000/t/acme/admin. Without a mail transport (`SMTP_URL` or `RESEND_API_KEY`, see Configuration), invitation and confirmation links are written to `data/outbox/` (JSON files, mode 0600, gitignored). To verify a domain without DNS, set `DEV_DNS_FILE` to a JSON file of TXT records (`{"_authloom.example.com": ["authloom-verification=..."]}`); it is refused when `NODE_ENV=production`.
 
 Discovery only knows verified domains, so an invited guest at another domain uses the second form on the home page ("Sign in to a specific organization", an organization ID their admin gives them). The organizations are never listed.
 
