@@ -36,3 +36,28 @@ it("asking for a new password answers the same for an unknown address", async ()
   expect(r.text).toContain("If this address can be used");
   expect(mails).toEqual([]);
 });
+
+it("where single sign-on is enforced, one press accepts the invitation and goes on to the identity provider", async () => {
+  const { auth, submit, mails, txt } = await bootAuthServer();
+  await auth.tenants.create({ id: "globex", name: "Globex" });
+  const org = auth.tenant("globex");
+  const { domain, txtRecord } = await org.domains.add("globex.example");
+  txt[txtRecord.name] = [[txtRecord.value]];
+  await org.domains.verify(domain.id);
+  const { id } = await org.sso.create({ name: "IdP", issuer: "https://idp.example", clientId: "c" });
+  await auth.tenants.updateSettings("globex", { enforceSso: true });
+  await org.rbac.createRole("member");
+  await org.invitations.create({ email: "ivy@globex.example", roles: ["member"] });
+  const token = mails.at(-1)!.token;
+  const page = `/t/globex/invitations/accept?token=${token}`;
+
+  // A password is refused before the invitation is used; the page offers the way without one.
+  const refused = await submit(page, "/t/globex/invitations/accept", { token, password: PW });
+  expect([refused.status, await org.getUserByEmail("ivy@globex.example")]).toEqual([403, null]);
+  expect(refused.text).toContain("Accept and continue with single sign-on");
+
+  const accepted = await submit(page, "/t/globex/invitations/accept", { token, sso: "1" });
+  expect([accepted.status, accepted.headers.location]).toEqual([303, `/t/globex/sso/${id}`]);
+  expect(String(accepted.headers["set-cookie"] ?? "")).not.toContain("idp.session=");
+  expect(await org.rbac.getUserRoles((await org.getUserByEmail("ivy@globex.example"))!.id)).toEqual(["member"]);
+});

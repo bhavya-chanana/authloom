@@ -24,6 +24,7 @@ export function layout(company: string, title: string, body: string, wide = fals
 export const hidden = (name: string, value: string | null | undefined): string =>
   value ? `<input type="hidden" name="${esc(name)}" value="${esc(value)}">` : "";
 export const errorBox = (error?: string): string => (error ? `<p class="error" role="alert">${esc(error)}</p>` : "");
+export const noticeBox = (notice?: string): string => (notice ? `<p class="notice" role="status">${esc(notice)}</p>` : "");
 
 export interface FormContext {
   company: string;
@@ -58,8 +59,8 @@ export function signUpPage(c: FormContext & { email?: string; name?: string }): 
   <input id="name" name="name" autocomplete="name" maxlength="100" value="${esc(c.name ?? "")}">
   <label for="email">Email</label>
   <input id="email" name="email" type="email" autocomplete="username" required value="${esc(c.email ?? "")}">
-  <label for="password">Password (at least 8 characters)</label>
-  <input id="password" name="password" type="password" autocomplete="new-password" minlength="8" required>
+  <label for="password">Password (at least 15 characters)</label>
+  <input id="password" name="password" type="password" autocomplete="new-password" minlength="15" required>
   <button type="submit">Create account</button>
 </form>
 <p class="muted">Already have an account? <a href="${c.base}/sign-in${esc(q)}">Sign in</a></p>`);
@@ -104,12 +105,15 @@ export function homePage(c: { company: string; base: string; csrf: string; email
 <form method="post" action="${c.base}/sign-out">${hidden("_csrf", c.csrf)}<button type="submit">Sign out</button></form>`);
 }
 
-export function accountPage(c: { company: string; base: string; csrf: string; email: string; totpOn: boolean }): string {
+export function accountPage(c: { company: string; base: string; csrf: string; email: string; emailConfirmed: boolean; totpOn: boolean; error?: string; notice?: string }): string {
   const totp = c.totpOn
     ? `<p>Two-step verification is <strong>on</strong>.</p>`
-    : `<p>Two-step verification is <strong>off</strong>.</p>
+    : !c.emailConfirmed
+      ? `<p>Two-step verification is <strong>off</strong>. Confirm your email address first: open the link we sent you.</p>
+<form method="post" action="${c.base}/account/verify-email">${hidden("_csrf", c.csrf)}<button type="submit">Send the link again</button></form>`
+      : `<p>Two-step verification is <strong>off</strong>.</p>
 <form method="post" action="${c.base}/account/totp/start">${hidden("_csrf", c.csrf)}<button type="submit">Set up an authenticator app</button></form>`;
-  return layout(c.company, "Security settings", `<p class="muted">${esc(c.email)}</p>${totp}<p><a href="${c.base}/">Back</a></p>`);
+  return layout(c.company, "Security settings", `${errorBox(c.error)}${noticeBox(c.notice)}<p class="muted">${esc(c.email)}</p>${totp}<p><a href="${c.base}/">Back</a></p>`);
 }
 
 export function totpSetupPage(c: { company: string; base: string; csrf: string; factorId: string; secret: string; otpauthUrl: string; error?: string }): string {
