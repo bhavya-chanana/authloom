@@ -21,13 +21,14 @@ import type {
 
 /** Pluggable rate limiter. Return allowed=false to reject with RATE_LIMITED. */
 export interface RateLimiter {
-  consume(key: string, opts: { limit: number; windowSeconds: number }): Promise<{ allowed: boolean; retryAfterSeconds: number }>;
+  /** `action` says which limit this is (informational: `key` already identifies the counter). */
+  consume(key: string, opts: { limit: number; windowSeconds: number; action?: string }): Promise<{ allowed: boolean; retryAfterSeconds: number }>;
   /**
    * Optional: report whether `consume` would currently be allowed, without counting an attempt.
    * Used by API-key verification to block an exhausted IP before comparing, while only counting
    * failures. Limiters without it still count failures but cannot pre-block.
    */
-  peek?(key: string, opts: { limit: number; windowSeconds: number }): Promise<{ allowed: boolean; retryAfterSeconds: number }>;
+  peek?(key: string, opts: { limit: number; windowSeconds: number; action?: string }): Promise<{ allowed: boolean; retryAfterSeconds: number }>;
 }
 
 export type RateLimitWindow = { limit: number; windowSeconds: number };

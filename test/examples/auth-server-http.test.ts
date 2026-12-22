@@ -1,6 +1,6 @@
 import type { Request, Response } from "express";
 import { describe, expect, it } from "vitest";
-import { clearCookie, securityHeaders } from "../../examples/auth-server/src/http.js";
+import { clearCookie, parseCookies, securityHeaders } from "../../examples/auth-server/src/http.js";
 
 function fakeRes() {
   const headers: Record<string, string> = {};
@@ -24,6 +24,13 @@ describe("auth-server security headers", () => {
     securityHeaders(false)({} as Request, res, () => {});
     expect(headers["Strict-Transport-Security"]).toBeUndefined();
     expect(headers["X-Content-Type-Options"]).toBe("nosniff");
+  });
+});
+
+describe("auth-server parseCookies", () => {
+  it("does not read a name padded with a character browsers keep as the real cookie", () => {
+    expect(parseCookies(" a=1;\t__Host-idp.session=real")).toEqual({ a: "1", "__Host-idp.session": "real" });
+    expect(parseCookies("\u00a0__Host-idp.session=planted")["__Host-idp.session"]).toBeUndefined();
   });
 });
 

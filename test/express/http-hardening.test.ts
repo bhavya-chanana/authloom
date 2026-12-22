@@ -70,6 +70,15 @@ describe("L1: OAuth state cookie uses __Host- when Secure", () => {
       expect(find(replanted, "__Host-authloom.session")).toBeUndefined();
     }
   });
+  it("a name padded with a character browsers do not trim is not read as __Host-", async () => {
+    const auth = newAuth();
+    const kw = authloomNext(auth, { secret: SECRET, oauth: fakeOAuth(auth, false), cookie: { secure: true }, ip: () => null, oauthRedirect: { success: "/dash", failure: "/login" } });
+    const start = await kw.handler(new Request("https://app.test/api/auth/oauth/fake"));
+    const pair = start.headers.get("set-cookie")!.split(";")[0]!;
+    const cb = async (cookie: string) => (await kw.handler(new Request("https://app.test/api/auth/oauth/fake/callback?code=c&state=st8", { headers: { cookie } }))).headers.get("location");
+    expect(await cb(`\u00a0${pair}`)).toBe("/login?error=OAUTH_ERROR");
+    expect(await cb(` \t${pair} `)).toBe("/dash");
+  });
   it("keeps the plain name without Secure", async () => {
     const { app } = mk({ cookie: { secure: false } });
     expect(find(await request(app).get("/auth/oauth/fake"), "authloom.oauth")).toBeTruthy();
@@ -84,6 +93,9 @@ describe("L2/F8: the mfaToken never goes in the redirect URL", () => {
     expect(cb.headers.location).toBe("/dash?x=1&mfa=1");
     expect(cb.headers.location).not.toContain("mfa-tok");
     const mfa = find(cb, "__Host-authloom.mfa")!;
+    const maxAge = Number(/Max-Age=(\d+)/.exec(mfa)![1]); // the fake challenge lives 300 s
+    expect(maxAge).toBeGreaterThan(290);
+    expect(maxAge).toBeLessThanOrEqual(300);
     expect(mfa).toMatch(/HttpOnly/);
     expect(mfa).toMatch(/; Secure/);
     expect(mfa).toMatch(/SameSite=Lax/);
@@ -159,6 +171,15 @@ describe("L3: errors are reported, never leaked", () => {
     } finally {
       process.off("unhandledRejection", unhandled);
     }
+  });
+  it("Next withAuth reports the path of a rejected cross-origin request", async () => {
+    const onError = vi.fn();
+    const auth = newAuth();
+    const kw = authloomNext(auth, { secret: SECRET, onError, ip: () => null });
+    const u = await signUpOk(auth.signUp({ email: "x@b.co", password: PW }));
+    const req = new Request("http://app.test/api/orders", { method: "POST", headers: { origin: "https://evil.test", cookie: `authloom.session=${u.sessionToken}` } });
+    expect((await kw.withAuth(() => new Response("ok"))(req, {})).status).toBe(403);
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ status: 403, path: "/api/orders" }));
   });
   it("Next withAuth reports a throwing route handler", async () => {
     const onError = vi.fn();

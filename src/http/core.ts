@@ -571,8 +571,10 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
   });
 
   /** MFA after an OAuth/SSO login: the mfaToken goes in a short-lived HttpOnly cookie, the URL only gets `mfa=1`. */
-  const mfaRedirect = (c: Ctx, mfaToken: string): HttpResult => {
-    c.cookies.push(serializeCookie(flowCookie(MFA_COOKIE), mfaToken, oauthAttrs(OAUTH_COOKIE_TTL)));
+  const mfaRedirect = (c: Ctx, r: { mfaToken: string; expiresAt: Date }): HttpResult => {
+    // As long as the challenge itself lives (mfa.pendingTtlSeconds).
+    const maxAge = Math.max(1, Math.ceil((r.expiresAt.getTime() - Date.now()) / 1000));
+    c.cookies.push(serializeCookie(flowCookie(MFA_COOKIE), r.mfaToken, oauthAttrs(maxAge)));
     return redirect(relOrAbs(successUrl, (u) => u.searchParams.set("mfa", "1")));
   };
 
@@ -628,7 +630,7 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
           rctx(c),
         );
         c.cookies.push(serializeCookie(flowCookie(OAUTH_COOKIE), "", oauthAttrs(0)));
-        if (r.mfaRequired) return mfaRedirect(c, r.mfaToken);
+        if (r.mfaRequired) return mfaRedirect(c, r);
         setSession(c.cookies, r.sessionToken, r.session);
         return redirect(successUrl);
       } catch (e) {
@@ -681,7 +683,7 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
         }
         const r = await c.auth.sso.callback(connectionId, { callbackUrl: c.req.url, state: data.state as unknown as SsoAuthorizationState }, rctx(c));
         c.cookies.push(serializeCookie(flowCookie(SSO_COOKIE), "", oauthAttrs(0)));
-        if (r.mfaRequired) return mfaRedirect(c, r.mfaToken);
+        if (r.mfaRequired) return mfaRedirect(c, r);
         setSession(c.cookies, r.sessionToken, r.session);
         return redirect(successUrl);
       } catch (e) {

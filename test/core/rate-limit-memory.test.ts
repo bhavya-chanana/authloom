@@ -42,6 +42,27 @@ describe("memoryRateLimiter", () => {
     now += 20_000; // "short" is swept, so there is room for an own counter
     expect((await rl.consume("k", W)).allowed).toBe(false);
   });
+  it("overflow counters are separate for each action, even with the same limit and window", async () => {
+    const rl = memoryRateLimiter(undefined, 1);
+    await rl.consume("filler", W);
+    for (let i = 0; i < 200_000; i++) await rl.consume(`r${i}`, { ...W, action: "passwordReset" });
+    const refused = async (action: string) => {
+      let n = 0;
+      for (let i = 0; i < 50; i++) if (!(await rl.consume(`${action}${i}`, { ...W, action })).allowed) n++;
+      return n;
+    };
+    expect(await refused("signUp")).toBeLessThan(3); // only the rare collision between the 50 themselves
+    expect(await refused("passwordReset")).toBeGreaterThan(45);
+  });
+  it("overflow counters expire", async () => {
+    let now = 0;
+    const rl = memoryRateLimiter(() => new Date(now), 1);
+    await rl.consume("filler", { limit: 1, windowSeconds: 86_400 });
+    expect((await rl.consume("k", W)).allowed).toBe(true);
+    expect((await rl.consume("k", W)).allowed).toBe(false);
+    now += 3600_000;
+    expect((await rl.consume("k", W)).allowed).toBe(true);
+  });
   it("a reset flood that fills the limiter does not lock other users out of signing in", async () => {
     const auth = createAuthloom({ adapter: memoryAdapter(), rateLimit: { limiter: memoryRateLimiter(undefined, 100) }, hooks: { sendPasswordResetEmail: () => {} } });
     await auth.signUp({ email: "v@b.co", password: "correct horse battery" }, { ip: "9.9.9.9" });

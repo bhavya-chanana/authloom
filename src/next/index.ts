@@ -304,7 +304,7 @@ export function authloomNext(auth: Authloom, options: AuthloomNextOptions): Auth
       const cookies: string[] = [];
       try {
         const tenantId = tenantOf(req);
-        const id = await core.authenticate(toHttp(req, {}, "/"), tenantId, true, cookies);
+        const id = await core.authenticate(toHttp(req, {}, new URL(req.url).pathname), tenantId, true, cookies);
         if (!id) throw new HttpError(401, "UNAUTHENTICATED", "Authentication required");
         if (opts.permission) {
           const scope = opts.scope?.(req, ctx);
@@ -330,7 +330,7 @@ export function authloomNext(auth: Authloom, options: AuthloomNextOptions): Auth
     ): ((req: Request, ctx: C) => Promise<Response>) =>
     async (req, ctx) => {
       try {
-        const r = await core.authenticateApi(toHttp(req, {}, "/"), tenantOf(req), { allowToken, ...(opts.scopes ? { scopes: opts.scopes } : {}) });
+        const r = await core.authenticateApi(toHttp(req, {}, new URL(req.url).pathname), tenantOf(req), { allowToken, ...(opts.scopes ? { scopes: opts.scopes } : {}) });
         const apiCtx: ApiContext = {};
         if (r.apiKey) apiCtx.apiKey = r.apiKey;
         if (r.identity) apiCtx.authloom = r.identity;

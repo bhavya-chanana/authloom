@@ -142,6 +142,25 @@ describe("express: enterprise SSO routes", () => {
     expect(setCookies(r).find((c) => c.startsWith("__Host-authloom.sso=;"))).toMatch(/Max-Age=0/);
   });
 
+  it("with Secure cookies a state under the unprefixed name is refused, and an unexpected callback error is reported", async () => {
+    const reports: { status: number; path: string }[] = [];
+    const { app, conn, auth } = await setup({ cookie: { secure: true }, onError: (r) => void reports.push(r) });
+    const start = await request(app).get(`/auth/sso/${conn.id}`).set("x-tenant", "acme");
+    const state = new URL(start.headers.location!).searchParams.get("state");
+    const callback = (cookie: string) => request(app).get(`/auth/sso/${conn.id}/callback?code=x&state=${state}`).set("x-tenant", "acme").set("Cookie", cookie);
+    const pair = pairOf(start, "__Host-authloom.sso");
+    expect((await callback(pair.replace("__Host-", ""))).headers.location).toContain("error=OAUTH_ERROR");
+    expect(reports).toEqual([]);
+    const get = auth.adapter.getSsoConnection.bind(auth.adapter);
+    auth.adapter.getSsoConnection = () => Promise.reject(new Error("db down"));
+    try {
+      expect((await callback(pair)).headers.location).toContain("error=OAUTH_ERROR");
+    } finally {
+      auth.adapter.getSsoConnection = get;
+    }
+    expect(reports).toEqual([expect.objectContaining({ status: 500, path: `/sso/${conn.id}/callback` })]);
+  });
+
   it("MFA users get ?mfa=1, the mfaToken in an HttpOnly cookie, and no session cookie", async () => {
     const { app, conn, auth, adapter, records } = await setup();
     const { domain, txtRecord } = await auth.tenant("acme").domains.add("acme.com");

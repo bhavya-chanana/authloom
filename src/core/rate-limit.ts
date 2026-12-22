@@ -17,15 +17,16 @@ export const DEFAULT_LIMITS: Record<RateLimitAction, RateLimitWindow> = {
   discover: { limit: 30, windowSeconds: 60 },
 };
 
-/** Shared counters per (limit, window) class once the in-memory limiter is full. */
+/** Shared counters per action once the in-memory limiter is full. */
 const OVERFLOW_SLOTS = 16_384;
 
 /**
  * Fixed-window in-memory limiter. Single-process only. Expired windows are swept at most every 10 s. It holds at
  * most `maxKeys` exact counters; live counters are never dropped (that would reset enforcement). When it is full, new
- * keys share a fixed number of overflow counters instead: a shared counter can only count too much, never too little, so
- * limits still hold, and a flood does not lock everyone out. Each (limit, window) class has its own overflow counters, and
- * the key-to-counter mapping is random per process so nobody can aim at someone else's counter.
+ * keys share a fixed number of overflow counters instead: a shared window counts at least every attempt of each key in it.
+ * Each action has its own overflow counters, so a flood of one (say, password resets) does not refuse another (sign-in); a
+ * large enough flood of the same action can still refuse most of its new keys, which only a shared limiter with its own
+ * eviction or an upstream filter avoids. The key-to-counter mapping is random per process so nobody can aim at someone else's.
  */
 export function memoryRateLimiter(now: () => Date = () => new Date(), maxKeys = 100_000): RateLimiter {
   type Bucket = { count: number; resetAt: number };
@@ -34,10 +35,11 @@ export function memoryRateLimiter(now: () => Date = () => new Date(), maxKeys = 
   const seed = randomBytes(16);
   let nextSweep = 0;
   const live = (b: Bucket | undefined, t: number): b is Bucket => !!b && b.resetAt > t;
-  const overflowKey = (key: string, w: RateLimitWindow): string =>
-    `${w.limit}:${w.windowSeconds}:${createHmac("sha256", seed).update(key).digest().readUInt32BE(0) % OVERFLOW_SLOTS}`;
+  type Opts = RateLimitWindow & { action?: string };
+  const overflowKey = (key: string, w: Opts): string =>
+    `${w.action ?? ""}:${w.limit}:${w.windowSeconds}:${createHmac("sha256", seed).update(key).digest().readUInt32BE(0) % OVERFLOW_SLOTS}`;
   /** The live counter that covers `key`: its own, else the shared one (also after room frees up, so its count is not forgotten). */
-  const find = (key: string, w: RateLimitWindow, t: number): Bucket | undefined => {
+  const find = (key: string, w: Opts, t: number): Bucket | undefined => {
     const own = buckets.get(key);
     if (live(own, t)) return own;
     const shared = overflow.size > 0 ? overflow.get(overflowKey(key, w)) : undefined;
