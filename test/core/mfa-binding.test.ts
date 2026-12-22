@@ -422,4 +422,12 @@ describe("a factor whose stored secret cannot be read", () => {
       expect(await code(w.auth.mfa.confirmTotp(u, "f-3", "123456"))).toBe("CONFIG_ERROR");
     });
   }
+
+  it("is a server error too when the only factor that can be read is a refused one", async () => {
+    const w = world(memoryAdapter(), { secret: S1, mfa: { unboundSecrets: "reject" }, rateLimit: { limits: { mfaFailure: { limit: 1, windowSeconds: 3600 } } } });
+    const u = await w.addUser("a");
+    await w.addFactor(u, legacy(newSecret()), "f-1-unbound");
+    await w.addFactor(u, legacy(newSecret(), "v2", S2), "f-2-dead");
+    for (let i = 0; i < 3; i++) expect(await code(w.auth.mfa.verifyCode(u, "123456"))).toBe("CONFIG_ERROR");
+  });
 });

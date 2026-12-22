@@ -163,11 +163,12 @@ export function createMfa(internals: AuthloomInternals, tenantId: string): Mfa {
 
   /**
    * Finds the confirmed factor whose code matches and atomically records the step. Null on no match or replay.
-   * A factor whose secret does not open is skipped, so it can't block the user's others; if none opens (kms down), it throws.
+   * A factor whose secret does not open is skipped, so it can't block the user's others; if that leaves none to check a code against (kms down), it throws, so no correct code counts as a wrong one.
    */
   async function matchTotp(userId: string, code: string, now: Date): Promise<MfaFactor | null> {
     const factors = (await adapter.listMfaFactors(userId)).filter((f) => f.confirmedAt && f.type === "totp");
     const unreadable: unknown[] = [];
+    let checked = false;
     for (const f of factors) {
       let opened: Awaited<ReturnType<typeof openSecret>>;
       try {
@@ -178,6 +179,7 @@ export function createMfa(internals: AuthloomInternals, tenantId: string): Mfa {
         continue;
       }
       if (!opened) continue;
+      checked = true;
       const { plain, stale } = opened;
       const step = verifyTotp(base32Decode(plain), code, now);
       if (step === null) continue;
@@ -193,7 +195,7 @@ export function createMfa(internals: AuthloomInternals, tenantId: string): Mfa {
       }
       return advanced; // null: replay
     }
-    if (unreadable.length > 0 && unreadable.length === factors.length) throw unreadable[0];
+    if (unreadable.length > 0 && !checked) throw unreadable[0];
     return null;
   }
 

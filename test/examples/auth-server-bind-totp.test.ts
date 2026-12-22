@@ -68,6 +68,17 @@ describe("bind-totp-secrets", () => {
     expect((await auth.adapter.getMfaFactor("f1"))!.secret).toMatch(/^v2\./);
   });
 
+  it.each([["bind-totp-secret", "--dry-run"], ["--dry-run"]])("server.ts refuses a mistyped command instead of starting a server (%s)", async (...args) => {
+    const { argv } = process;
+    try {
+      process.argv = ["node", "server.js", ...args];
+      await expect(load("server")).rejects.toThrow(/Usage/);
+    } finally {
+      process.argv = argv;
+      vi.resetModules(); // the next test loads server.ts again
+    }
+  });
+
   it.skipIf(!hasSqlite)("runs from server.ts: prints the result as JSON and exits without listening", async () => {
     const dir = mkdtempSync(join(tmpdir(), "authloom-bind-"));
     const over = { DATABASE_URL: "", DATABASE: join(dir, "auth.db"), AUTHLOOM_PRIVATE_KEY: "pem", REDIS_URL: "redis://127.0.0.1:1", PORT: "0" };

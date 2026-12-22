@@ -3,8 +3,10 @@ import { bindTotpSecrets } from "./bind-totp.js";
 import { loadConfig } from "./config.js";
 import { createServices } from "./services.js";
 
-const config = loadConfig();
 const [command, ...args] = process.argv.slice(2);
+// A mistyped command must not start a second server.
+if (command !== undefined && command !== "bind-totp-secrets") throw new Error("Usage: server.js [bind-totp-secrets [--dry-run]]");
+const config = loadConfig();
 
 if (command === "bind-totp-secrets") {
   // A one-off next to the running server: no listener, and no Redis (it checks no rate limits).

@@ -92,9 +92,10 @@ The generated dev secret and signing key are for local use only. Never commit `d
 For a database that ran 0.8.0. The command prints the ids as JSON and exits with 0 when nothing needs attention, 2 when it lists something to look at (or, on a dry run, to bind), 1 on an error. It connects to the same database with the same variables as the server and does not listen, so it can run next to it:
 
 ```sh
-COMPOSE="docker compose --env-file deploy/.env -f deploy/docker-compose.yml"
-$COMPOSE run --rm authloom node dist/server.js bind-totp-secrets --dry-run   # only report
-$COMPOSE run --rm authloom node dist/server.js bind-totp-secrets             # bind
+# only report
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml run --rm authloom node dist/server.js bind-totp-secrets --dry-run
+# bind
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml run --rm authloom node dist/server.js bind-totp-secrets
 # without compose: docker run --rm --env-file <your env file> authloom node dist/server.js bind-totp-secrets
 # from source:     npm start -- bind-totp-secrets
 ```
