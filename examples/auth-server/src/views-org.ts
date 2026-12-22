@@ -107,6 +107,7 @@ export function resetPasswordPage(c: Form & { token: string }): string {
 
 export function verifyEmailPage(c: Form & { token: string }): string {
   return layout(c.company, "Confirm your email", `${errorBox(c.error)}
+<p>Confirm only if you created this account yourself. Otherwise, close this page.</p>
 <form method="post" action="${c.base}/verify-email">
   ${hidden("_csrf", c.csrf)}${hidden("token", c.token)}
   <button type="submit">Confirm my email address</button>

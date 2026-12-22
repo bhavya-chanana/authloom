@@ -296,6 +296,34 @@ describe("Globex: verified-domain sign-up and auto-join", () => {
     expect(textOf((await signInToApp(ub, email, PASSWORD)).text)).toContain(`Signed in as ${email} (member)`);
   });
 
+  it("where sign-up is open, an unconfirmed account signs in but the app shows it nothing until the email is confirmed", async () => {
+    const policy = async (signUpPolicy: string) => {
+      const page = await globexAdmin.get(`${stack.idp}/t/globex/admin/sso`);
+      expect(textOf((await submitForm(globexAdmin, page, "/admin/settings", { signUpPolicy, autoJoin: "1", autoJoinRole: "member" })).text)).toContain("Saved.");
+    };
+    await policy("open");
+    const email = unique("oona", "globex.example");
+    const ub = new Browser();
+    expect((await ub.submit(await ub.get(`${stack.idp}/t/globex/sign-up`), { name: "Oona Open", email, password: PASSWORD })).status).toBeLessThan(400); // signed in already
+
+    const dash = await signInToApp(ub, email);
+    expect([dash.url.href, dash.status]).toEqual([`${stack.app}/t/globex`, 403]);
+    expect(textOf(dash.text)).toContain("Confirm your email address");
+    expect(textOf(dash.text)).not.toContain("Projects for");
+    expect((await ub.get(`${stack.app}/t/globex/members`)).status).toBe(403);
+    // A valid token: signature, issuer, audience and scope are all fine. The API still refuses it.
+    const token = (await tokensFor(ub, "globex")).accessToken;
+    const res = await api("/api/projects", token);
+    expect([res.status, ((await res.json()) as { error: string }).error]).toEqual([403, "insufficient_role"]);
+    expect((await api("/api/projects", token, { method: "POST", body: { name: "Nope" } })).status).toBe(403);
+
+    // Confirming keeps this browser signed in and joins the organization: the same token now works.
+    expect(textOf((await ub.submit(await ub.get(outboxLink("verification", email)))).text)).toContain("Email confirmed");
+    expect((await api("/api/projects", token)).status).toBe(200);
+    expect(textOf((await ub.get(`${stack.app}/t/globex`)).text)).toContain(`Signed in as ${email} (member)`);
+    await policy("domain");
+  });
+
   it("tells an unknown domain to ask an admin, at the app and at the auth server", async () => {
     const res = await fillIn(stack.app, { email: unique("nobody", "unknown.example") });
     expect(textOf(res.text)).toContain("We could not find your organization");

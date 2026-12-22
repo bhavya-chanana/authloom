@@ -170,6 +170,7 @@ export function createApp(config: Config, { auth, provider }: Services): express
   pages.post("/account/verify-email", ...form, async (req, res) => {
     const s = await currentSession(req, res);
     if (!s) return res.redirect(303, `${scope(res).base}/sign-in`);
+    if (s.user.emailVerifiedAt) return accountPage(req, res, s, { notice: "Your email address is already confirmed." });
     try {
       await scope(res).auth.requestEmailVerification(s.user.id);
       await accountPage(req, res, s, { notice: "We sent you a confirmation link." });
@@ -327,7 +328,12 @@ export function createApp(config: Config, { auth, provider }: Services): express
         return html(res, 400, o.acceptInvitationPage({ ...base(req, res), token, error: "Choose a password to accept your invitation." }));
       }
       const r = await sc.auth.invitations.accept(token, { ...(password ? { password } : {}), ...(name ? { name } : {}) }, ctx(req));
-      if (r.signInRequired) return html(res, 200, o.joinedPage(base(req, res)));
+      if (r.signInRequired) {
+        // An account that already existed joined. Where its address requires single sign-on, that is how it signs in.
+        const found = passwordless ? await auth.discover(r.user.email) : null;
+        if (found?.tenantId === sc.id && found.ssoConnectionId) return res.redirect(303, `${sc.base}/sso/${encodeURIComponent(found.ssoConnectionId)}`);
+        return html(res, 200, o.joinedPage(base(req, res)));
+      }
       if (passwordless) {
         // The invitation is used and its roles are granted. Proving the inbox is not signing in: when single sign-on is
         // required for this address, the session accepting created is ended and the person goes to their identity provider.
