@@ -44,7 +44,7 @@ function seal(key: Buffer, plain: string, aad: Buffer | undefined) {
 }
 
 function open(key: Buffer, iv: string, ct: string, tag: string, aad: Buffer | undefined): string {
-  const d = createDecipheriv("aes-256-gcm", key, fromB64(iv));
+  const d = createDecipheriv("aes-256-gcm", key, fromB64(iv), { authTagLength: 16 }); // refuses a shortened tag
   d.setAuthTag(fromB64(tag));
   if (aad) d.setAAD(aad);
   return Buffer.concat([d.update(fromB64(ct)), d.final()]).toString("utf8");

@@ -49,6 +49,13 @@ describe("L2: salted, versioned key derivation", () => {
     expect(b.needsReencrypt(old)).toBe(true);
   });
 
+  it("refuses a ciphertext whose authentication tag was shortened", async () => {
+    const b = createSecretBox(S1, "oauth-tokens");
+    const parts = (await b.encrypt("x", "a")).split(".");
+    parts[4] = Buffer.from(parts[4]!, "base64url").subarray(0, 4).toString("base64url");
+    await expect(b.decrypt(parts.join("."), "a")).rejects.toThrow("cannot decrypt");
+  });
+
   it("localKms writes under a salted key and still unwraps 0.8.0 wrapped keys", async () => {
     const dk = randomBytes(32);
     const kms = localKms(S1, "k");
