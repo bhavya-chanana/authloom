@@ -1,6 +1,6 @@
 /** Pages for organizations (tenants under /t/<id>): the work-email sign-in step, invitations, email confirmation and the admin console. */
 import type { PublicApiKey, PublicInvitation, PublicSsoConnection, PublicUser, TenantDomain, TenantSettings } from "authloom";
-import { errorBox, esc, hidden, layout } from "./views.js";
+import { errorBox, esc, hidden, layout, noticeBox } from "./views.js";
 
 interface Base {
   company: string;
@@ -14,7 +14,6 @@ interface Form extends Base {
 }
 
 const day = (d: Date | null | undefined): string => (d ? d.toISOString().slice(0, 10) : "-");
-const noticeBox = (notice?: string): string => (notice ? `<p class="notice" role="status">${esc(notice)}</p>` : "");
 const query = (params: Record<string, string | null | undefined>): string => {
   const q = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) if (v) q.set(k, v);
@@ -63,8 +62,8 @@ export function acceptInvitationPage(c: Form & { token: string }): string {
   ${hidden("_csrf", c.csrf)}${hidden("token", c.token)}
   <label for="name">Name</label>
   <input id="name" name="name" autocomplete="name" maxlength="100">
-  <label for="password">Password (at least 8 characters)</label>
-  <input id="password" name="password" type="password" autocomplete="new-password" minlength="8" required>
+  <label for="password">Password (at least 15 characters)</label>
+  <input id="password" name="password" type="password" autocomplete="new-password" minlength="15" required>
   <button type="submit">Accept invitation</button>
 </form>`);
 }
@@ -100,14 +99,15 @@ export function resetPasswordPage(c: Form & { token: string }): string {
   return layout(c.company, "Set a new password", `${errorBox(c.error)}
 <form method="post" action="${c.base}/reset-password">
   ${hidden("_csrf", c.csrf)}${hidden("token", c.token)}
-  <label for="password">New password (at least 8 characters)</label>
-  <input id="password" name="password" type="password" autocomplete="new-password" minlength="8" required>
+  <label for="password">New password (at least 15 characters)</label>
+  <input id="password" name="password" type="password" autocomplete="new-password" minlength="15" required>
   <button type="submit">Set password</button>
 </form>`);
 }
 
 export function verifyEmailPage(c: Form & { token: string }): string {
   return layout(c.company, "Confirm your email", `${errorBox(c.error)}
+<p>Confirm only if you created this account yourself. Otherwise, close this page.</p>
 <form method="post" action="${c.base}/verify-email">
   ${hidden("_csrf", c.csrf)}${hidden("token", c.token)}
   <button type="submit">Confirm my email address</button>

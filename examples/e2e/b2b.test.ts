@@ -1,12 +1,12 @@
 import { createHash, randomBytes } from "node:crypto";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Browser, hiddenFields, submitForm, textOf } from "./support/browser.js";
 import type { Page } from "./support/browser.js";
 import { startFakeIdp } from "./support/fake-idp.js";
 import type { FakeIdp } from "./support/fake-idp.js";
+import { outboxLink as newestLink } from "./support/outbox.js";
 import { startB2bStack } from "./support/servers.js";
 import type { B2bStack } from "./support/servers.js";
 
@@ -26,16 +26,7 @@ const unique = (tag: string, domain: string) => `${tag}-${randomBytes(4).toStrin
 
 // ── helpers ──
 
-/** The newest "email" the auth server wrote for `to`: its link (invitation or confirmation). */
-function outboxLink(kind: "invitation" | "verification", to: string): string {
-  const mails = readdirSync(stack.outboxDir)
-    .map((f) => JSON.parse(readFileSync(join(stack.outboxDir, f), "utf8")) as { kind: string; to: string; link: string; createdAt: string })
-    .filter((m) => m.kind === kind && m.to === to)
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  const last = mails.at(-1);
-  if (!last) throw new Error(`No ${kind} email for ${to} in the outbox`);
-  return last.link;
-}
+const outboxLink = (kind: "invitation" | "verification", to: string) => newestLink(stack.outboxDir, kind, to);
 
 /** Starts at Acme Projects with a work email and follows the whole flow; signs in with `password` if the auth server asks. */
 async function signInToApp(b: Browser, email: string, password?: string): Promise<Page> {
@@ -288,31 +279,49 @@ describe("Globex: verified-domain sign-up and auto-join", () => {
     expect(textOf(dashboard.text)).toContain(`Signed in as ${user.email} (member)`);
   });
 
-  it("shows an unconfirmed sign-up nothing: refused on the dashboard and the read API until the email is confirmed", async () => {
+  it("gives an unconfirmed sign-up no session and no way in until the email is confirmed, then membership", async () => {
     const email = unique("una", "globex.example");
     const ub = new Browser();
-    const form = await ub.get(`${stack.idp}/t/globex/sign-up`);
-    expect((await ub.submit(form, { name: "Una Unconfirmed", email, password: PASSWORD })).status).toBeLessThan(400); // signed in already
+    const signedUp = await ub.submit(await ub.get(`${stack.idp}/t/globex/sign-up`), { name: "Una Unconfirmed", email, password: PASSWORD });
+    expect(textOf(signedUp.text)).toContain("Check your email");
+    expect(ub.cookie("localhost", "idp.session")).toBeUndefined();
 
-    const dash = await signInToApp(ub, email);
-    expect(dash.url.href).toBe(`${stack.app}/t/globex`);
-    expect(dash.status).toBe(403);
-    expect(textOf(dash.text)).toContain("Confirm your email address");
-    expect(textOf(dash.text)).not.toContain("Projects for");
+    const refused = await signInToApp(ub, email, PASSWORD);
+    expect(refused.status).toBe(403);
+    expect(refused.url.origin).toBe(stack.idp);
+    expect(ub.cookie("localhost", "idp.session")).toBeUndefined();
 
-    const unverified = (await tokensFor(ub, "globex")).accessToken; // a valid token: signature, issuer, audience, scope all fine
-    const res = await api("/api/projects", unverified);
-    expect(res.status).toBe(403);
-    expect(((await res.json()) as { error: string }).error).toBe("insufficient_role");
-    expect((await api("/api/projects", unverified, { method: "POST", body: { name: "Nope" } })).status).toBe(403);
-    expect((await api("/api/orgs/globex/projects", unverified)).status).toBe(403);
-    expect((await ub.get(`${stack.app}/t/globex/members`)).status).toBe(403);
-
-    // Confirming the email auto-joins the member; the very same token and session are then accepted.
     const confirm = await ub.get(outboxLink("verification", email));
     expect(textOf((await ub.submit(confirm)).text)).toContain("Email confirmed");
-    expect((await api("/api/projects", unverified)).status).toBe(200);
+    expect(textOf((await signInToApp(ub, email, PASSWORD)).text)).toContain(`Signed in as ${email} (member)`);
+  });
+
+  it("where sign-up is open, an unconfirmed account signs in but the app shows it nothing until the email is confirmed", async () => {
+    const policy = async (signUpPolicy: string) => {
+      const page = await globexAdmin.get(`${stack.idp}/t/globex/admin/sso`);
+      expect(textOf((await submitForm(globexAdmin, page, "/admin/settings", { signUpPolicy, autoJoin: "1", autoJoinRole: "member" })).text)).toContain("Saved.");
+    };
+    await policy("open");
+    const email = unique("oona", "globex.example");
+    const ub = new Browser();
+    expect((await ub.submit(await ub.get(`${stack.idp}/t/globex/sign-up`), { name: "Oona Open", email, password: PASSWORD })).status).toBeLessThan(400); // signed in already
+
+    const dash = await signInToApp(ub, email);
+    expect([dash.url.href, dash.status]).toEqual([`${stack.app}/t/globex`, 403]);
+    expect(textOf(dash.text)).toContain("Confirm your email address");
+    expect(textOf(dash.text)).not.toContain("Projects for");
+    expect((await ub.get(`${stack.app}/t/globex/members`)).status).toBe(403);
+    // A valid token: signature, issuer, audience and scope are all fine. The API still refuses it.
+    const token = (await tokensFor(ub, "globex")).accessToken;
+    const res = await api("/api/projects", token);
+    expect([res.status, ((await res.json()) as { error: string }).error]).toEqual([403, "insufficient_role"]);
+    expect((await api("/api/projects", token, { method: "POST", body: { name: "Nope" } })).status).toBe(403);
+
+    // Confirming keeps this browser signed in and joins the organization: the same token now works.
+    expect(textOf((await ub.submit(await ub.get(outboxLink("verification", email)))).text)).toContain("Email confirmed");
+    expect((await api("/api/projects", token)).status).toBe(200);
     expect(textOf((await ub.get(`${stack.app}/t/globex`)).text)).toContain(`Signed in as ${email} (member)`);
+    await policy("domain");
   });
 
   it("tells an unknown domain to ask an admin, at the app and at the auth server", async () => {
@@ -760,7 +769,13 @@ describe("Globex: SSO required", () => {
     await connectSso(globexAdmin, "globex");
     const page = await globexAdmin.get(`${stack.idp}/t/globex/admin/sso`);
     const saved = await submitForm(globexAdmin, page, "/admin/settings", { signUpPolicy: "domain", autoJoin: "1", autoJoinRole: "member", enforceSso: "1" });
-    expect(textOf(saved.text)).toContain("Saved.");
+    // From now on only single sign-on counts, for the admin who switched it on too: their password session is over.
+    expect(saved.url.pathname).toBe("/t/globex/sign-in");
+    fakeIdp.signInAs({ email: "admin@globex.example", name: "Globex Admin" });
+    const back = await submitForm(globexAdmin, saved, "/sign-in/email", { email: "admin@globex.example" });
+    expect(back.chain.some((u) => u.href.startsWith(fakeIdp.issuer))).toBe(true);
+    expect(back.url.pathname).toBe("/t/globex/admin");
+    expect((await globexAdmin.get(`${stack.idp}/t/globex/admin/sso`)).text).toMatch(/name="enforceSso"[^>]*checked/);
   });
 
   it("refuses a password for an address under enforcement", async () => {
