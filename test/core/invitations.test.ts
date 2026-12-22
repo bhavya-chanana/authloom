@@ -418,13 +418,16 @@ describe("invitations.accept: existing user", () => {
     expect((await adapter.getAuthorizationCode("h1"))!.usedAt).not.toBeNull();
   });
 
-  it("an unverified existing user may set a password at acceptance", async () => {
-    const { acme, invites } = await withTenant();
+  it("an unverified existing user gets no password from the link and signs in after a reset", async () => {
+    const { acme, invites, mails } = await withTenant();
     await signUpOk(acme.signUp({ email: "u@acme.com", password: "attacker password 1" }));
     await acme.invitations.create({ email: "u@acme.com" });
     await acme.invitations.accept(invites[0]!.token, { password: PW });
     expect(await code(acme.signIn({ email: "u@acme.com", password: "attacker password 1" }))).toBe("INVALID_CREDENTIALS");
-    expect(await code(acme.signIn({ email: "u@acme.com", password: PW }))).toBe("ok");
+    expect(await code(acme.signIn({ email: "u@acme.com", password: PW }))).toBe("INVALID_CREDENTIALS");
+    await acme.requestPasswordReset("u@acme.com");
+    await acme.resetPassword(mails.at(-1)!.token, "a password I chose 1");
+    expect(await code(acme.signIn({ email: "u@acme.com", password: "a password I chose 1" }))).toBe("ok");
   });
 
   it("rejects a disabled user without consuming the invitation", async () => {
@@ -439,7 +442,7 @@ describe("invitations.accept: existing user", () => {
     expect(await code(acme.invitations.accept(invites[0]!.token))).toBe("ok");
   });
 
-  it("an existing unverified user joins and is asked to sign in: no session, with or without a password", async () => {
+  it("an existing unverified user joins and is asked to sign in: no session, and a password sent along is ignored", async () => {
     const { acme, adapter, invites } = await withTenant();
     const a = (await signUpOk(acme.signUp({ email: "a@acme.com", password: "attacker password 1" }))).user;
     const b = (await signUpOk(acme.signUp({ email: "b@acme.com", password: "attacker password 1" }))).user;
@@ -454,7 +457,32 @@ describe("invitations.accept: existing user", () => {
       expect((await adapter.getUserById(u.id))!.emailVerifiedAt).toBeInstanceOf(Date);
       expect(await adapter.listSessionsByUser(u.id)).toEqual([]);
     }
-    expect((await ok(acme.signIn({ email: "b@acme.com", password: PW }))).user.id).toBe(b.id);
+    // The holder of the link must not be able to choose a password for an account that already existed.
+    expect((await adapter.getUserById(b.id))!.passwordHash).toBeNull();
+    expect(await code(acme.signIn({ email: "b@acme.com", password: PW }))).toBe("INVALID_CREDENTIALS");
+  });
+
+  it("a user who registers while the invitation is being accepted does not get the password sent with it", async () => {
+    const { acme, adapter, invites } = await withTenant();
+    await acme.invitations.create({ email: "race@acme.com" });
+    const consume = adapter.consumeInvitation.bind(adapter);
+    adapter.consumeInvitation = async (...a) => {
+      await signUpOk(acme.signUp({ email: "race@acme.com", password: "registrant password 1" }));
+      return consume(...a);
+    };
+    expect(await acme.invitations.accept(invites[0]!.token, { password: PW })).toMatchObject({ signInRequired: true, created: false });
+    expect(await code(acme.signIn({ email: "race@acme.com", password: PW }))).toBe("INVALID_CREDENTIALS");
+  });
+
+  it("accepting clears a sign-in lock left on the unverified account", async () => {
+    const { acme, adapter, invites } = await withTenant();
+    const u = (await signUpOk(acme.signUp({ email: "l@acme.com", password: PW }))).user;
+    await adapter.updateUser(u.id, { failedSignIns: 12, signInLockedAt: new Date() });
+    await acme.invitations.create({ email: "l@acme.com" });
+    await acme.invitations.accept(invites[0]!.token);
+    expect(await adapter.getUserById(u.id)).toMatchObject({ failedSignIns: 0, signInLockedAt: null });
+    await acme.setPassword(u.id, "a brand new password 1");
+    expect((await ok(acme.signIn({ email: "l@acme.com", password: "a brand new password 1" }))).user.id).toBe(u.id);
   });
 
   it("an existing verified user joins and is asked to sign in: no session, no MFA challenge", async () => {

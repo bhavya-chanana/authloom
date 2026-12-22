@@ -168,10 +168,10 @@ export function createInvitations(internals: AuthloomInternals, tenantId: string
 
       let existing = await adapter.getUserByEmail(tenantId, peek.email);
       if (existing?.disabledAt) throw new AuthloomError("USER_DISABLED", "Account disabled");
-      // A verified existing user keeps their password, so one is only checked (and hashed) when it will be used.
-      // Done before consuming so a weak password does not burn the single-use token.
+      // A password is only for the account this accept creates: setting one on an existing account (verified or not) would
+      // turn the link into a sign-in link. Checked before consuming so a weak password does not burn the single-use token.
       let passwordHash: string | undefined;
-      if (password !== undefined && !existing?.emailVerifiedAt) {
+      if (password !== undefined && !existing) {
         await checkPasswordPolicy(password, config.password, { email: peek.email });
         passwordHash = await hashPassword(password);
       }
@@ -215,7 +215,7 @@ export function createInvitations(internals: AuthloomInternals, tenantId: string
         if (user.disabledAt) throw new AuthloomError("USER_DISABLED", "Account disabled");
         if (!user.emailVerifiedAt) {
           await scrubUnverifiedCredentials(internals, user.id);
-          user = (await adapter.updateUser(user.id, { emailVerifiedAt: t, passwordHash: passwordHash ?? null, mfaEnabled: false, updatedAt: t })) ?? user;
+          user = (await adapter.updateUser(user.id, { emailVerifiedAt: t, passwordHash: null, mfaEnabled: false, failedSignIns: 0, signInLockedAt: null, updatedAt: t })) ?? user;
           verifiedNow = true;
           await emit({ type: "user.email_verified", tenantId, userId: user.id });
         }
