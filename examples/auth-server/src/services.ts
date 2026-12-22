@@ -1,6 +1,5 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { createAuthloom } from "authloom";
 import pg from "pg";
 import { Redis } from "ioredis";
@@ -50,6 +49,8 @@ export async function createServices(config: Config, overrides: ServiceOverrides
     adapter = memoryAdapter();
   } else {
     mkdirSync(dirname(config.database), { recursive: true });
+    // Loaded only when used: Node 20 has no node:sqlite, and Postgres and in-memory setups do not need it.
+    const { DatabaseSync } = await import("node:sqlite");
     adapter = sqliteAdapter({ database: new DatabaseSync(config.database) });
   }
   await adapter.migrate?.();
