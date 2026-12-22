@@ -68,6 +68,7 @@ export async function createServices(config: Config, overrides: ServiceOverrides
     ...(redis ? { rateLimit: { limiter: redisRateLimiter(redis) } } : {}),
     secret: config.secret,
     jwt: { issuer: config.issuer, audience: config.audience, privateKeyPem: config.privateKeyPem, alg: config.jwtAlg },
+    mfa: { unboundSecrets: config.mfaUnboundSecrets },
     // Local development may use an http:// identity provider (the issuer itself is http then); production never does.
     sso: { allowInsecureRequests: config.issuer.startsWith("http://"), allowPrivateNetwork: config.issuer.startsWith("http://") },
     ...(dns ? { dns } : {}),

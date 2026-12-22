@@ -22,6 +22,11 @@ export interface Config {
   privateKeyPem: string;
   /** Signing algorithm (JWT_ALG). ML-DSA (post-quantum) needs Node.js 24.7+; the image ships Node 24. */
   jwtAlg: JwtAlg;
+  /**
+   * What to do with TOTP secrets that authloom 0.8.0 stored unbound (MFA_UNBOUND_SECRETS): "accept", or "reject" once
+   * `node dist/server.js bind-totp-secrets` has nothing left to bind or report.
+   */
+  mfaUnboundSecrets: "accept" | "reject";
   /** Cookies are Secure (and __Host- prefixed) whenever the issuer is https. */
   secureCookies: boolean;
   /** Passed to express "trust proxy" when set (e.g. "1" behind one reverse proxy). */
@@ -75,6 +80,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (production && url.protocol !== "https:") throw new Error("ISSUER must be https:// when NODE_ENV=production");
   const jwtAlg = (env.JWT_ALG ?? "ES256") as JwtAlg;
   if (!JWT_ALGS.includes(jwtAlg)) throw new Error(`JWT_ALG must be one of ${JWT_ALGS.join(", ")}`);
+  const mfaUnboundSecrets = env.MFA_UNBOUND_SECRETS ?? "accept";
+  if (mfaUnboundSecrets !== "accept" && mfaUnboundSecrets !== "reject") throw new Error("MFA_UNBOUND_SECRETS must be accept or reject");
   const database = env.DATABASE ?? "./data/auth.db";
   const databaseUrl = env.DATABASE_URL || null;
   if (databaseUrl && !/^postgres(ql)?:\/\//.test(databaseUrl)) throw new Error("DATABASE_URL must be a postgres:// URL");
@@ -112,6 +119,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     secret,
     privateKeyPem,
     jwtAlg,
+    mfaUnboundSecrets,
     secureCookies: url.protocol === "https:",
     trustProxy: env.TRUST_PROXY,
   };

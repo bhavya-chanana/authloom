@@ -67,6 +67,7 @@ Auth server (`examples/auth-server`):
 | `AUTHLOOM_SECRET` | generated in `data/` | Required when `NODE_ENV=production`. |
 | `AUTHLOOM_PRIVATE_KEY` | generated in `data/` | PEM signing key; required in production. |
 | `JWT_ALG` | `ES256` | Signing algorithm: `ES256` or `ML-DSA-44`/`65`/`87` (post-quantum; needs Node.js 24.7+, which the image has). `AUTHLOOM_PRIVATE_KEY` must be a key of that algorithm; the generated dev key follows it. |
+| `MFA_UNBOUND_SECRETS` | `accept` | `accept` or `reject` (anything else fails startup): what to do with TOTP secrets that 0.8.0 stored unbound. Use `reject` from the start on a new database, otherwise after the steps [below](#binding-totp-secrets-from-080). |
 | `AUDIENCE` | `sample-api` | Audience of access tokens. |
 | `COMPANY_NAME` | `Acme Accounts` | Shown on the pages. |
 | `TRUST_PROXY` | unset | Passed to Express `trust proxy`. |
@@ -85,3 +86,17 @@ B2B app (`examples/b2b-express`, see `.env.example`): `APP_URL`, `AUTH_ISSUER`, 
 B2C app (`examples/b2c-next`, see `.env.example`): `APP_URL`, `AUTH_ISSUER`, `AUTH_AUDIENCE`, `AUTH_CLIENT_ID`, `AUTH_CLIENT_SECRET`, `SESSION_SECRET` (32+ chars), optional `DATABASE`.
 
 The generated dev secret and signing key are for local use only. Never commit `data/` or `.env.local`.
+
+### Binding TOTP secrets from 0.8.0
+
+For a database that ran 0.8.0. The command prints the ids as JSON and exits with 0 when nothing needs attention, 2 when it lists something to look at (or, on a dry run, to bind), 1 on an error. It connects to the same database with the same variables as the server and does not listen, so it can run next to it:
+
+```sh
+COMPOSE="docker compose --env-file deploy/.env -f deploy/docker-compose.yml"
+$COMPOSE run --rm authloom node dist/server.js bind-totp-secrets --dry-run   # only report
+$COMPOSE run --rm authloom node dist/server.js bind-totp-secrets             # bind
+# without compose: docker run --rm --env-file <your env file> authloom node dist/server.js bind-totp-secrets
+# from source:     npm start -- bind-totp-secrets
+```
+
+Repeat it until every list is empty, set `MFA_UNBOUND_SECRETS=reject` and restart the server. Then run it once more as a check: with `reject` it never writes, and anything it lists is suspect. What each list means, and what to do about it: [docs/onboarding.md, section 4](../docs/onboarding.md#4-security-checklist-for-production). The server has no page or command for removing a factor: call `mfa.removeFactor` from a script that uses authloom with the same database and `AUTHLOOM_SECRET`.

@@ -1,5 +1,5 @@
 import { createHmac, randomBytes, randomInt } from "node:crypto";
-import type { BindTotpSecretsResult, Mfa, SessionResult, TotpEnrollment, TotpFactorRef } from "../config.js";
+import type { Authloom, BindTotpSecretsResult, Mfa, SessionResult, TotpEnrollment, TotpFactorRef } from "../config.js";
 import { AuthloomError } from "../errors.js";
 import type { AuthMethod, MfaFactor, RecoveryCode, RequestContext, User } from "../types.js";
 import { revokeUserCredentials, type AuthloomInternals } from "./context.js";
@@ -28,24 +28,27 @@ async function openTotp(box: SecretBox, value: string, aad: string): Promise<{ p
   }
 }
 
-const USER_PAGE = 200;
+const PAGE = 200;
+/** Lets other work run: a synchronous adapter never leaves the microtask queue. */
+const yieldToEventLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-/** See `Authloom.bindTotpSecrets`. Works the same whatever `mfa.unboundSecrets` says. */
-export function createBindTotpSecrets(internals: AuthloomInternals): () => Promise<BindTotpSecretsResult> {
+/** See `Authloom.bindTotpSecrets`. */
+export function createBindTotpSecrets(internals: AuthloomInternals): Authloom["bindTotpSecrets"] {
   const { adapter, config } = internals;
-  return async () => {
+  return async (opts = {}) => {
     const box = createSecretBox(config.secret, "totp", config.kms);
     // Only a hash of each secret is kept, under a key that lives as long as this run.
     const runKey = randomBytes(32);
     const hashOf = (plain: string) => createHmac("sha256", runKey).update(plain).digest("base64url");
-    const result: BindTotpSecretsResult = { checked: 0, bound: 0, duplicates: [], unreadable: [], changed: [] };
+    const dryRun = opts.dryRun ?? config.mfa?.unboundSecrets === "reject";
+    const result: BindTotpSecretsResult = { dryRun, checked: 0, bound: [], duplicates: [], unreadable: [], skipped: [] };
     const byHash = new Map<string, Array<{ ref: TotpFactorRef; bound: boolean }>>();
 
     // First pass: read everything, so a copy is seen before anything is bound.
     for (const tenant of await adapter.listTenants()) {
       let after: string | undefined;
       for (;;) {
-        const users = await adapter.listUsers(tenant.id, { limit: USER_PAGE, after });
+        const users = await adapter.listUsers(tenant.id, { limit: PAGE, after });
         if (users.length === 0) break;
         after = users[users.length - 1]!.id;
         for (const user of users) {
@@ -64,28 +67,46 @@ export function createBindTotpSecrets(internals: AuthloomInternals): () => Promi
             else byHash.set(hash, [{ ref, bound: opened.bound }]);
           }
         }
+        await yieldToEventLoop();
       }
     }
 
+    /** Binds one factor if it still holds the secret the first pass read. */
+    async function bind(ref: TotpFactorRef, hash: string): Promise<"bound" | "skipped" | null> {
+      const aad = totpAad(ref.tenantId, ref.userId, ref.factorId);
+      // Read again: the factor may have been removed, or rewritten by its user's sign-in (perhaps under a newer key).
+      const f = await adapter.getMfaFactor(ref.factorId);
+      if (!f) return null;
+      const opened = await openTotp(box, f.secret, aad).catch(() => null);
+      if (opened?.bound) return null;
+      if (!opened || hashOf(opened.plain) !== hash) return "skipped";
+      return (await adapter.updateMfaFactor(f.id, { secret: await box.encrypt(opened.plain, aad) })) ? "bound" : null;
+    }
+
     // Second pass: secrets are random, so one on several factors was copied and nothing says whose it is.
+    let n = 0;
     for (const [hash, group] of byHash) {
       if (group.length > 1) {
-        result.duplicates.push(group.map((g) => g.ref));
+        result.duplicates.push(group.map((g) => ({ ...g.ref, bound: g.bound })));
         continue;
       }
       const { ref, bound } = group[0]!;
       if (bound) continue;
-      const aad = totpAad(ref.tenantId, ref.userId, ref.factorId);
-      // Read again: the factor may have been removed, or rewritten by its user's sign-in (perhaps under a newer key).
-      const f = await adapter.getMfaFactor(ref.factorId);
-      if (!f) continue;
-      const opened = await openTotp(box, f.secret, aad).catch(() => null);
-      if (opened?.bound) continue;
-      if (!opened || hashOf(opened.plain) !== hash) {
-        result.changed.push(ref);
-        continue;
+      // A value that did not open (kms down, a secret missing from the config) may hold the same secret as this one.
+      if (result.unreadable.length > 0) result.skipped.push(ref);
+      else if (dryRun) result.bound.push(ref);
+      else {
+        if (++n % PAGE === 0) await yieldToEventLoop();
+        try {
+          const outcome = await bind(ref, hash);
+          if (outcome) result[outcome].push(ref);
+        } catch (err) {
+          result.skipped.push(ref);
+          // Name and code only: a kms or database error may quote the request, and with it a data key.
+          const { name, code } = err instanceof Error ? (err as Error & { code?: unknown }) : { name: "error", code: undefined };
+          console.warn(`[authloom] bindTotpSecrets could not bind factor ${ref.factorId}:`, typeof code === "string" ? `${name} ${code}` : name);
+        }
       }
-      if (await adapter.updateMfaFactor(f.id, { secret: await box.encrypt(opened.plain, aad) })) result.bound++;
     }
     return result;
   };
@@ -113,7 +134,7 @@ export function createMfa(internals: AuthloomInternals, tenantId: string): Mfa {
     const b = getBox();
     const { plain, bound } = await openTotp(b, f.secret, aadOf(f.userId, f.id));
     if (!bound && internals.config.mfa?.unboundSecrets === "reject") {
-      await internals.emit({ type: "mfa.factor_refused", tenantId, userId: f.userId, factorId: f.id });
+      await internals.emit({ type: "mfa.factor_refused", tenantId, userId: f.userId, factorId: f.id, reason: "unbound" });
       return null;
     }
     return { plain, stale: !bound || b.needsReencrypt(f.secret) };
@@ -140,11 +161,22 @@ export function createMfa(internals: AuthloomInternals, tenantId: string): Mfa {
     return [...plain];
   }
 
-  /** Finds the confirmed factor whose code matches and atomically records the step. Null on no match or replay. */
+  /**
+   * Finds the confirmed factor whose code matches and atomically records the step. Null on no match or replay.
+   * A factor whose secret does not open is skipped, so it can't block the user's others; if none opens (kms down), it throws.
+   */
   async function matchTotp(userId: string, code: string, now: Date): Promise<MfaFactor | null> {
     const factors = (await adapter.listMfaFactors(userId)).filter((f) => f.confirmedAt && f.type === "totp");
+    const unreadable: unknown[] = [];
     for (const f of factors) {
-      const opened = await openSecret(f);
+      let opened: Awaited<ReturnType<typeof openSecret>>;
+      try {
+        opened = await openSecret(f);
+      } catch (err) {
+        unreadable.push(err);
+        await internals.emit({ type: "mfa.factor_refused", tenantId, userId, factorId: f.id, reason: "unreadable" });
+        continue;
+      }
       if (!opened) continue;
       const { plain, stale } = opened;
       const step = verifyTotp(base32Decode(plain), code, now);
@@ -161,6 +193,7 @@ export function createMfa(internals: AuthloomInternals, tenantId: string): Mfa {
       }
       return advanced; // null: replay
     }
+    if (unreadable.length > 0 && unreadable.length === factors.length) throw unreadable[0];
     return null;
   }
 

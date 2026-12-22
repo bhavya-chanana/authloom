@@ -50,8 +50,11 @@ export type AuthloomEvent = { tenantId: string } & (
   | { type: "mfa.enabled"; userId: string }
   | { type: "mfa.disabled"; userId: string }
   | { type: "mfa.recovery_code_used"; userId: string; remaining: number }
-  /** A code was checked against a factor that `mfa.unboundSecrets: "reject"` refuses. The caller only sees a wrong code. */
-  | { type: "mfa.factor_refused"; userId: string; factorId: string }
+  /**
+   * A code was not checked against this factor. "unbound": `mfa.unboundSecrets: "reject"` refuses it. "unreadable": no
+   * configured `secret` or `kms` key opens it. The caller only sees a wrong code, or CONFIG_ERROR if none of the user's factors opens.
+   */
+  | { type: "mfa.factor_refused"; userId: string; factorId: string; reason: "unbound" | "unreadable" }
   | { type: "passkey.registered"; userId: string; passkeyId: string }
   | { type: "passkey.deleted"; userId: string; passkeyId: string }
   | { type: "token.reuse_detected"; userId: string; familyId: string }
@@ -223,8 +226,8 @@ export interface AuthloomConfig {
     /**
      * TOTP secrets written by 0.8.0 are encrypted but not bound to their factor. "accept" (default): they work and are bound
      * after the user's next correct code. "reject": such a factor matches no code and is never rewritten; recovery codes,
-     * passkeys and the user's other factors keep working, and `mfa.factor_refused` is emitted. Run
-     * `auth.bindTotpSecrets()` before switching to "reject". New installs can use "reject" from the start.
+     * passkeys and the user's other factors keep working, and `mfa.factor_refused` is emitted. Switch to "reject" once
+     * `auth.bindTotpSecrets()` has nothing left to bind or report. New installs can use "reject" from the start.
      */
     unboundSecrets?: "accept" | "reject";
   };
@@ -703,19 +706,27 @@ export interface TotpFactorRef {
 }
 
 export interface BindTotpSecretsResult {
+  /** True: nothing was written. */
+  dryRun: boolean;
   /** TOTP factors read, unconfirmed ones included. */
   checked: number;
-  /** Secrets this run bound to their factor. */
-  bound: number;
+  /** Factors whose secret this run bound; on a dry run, the ones it would bind. */
+  bound: TotpFactorRef[];
   /**
    * Groups of factors that hold the same secret. Secrets are random, so one was copied; none of these was changed.
-   * A factor in a group may already be bound, and then keeps working with `mfa.unboundSecrets: "reject"`.
+   * `bound` says whether a factor already was: that one keeps working with `mfa.unboundSecrets: "reject"`.
    */
-  duplicates: TotpFactorRef[][];
-  /** Secrets that no configured `secret` or `kms` key opens. Not changed. */
+  duplicates: Array<Array<TotpFactorRef & { bound: boolean }>>;
+  /**
+   * Factors whose secret no configured `secret` or `kms` key opens. Any of them may be the original of a copy that does
+   * open, so while this list is not empty nothing is bound. Fix the config or the KMS, or remove these factors, and run again.
+   */
   unreadable: TotpFactorRef[];
-  /** Factors whose stored secret was replaced while this ran. Not bound; run it again. */
-  changed: TotpFactorRef[];
+  /**
+   * Unbound factors this run did not bind: something is `unreadable`, the stored secret was replaced while this ran, or
+   * writing it failed (the error is on the console). Run it again.
+   */
+  skipped: TotpFactorRef[];
 }
 
 /** The root instance. Top-level AuthloomTenant methods act on the default tenant. */
@@ -731,10 +742,15 @@ export interface Authloom extends AuthloomTenant {
   discover(email: string, ctx?: RequestContext): Promise<Discovery | null>;
   /**
    * One-off admin operation after upgrading from 0.8.0: binds the TOTP secrets 0.8.0 wrote to their factor, in every tenant.
-   * Safe to repeat and to run while users sign in. It reads every user, and trusts a secret found on one factor only, so
-   * look at `duplicates` before setting `mfa.unboundSecrets: "reject"`. Never expose it to end users.
+   * Can run while users sign in. It trusts a secret found on one factor only. Repeat it until `duplicates`, `unreadable` and
+   * `skipped` are dealt with and `bound` is empty, then set `mfa.unboundSecrets: "reject"`. It queries every user one by
+   * one: on a large install, run it in a separate process. Never expose it to end users.
+   *
+   * `dryRun` only reads and reports. Default: false with `mfa.unboundSecrets: "accept"`, true with "reject": nothing writes
+   * unbound values any more, so one that shows up then was put there by someone, and binding it would make it work.
+   * Remove that factor and have the user enrol again.
    */
-  bindTotpSecrets(): Promise<BindTotpSecretsResult>;
+  bindTotpSecrets(opts?: { dryRun?: boolean }): Promise<BindTotpSecretsResult>;
   /** Public JWKS for asymmetric algs (empty keys array for HS256). Shared by all tenants. */
   getJwks(): Promise<{ keys: Record<string, unknown>[] }>;
 }

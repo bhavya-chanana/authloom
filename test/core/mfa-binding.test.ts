@@ -1,6 +1,6 @@
 import { createCipheriv, createHmac, hkdfSync, randomBytes } from "node:crypto";
 import pg from "pg";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DatabaseAdapter } from "../../src/adapter.js";
 import { memoryAdapter } from "../../src/adapters/memory/index.js";
 import { postgresAdapter } from "../../src/adapters/postgres/index.js";
@@ -8,7 +8,7 @@ import { sqliteAdapter } from "../../src/adapters/sqlite/index.js";
 import { createSecretBox } from "../../src/core/secret-box.js";
 import { base32Decode, base32Encode, generateTotpSecret, hotp, totpStep } from "../../src/core/totp.js";
 import { createAuthloom, localKms } from "../../src/index.js";
-import type { AuthloomConfig, AuthloomEvent } from "../../src/index.js";
+import type { AuthloomConfig, AuthloomEvent, KeyManagementProvider, TotpFactorRef } from "../../src/index.js";
 import { code } from "./helpers.js";
 
 const S1 = "k".repeat(40);
@@ -24,6 +24,11 @@ function legacy(plain: string, v: "v1" | "v2" = "v2", secret = S1): string {
   const ct = Buffer.concat([c.update(plain, "utf8"), c.final()]);
   return [v, ...(v === "v2" ? [ref] : []), iv.toString("base64url"), ct.toString("base64url"), c.getAuthTag().toString("base64url")].join(".");
 }
+
+/** What a run reports when there was nothing to say, plus `over`. */
+const report = (over: object = {}) => ({ dryRun: false, checked: 0, bound: [], duplicates: [], unreadable: [], skipped: [], ...over });
+const ref = (userId: string, factorId = `f-${userId}`, tenantId = "default"): TotpFactorRef => ({ tenantId, userId, factorId });
+const ids = (refs: TotpFactorRef[]) => refs.map((r) => r.factorId).sort();
 
 const newSecret = () => base32Encode(generateTotpSecret());
 
@@ -101,7 +106,13 @@ for (const [name, available, open] of backends) {
       const reject = w.instance({ mfa: { unboundSecrets: "reject" } });
       expect(await reject.mfa.verifyCode(users[204]!.id, w.codeFor(all[3]!.b32))).toBe(false);
 
-      expect(await w.auth.bindTotpSecrets()).toEqual({ checked: 7, bound: 7, duplicates: [], unreadable: [], changed: [] });
+      const dry = await w.auth.bindTotpSecrets({ dryRun: true });
+      expect(dry).toEqual(report({ dryRun: true, checked: 7, bound: expect.anything() }));
+      for (const id of ids(dry.bound)) expect(await w.stored(id)).toMatch(/^v[12]\./);
+      const r = await w.auth.bindTotpSecrets();
+      expect(r).toEqual({ ...dry, dryRun: false });
+      expect(ids(r.bound)).toEqual([...all.map((a) => a.factor), pending].sort());
+      expect(r.bound).toContainEqual(ref("acme-user", "f-acme-user", "acme"));
       const unboundBox = createSecretBox(S1, "totp");
       for (const id of [...all.map((a) => a.factor), pending]) {
         expect(await w.stored(id)).toMatch(/^v3\./);
@@ -111,7 +122,7 @@ for (const [name, available, open] of backends) {
       for (const a of all) expect(await reject.tenant(a.tenant).mfa.verifyCode(a.user, w.codeFor(a.b32))).toBe(true);
 
       const before = await Promise.all(all.map((a) => w.stored(a.factor)));
-      expect(await w.auth.bindTotpSecrets()).toEqual({ checked: 7, bound: 0, duplicates: [], unreadable: [], changed: [] });
+      expect(await w.auth.bindTotpSecrets()).toEqual(report({ checked: 7 }));
       expect(await Promise.all(all.map((a) => w.stored(a.factor)))).toEqual(before);
     }));
 
@@ -130,11 +141,11 @@ for (const [name, available, open] of backends) {
       const before = await Promise.all(["f-a", "f-b", "f-c", "f-d"].map(w.stored));
 
       const r = await w.auth.bindTotpSecrets();
-      expect(r).toMatchObject({ checked: 5, bound: 1, unreadable: [], changed: [] });
+      expect(r).toMatchObject({ checked: 5, bound: [ref("e")], unreadable: [], skipped: [] });
       const groups = r.duplicates.map((g) => [...g].sort((x, y) => (x.factorId < y.factorId ? -1 : 1))).sort((x, y) => (x[0]!.factorId < y[0]!.factorId ? -1 : 1));
       expect(groups).toEqual([
-        [{ tenantId: "default", userId: "a", factorId: "f-a" }, { tenantId: "acme", userId: "b", factorId: "f-b" }],
-        [{ tenantId: "default", userId: "c", factorId: "f-c" }, { tenantId: "default", userId: "d", factorId: "f-d" }],
+        [{ ...ref("a"), bound: false }, { ...ref("b", "f-b", "acme"), bound: false }],
+        [{ ...ref("c"), bound: true }, { ...ref("d"), bound: false }], // c keeps working with "reject"
       ]);
       expect(await Promise.all(["f-a", "f-b", "f-c", "f-d"].map(w.stored))).toEqual(before);
       for (const s of [shared, laundered, own]) expect(JSON.stringify(r)).not.toContain(s);
@@ -146,21 +157,33 @@ for (const [name, available, open] of backends) {
       expect(await reject.mfa.verifyCode(e, w.codeFor(own))).toBe(true);
     }));
 
-    it("reports values it cannot decrypt and carries on", run(async (w) => {
-      await w.addFactor(await w.addUser("a"), legacy(newSecret(), "v2", S2)); // key not configured
-      await w.addFactor(await w.addUser("b"), "junk");
-      await w.addFactor(await w.addUser("c"), legacy(newSecret()));
-      const r = await w.auth.bindTotpSecrets();
-      expect(r).toMatchObject({ checked: 3, bound: 1, duplicates: [], changed: [] });
-      expect(r.unreadable).toEqual([{ tenantId: "default", userId: "a", factorId: "f-a" }, { tenantId: "default", userId: "b", factorId: "f-b" }]);
-      expect(await w.stored("f-b")).toBe("junk");
-      // with both secrets configured the first one is readable too, and is written with the current secret
-      expect(await w.instance({ secret: [S2, S1] }).bindTotpSecrets()).toMatchObject({ checked: 3, bound: 1, unreadable: [{ factorId: "f-b" }] });
+    it("binds nothing while a value cannot be read: it may be the original of a copy that can", run(async (w) => {
+      const [moved, own] = [newSecret(), newSecret()];
+      // a's value was written with S2 after a rotation; b holds a copy of a's older value
+      await w.addFactor(await w.addUser("a"), legacy(moved, "v2", S2));
+      await w.addFactor(await w.addUser("b"), legacy(moved));
+      await w.addFactor(await w.addUser("c"), legacy(own));
+      const before = await Promise.all(["f-a", "f-b", "f-c"].map(w.stored));
+      for (const dryRun of [true, false]) {
+        expect(await w.auth.bindTotpSecrets({ dryRun })).toEqual(report({ dryRun, checked: 3, unreadable: [ref("a")], skipped: [ref("b"), ref("c")] }));
+      }
+      expect(await Promise.all(["f-a", "f-b", "f-c"].map(w.stored))).toEqual(before);
+
+      // with every secret configured the copy shows, and the rest is bound
+      const all = w.instance({ secret: [S2, S1] });
+      expect(await all.bindTotpSecrets()).toEqual(
+        report({ checked: 3, bound: [ref("c")], duplicates: [[{ ...ref("a"), bound: false }, { ...ref("b"), bound: false }]] }),
+      );
+      await w.addFactor(await w.addUser("d"), "junk");
+      expect(await all.bindTotpSecrets()).toMatchObject({ checked: 4, unreadable: [ref("d")] });
+      expect(await w.stored("f-d")).toBe("junk");
     }));
   });
 }
 
 describe("bindTotpSecrets", () => {
+  afterEach(() => void vi.restoreAllMocks());
+
   it("binds kms values under the current kms key", async () => {
     const kms = localKms(S2, "kid");
     const w = world(memoryAdapter(), { kms });
@@ -171,7 +194,9 @@ describe("bindTotpSecrets", () => {
     await w.adapter.createMfaFactor({ ...(await w.adapter.getMfaFactor("f-b"))!, id: "f-b2", userId: await w.addUser("c") });
     const reject = w.instance({ mfa: { unboundSecrets: "reject" } });
     expect(await reject.mfa.verifyCode(u, w.codeFor(b32))).toBe(false);
-    expect(await reject.bindTotpSecrets()).toMatchObject({ checked: 3, bound: 1, duplicates: [[{ factorId: "f-b" }, { factorId: "f-b2" }]] });
+    expect(await reject.bindTotpSecrets()).toMatchObject({ dryRun: true, bound: [ref("a")] }); // "reject": report only unless told otherwise
+    expect(await reject.mfa.verifyCode(u, w.codeFor(b32))).toBe(false);
+    expect(await reject.bindTotpSecrets({ dryRun: false })).toMatchObject({ checked: 3, bound: [ref("a")], duplicates: [[{ factorId: "f-b" }, { factorId: "f-b2" }]] });
     expect(await w.stored("f-a")).toMatch(/^e1\./);
     expect(await reject.mfa.verifyCode(u, w.codeFor(b32))).toBe(true);
     expect(await reject.mfa.verifyCode("c", w.codeFor(own))).toBe(false);
@@ -195,14 +220,95 @@ describe("bindTotpSecrets", () => {
       if (id === "f-removed") await inner.deleteMfaFactor(id);
       if (id === "f-swapped") await inner.updateMfaFactor(id, { secret: swap });
     };
-    expect(await w.auth.bindTotpSecrets()).toEqual({
-      checked: 4, bound: 1, duplicates: [], unreadable: [], changed: [{ tenantId: "default", userId: "swapped", factorId: "f-swapped" }],
-    });
+    expect(await w.auth.bindTotpSecrets()).toEqual(report({ checked: 4, bound: [ref("quiet")], skipped: [ref("swapped")] }));
     onReread = null;
     expect(rewritten).toMatch(/^v3\./);
     expect(await w.stored("f-rewritten")).toBe(rewritten);
     expect(await inner.getMfaFactor("f-removed")).toBeNull();
     expect(await w.stored("f-swapped")).toBe(swap);
+  });
+
+  it('with "reject" it only reports unless told to write, so a value that shows up later is not bound', async () => {
+    const w = world();
+    const good = newSecret();
+    await w.addFactor(await w.addUser("a"), legacy(good));
+    await w.auth.bindTotpSecrets();
+    const reject = w.instance({ mfa: { unboundSecrets: "reject" } });
+    expect(await reject.bindTotpSecrets()).toEqual(report({ dryRun: true, checked: 1 }));
+
+    const planted = legacy(newSecret());
+    await w.addFactor(await w.addUser("b"), planted);
+    for (const opts of [undefined, {}, { dryRun: undefined }]) {
+      expect(await reject.bindTotpSecrets(opts)).toEqual(report({ dryRun: true, checked: 2, bound: [ref("b")] }));
+    }
+    expect(await w.stored("f-b")).toBe(planted);
+    expect(await reject.bindTotpSecrets({ dryRun: false })).toEqual(report({ checked: 2, bound: [ref("b")] }));
+    expect(await w.stored("f-b")).toMatch(/^v3\./);
+  });
+
+  it("binds nothing while the kms fails for a value whose copy it can read", async () => {
+    const inner = localKms(S2, "kid");
+    let failOn: string | null = null;
+    const kms: KeyManagementProvider = { ...inner, unwrapKey: async (wrapped, id) => {
+      if (wrapped === failOn) throw new Error("kms unavailable");
+      return inner.unwrapKey(wrapped, id);
+    } };
+    const w = world(memoryAdapter(), { kms });
+    const b32 = newSecret();
+    // a signed in after the upgrade (bound, own data key); b holds a copy of a's older value
+    const old = await createSecretBox(undefined, "totp", kms).encrypt(b32);
+    await w.addFactor(await w.addUser("a"), old);
+    await w.addFactor(await w.addUser("b"), old);
+    expect(await w.auth.mfa.verifyCode("a", w.codeFor(b32))).toBe(true);
+    failOn = Buffer.from((await w.stored("f-a")).split(".")[2]!, "base64url").toString();
+    expect(await w.auth.bindTotpSecrets()).toEqual(report({ checked: 2, unreadable: [ref("a")], skipped: [ref("b")] }));
+    expect(await w.stored("f-b")).toBe(old);
+    failOn = null;
+    expect(await w.auth.bindTotpSecrets()).toEqual(report({ checked: 2, duplicates: [[{ ...ref("a"), bound: true }, { ...ref("b"), bound: false }]] }));
+  });
+
+  it("reports a factor it could not write and goes on", async () => {
+    const inner = memoryAdapter();
+    const secrets = [newSecret(), newSecret(), newSecret()] as const;
+    const broken = Object.assign(new Error(`write failed: ${secrets[0]}`), { code: "57014" });
+    const adapter: DatabaseAdapter = { ...inner, updateMfaFactor: async (id, patch) => {
+      if (id === "f-a") throw broken;
+      return inner.updateMfaFactor(id, patch);
+    } };
+    const kms = localKms(S2, "kid");
+    let wraps = 0;
+    const w = world(adapter, { secret: S1, kms: { ...kms, wrapKey: async (k) => {
+      if (++wraps === 2) throw new Error("kms throttled");
+      return kms.wrapKey(k);
+    } } });
+    for (const [i, u] of ["a", "b", "c"].entries()) await w.addFactor(await w.addUser(u), legacy(secrets[i]!));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    expect(await w.auth.bindTotpSecrets()).toEqual(report({ checked: 3, bound: [ref("c")], skipped: [ref("a"), ref("b")] }));
+    expect(warn.mock.calls).toEqual([
+      ["[authloom] bindTotpSecrets could not bind factor f-a:", "Error 57014"],
+      ["[authloom] bindTotpSecrets could not bind factor f-b:", "Error"],
+    ]);
+  });
+
+  it("lets other work run between pages of users and between batches of writes", async () => {
+    const w = world();
+    for (let i = 0; i < 450; i++) {
+      const u = await w.addUser();
+      await w.addFactor(u, legacy(newSecret()));
+    }
+    let turns = 0;
+    let running = true;
+    const count = () => {
+      turns++;
+      if (running) setImmediate(count);
+    };
+    setImmediate(count);
+    expect((await w.auth.bindTotpSecrets({ dryRun: true })).bound).toHaveLength(450);
+    const dry = turns;
+    expect(dry).toBeGreaterThanOrEqual(3);
+    expect((await w.auth.bindTotpSecrets()).bound).toHaveLength(450);
+    running = false;
+    expect(turns - dry).toBeGreaterThanOrEqual(5);
   });
 
   it("needs a secret or kms", async () => {
@@ -232,7 +338,7 @@ describe('mfa.unboundSecrets: "reject"', () => {
     expect(refused).toEqual(wrong); // the caller can't tell a refused factor from a wrong code
     expect(await w.stored("f-victim")).toBe(value);
     expect((await w.adapter.getMfaFactor("f-victim"))!.lastUsedStep).toBeNull();
-    expect(w.events.filter((e) => e.type === "mfa.factor_refused")[0]).toEqual({ type: "mfa.factor_refused", tenantId: "default", userId: victim, factorId: "f-victim" });
+    expect(w.events.filter((e) => e.type === "mfa.factor_refused")[0]).toEqual({ type: "mfa.factor_refused", tenantId: "default", userId: victim, factorId: "f-victim", reason: "unbound" });
     expect(JSON.stringify(w.events)).not.toContain(mine);
     // it counted against the user like any wrong code
     expect(await code(auth.mfa.verifyCode(victim, w.codeFor(mine)))).toBe("RATE_LIMITED");
@@ -289,4 +395,31 @@ describe('mfa.unboundSecrets: "reject"', () => {
       expect(() => w.instance({ mfa: { unboundSecrets: bad as unknown as "reject" } })).toThrow(/mfa\.unboundSecrets/);
     }
   });
+});
+
+describe("a factor whose stored secret cannot be read", () => {
+  for (const unboundSecrets of ["accept", "reject"] as const) {
+    it.each(["f-1-dead", "f-9-dead"])(`(%s) does not stop the user's good one, and wrong codes count (${unboundSecrets})`, async (deadId) => {
+      const w = world(memoryAdapter(), { secret: S1, mfa: { unboundSecrets }, rateLimit: { limits: { mfaFailure: { limit: 2, windowSeconds: 3600 } } } });
+      const u = await w.addUser("a");
+      const good = newSecret();
+      await w.addFactor(u, legacy(newSecret(), "v2", S2), deadId); // written under a secret that is no longer configured
+      await w.addFactor(u, await createSecretBox(S1, "totp").encrypt(good, JSON.stringify(["totp", "default", u, "f-5-good"])), "f-5-good");
+      expect(await w.auth.mfa.verifyCode(u, w.codeFor(good))).toBe(true);
+      expect(await w.auth.mfa.verifyCode(u, "abcdef")).toBe(false);
+      expect(w.events).toContainEqual({ type: "mfa.factor_refused", tenantId: "default", userId: u, factorId: deadId, reason: "unreadable" });
+      expect(await w.auth.mfa.verifyCode(u, "abcdef")).toBe(false);
+      expect(await code(w.auth.mfa.verifyCode(u, "abcdef"))).toBe("RATE_LIMITED");
+    });
+
+    it(`is a server error, not a wrong code, when no factor can be read (${unboundSecrets})`, async () => {
+      const w = world(memoryAdapter(), { secret: S1, mfa: { unboundSecrets }, rateLimit: { limits: { mfaFailure: { limit: 1, windowSeconds: 3600 } } } });
+      const u = await w.addUser("a");
+      await w.addFactor(u, legacy(newSecret(), "v2", S2), "f-1");
+      await w.addFactor(u, "junk", "f-2");
+      for (let i = 0; i < 3; i++) expect(await code(w.auth.mfa.verifyCode(u, "123456"))).toBe("CONFIG_ERROR");
+      await w.addFactor(u, legacy(newSecret(), "v2", S2), "f-3", false);
+      expect(await code(w.auth.mfa.confirmTotp(u, "f-3", "123456"))).toBe("CONFIG_ERROR");
+    });
+  }
 });

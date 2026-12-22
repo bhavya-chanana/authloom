@@ -1657,10 +1657,16 @@ Rotate the **secret** by listing the new one first. New values use the first ent
 
 **Binding TOTP secrets from 0.8.0.** Until it is bound, someone who can write to your database could copy such a value onto another account's factor. The default `mfa.unboundSecrets: "accept"` also binds whatever is stored after a correct code, so do not leave this to sign-ins:
 
-1. Upgrade every instance.
-2. Run `await auth.bindTotpSecrets()` once from an admin script, with the same `secret` / `kms` config as your app. It reads every user in every tenant, binds each 0.8.0 secret (unconfirmed factors too), and can run while users sign in. It returns `{ checked, bound, duplicates, unreadable, changed }`: ids only, never a secret.
-3. Look at the lists. `duplicates` groups factors that hold the same secret; secrets are random, so one was copied. None of them is changed, and one that is already bound keeps working in step 4: find out whose it is and remove the others with `auth.tenant(tenantId).mfa.removeFactor(userId, factorId)` (or all of them, and have the users enrol again; removing a user's last factor turns their MFA off until they do). `unreadable` values open with no configured key; if a key was missing or your KMS was down, fix that and run it again. `changed` factors were replaced during the run: run it again.
-4. Set `mfa: { unboundSecrets: "reject" }` on every instance, then run step 2 once more: `bound` should be 0 and `duplicates` empty. A factor that is still unbound now matches no code. The user sees `INVALID_MFA_CODE` (it counts as a failed code), can still use a recovery code, a passkey or another factor, and you get an `mfa.factor_refused` event.
+1. Upgrade every instance. Keep `"accept"` for now.
+2. Run `await auth.bindTotpSecrets()` from an admin script, with the same `secret` / `kms` config as your app. It binds each 0.8.0 secret in every tenant (unconfirmed factors too) and can run while users sign in. It returns `{ dryRun, checked, bound, duplicates, unreadable, skipped }`: ids only, never a secret. `{ dryRun: true }` reports the same without writing. It makes one query per user, so on a large install run it in a separate process, not inside your app.
+3. Deal with the lists, and repeat step 2 until `duplicates`, `unreadable`, `skipped` and `bound` are all empty:
+   - `duplicates`: factors that hold the same secret. Secrets are random, so one was copied. None of them is changed, and a copy marked `bound: true` would keep working in step 4. Find out whose it is and remove the others with `auth.tenant(tenantId).mfa.removeFactor(userId, factorId)`, or remove all of them and have the users enrol again (removing a user's last factor turns their MFA off until they do).
+   - `unreadable`: no configured key opens these. One of them may be the original of a copy that can be read, so while there are any, **nothing is bound**. If a secret is missing from the script's config or your KMS was down, fix that. Remove the factors that stay unreadable; no code matches them anyway.
+   - `skipped`: not bound because of `unreadable`, because the factor was replaced during the run, or because writing it failed (see the console). Run it again.
+4. Set `mfa: { unboundSecrets: "reject" }` on every instance. A factor that is still unbound now matches no code: the user sees `INVALID_MFA_CODE` (it counts as a failed code) and can still use a recovery code, a passkey or another factor, and you get an `mfa.factor_refused` event.
+5. Check: run `await auth.bindTotpSecrets()` once more. With `"reject"` it is a dry run unless you pass `{ dryRun: false }`, and every list should be empty. Nothing writes unbound values any more, so treat anything it lists as tampering: do not bind it. Remove that factor and have the user enrol again.
+
+In the hosted server (`examples/auth-server`, the Docker image) this is the `bind-totp-secrets` command and `MFA_UNBOUND_SECRETS`: see [examples/README.md](../examples/README.md#binding-totp-secrets-from-080).
 
 It can only see copies that are still there: a secret that was moved (put on one factor and deleted from the other) looks like any other 0.8.0 value and is bound. If you suspect that someone wrote to your database, have users enrol again instead.
 
@@ -1870,7 +1876,7 @@ export function audit(event: AuthloomEvent): void {
   switch (event.type) {
     case "token.reuse_detected": // a stolen or replayed refresh token: alert on this one
     case "mfa.disabled":
-    case "mfa.factor_refused": // a TOTP secret that is not bound to its factor, with mfa.unboundSecrets: "reject"
+    case "mfa.factor_refused": // reason "unbound" (with mfa.unboundSecrets: "reject") or "unreadable" (no configured key opens it)
     case "api_key.created":
     case "api_key.revoked":
     case "sso.connection_created":
@@ -1918,7 +1924,7 @@ Errors are `AuthloomError`s with a `code` (see `src/errors.ts`) and an HTTP stat
 | `TOKEN_REUSED` (401) | A used refresh token was presented again; the whole family is revoked. | Concurrent refreshes from two tabs count as reuse (strict by design). Serialize refreshes client-side; the user signs in again. |
 | `RATE_LIMITED` (429) | A limit was hit; the `Retry-After` header says when. | Behind a proxy without `trust proxy` all users share one IP. Multi-instance without a shared limiter is lenient, not stricter. |
 | `MFA_REQUIRED`, `LOGIN_REQUIRED`, `CONSENT_REQUIRED`, `INVALID_GRANT`, `UNAUTHORIZED_CLIENT` | Defined in `errors.ts` but not thrown by the library today: MFA is a returned challenge (`mfaRequired: true`), and the OIDC endpoints answer in OAuth's own lowercase error strings (below). | Do not catch these codes expecting them. |
-| `INVALID_MFA_CODE` (401) | Wrong, expired or already used TOTP code, or a used recovery code. | The device clock must be within one 30-second step. A TOTP step cannot be reused. An `mfa.factor_refused` event means the factor itself is refused ([section 4](#4-security-checklist-for-production)). |
+| `INVALID_MFA_CODE` (401) | Wrong, expired or already used TOTP code, or a used recovery code. | The device clock must be within one 30-second step. A TOTP step cannot be reused. An `mfa.factor_refused` event means the factor itself is refused: its secret is unbound or no configured key opens it ([section 4](#4-security-checklist-for-production)). |
 | `MFA_NOT_ENABLED` (400), `INVALID_REQUEST` (400) | Removing or verifying a factor the user does not have, or confirming a factor that is not pending. | Enrol first; use the `factorId` from enroll. |
 | `PASSKEY_ERROR` (400) | Verification failed, or the passkey was not found. | `webauthn.rpId` must be the page's domain and `origins` its exact origin (scheme and port). The challenge lasts 5 minutes. |
 
