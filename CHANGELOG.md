@@ -25,10 +25,10 @@ Refresh tokens issued by 0.8.0 do not name their session, so signing out does no
 **Sessions and tokens**
 
 - Sessions and refresh tokens end 30 days after the sign-in, however often they are used (or after the sliding lifetime, if you set a longer one).
-- Access tokens are checked against the database, so each one stops working as soon as the refresh token or session behind it ends, for example after a password reset or when the account is disabled. This costs a few indexed reads per Bearer request; `jwt.checkRevocation: false` turns it off. Services that verify with `authloom/resource` still accept a token until it expires.
+- Access tokens are checked against the database, so each one stops working as soon as what it was issued with is revoked, for example by a sign-out, a password reset or disabling the account. A session that only expires does not end the tokens it got from `POST /token`: those last until their own limits. This costs a few indexed reads per Bearer request; `jwt.checkRevocation: false` turns it off. Services that verify with `authloom/resource` still accept a token until it expires.
 - Signing out also ends the refresh and access tokens that the session got from `POST /token` on 0.9.0. Tokens from `issueTokens()` without a `sessionId` are not tied to a session and survive a sign-out.
 - Confirming or removing an authenticator app, and removing a passkey, sign the user out everywhere else. The HTTP routes keep the current session. If you call `mfa.confirmTotp`, `mfa.removeFactor` or `passkeys.remove` yourself, pass `{ keepSessionId }` or the current session ends too.
-- `clockToleranceSeconds` above 300 is a `CONFIG_ERROR`, in `jwt` and in `authloom/resource`.
+- `clockToleranceSeconds` above 300 is refused: in `jwt` with a `CONFIG_ERROR`, and in `createResourceServer` (`authloom/resource`) with a plain `Error`, which has no `code`.
 
 **HTTP routes and cookies**
 
@@ -74,7 +74,7 @@ Refresh tokens issued by 0.8.0 do not name their session, so signing out does no
 
 - `auth.bindTotpSecrets()` and the `mfa.unboundSecrets` option.
 - `jwt.checkRevocation`, and the same option per call in `verifyAccessToken`.
-- `createProvider(auth, { revokeOnSignOut: true })` ends an app's refresh tokens when the user signs out. It is off by default, as OpenID Connect expects. Turn it on only after every instance runs 0.9.0.
+- `createProvider(auth, { revokeOnSignOut: true })` ends an app's refresh tokens when the user signs out. It is off by default, as OpenID Connect expects. Turn it on only after every instance runs 0.9.0. It covers only refresh tokens from sign-ins to the app made while it is on: older ones, even after they are refreshed, survive a sign-out.
 - `session.absoluteTtlSeconds` and `refreshToken.absoluteTtlSeconds`.
 - `issueTokens(..., { sessionId })` ties tokens to a session.
 - The `onError` option, the `mfa.factor_refused` event and the `action` hint for custom rate limiters.
@@ -83,7 +83,7 @@ Refresh tokens issued by 0.8.0 do not name their session, so signing out does no
 
 It is not part of the npm package. Migrations run when it starts.
 
-- For a database that ran 0.8.0, set `MFA_UNBOUND_SECRETS=accept` with the upgrade, then run `node dist/server.js bind-totp-secrets` until it lists nothing, and remove the setting ([steps](examples/README.md#binding-totp-secrets-from-080)). `CHECK_REVOCATION=0` keeps access tokens from 0.8.0 working in the meantime.
+- For a database that ran 0.8.0, set `MFA_UNBOUND_SECRETS=accept` with the upgrade, then run `node dist/server.js bind-totp-secrets` until it lists nothing, and remove the setting ([steps](examples/README.md#binding-totp-secrets-from-080)). `CHECK_REVOCATION=0` keeps access tokens from 0.8.0 working in the meantime. Remove it 20 minutes after the last 0.8.0 instance stopped: while it is set, userinfo and introspection accept revoked access tokens until they expire.
 - Update all replicas together: old and new ones reject each other's forms.
 - With the old `Referrer-Policy: no-referrer`, browsers send `Origin: null` with forms and the server refuses them. The server and the Caddyfile now send `same-origin`, so restart Caddy too.
 - Sign-ups outside an organization now get a confirmation email, and those accounts can turn on two-step verification.

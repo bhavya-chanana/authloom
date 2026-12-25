@@ -3,3 +3,6 @@ dist
 coverage
 *.log
 .env
+.DS_Store
+# Claude Code settings and agent worktrees
+.claude/
