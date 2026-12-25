@@ -1,5 +1,5 @@
 // Passkeys in the browsers people use, through each browser's own WebDriver and its virtual authenticator.
-// Usage: tsx test/passkeys.ts <firefox|safari|chrome|edge>
+// Usage: tsx test/passkeys.ts <firefox|safari|chrome|edge> [internal|usb]
 import { spawn } from "node:child_process";
 import { start } from "../src/server.js";
 
@@ -47,8 +47,12 @@ const find = async (css: string) => (await wd("POST", `${S}/element`, { using: "
 const click = async (css: string) => wd("POST", `${S}/element/${await find(css)}/click`);
 const type = async (css: string, text: string) => {
   const id = await find(css);
-  await wd("POST", `${S}/element/${id}/clear`);
-  await wd("POST", `${S}/element/${id}/value`, { text });
+  for (let i = 0; i < 5; i++) {
+    await wd("POST", `${S}/element/${id}/clear`);
+    await wd("POST", `${S}/element/${id}/value`, { text });
+    if ((await wd("GET", `${S}/element/${id}/property/value`)) === text) return; // Safari's driver can drop a key
+  }
+  throw new Error(`could not type into ${css}`);
 };
 const js = (script: string) => wd("POST", `${S}/execute/sync`, { script, args: [] });
 const go = (url: string) => wd("POST", `${S}/url`, { url });
@@ -63,7 +67,7 @@ async function until(what: string, f: () => Promise<unknown>) {
   throw new Error(`waited for ${what}; message: ${await status().catch(String)}; signed in as: ${await who().catch(String)}`);
 }
 const authenticator = (over: object = {}) =>
-  wd("POST", `${S}/webauthn/authenticator`, { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserConsenting: true, isUserVerified: true, ...over });
+  wd("POST", `${S}/webauthn/authenticator`, { protocol: "ctap2", transport: process.argv[3] ?? "internal", hasResidentKey: true, hasUserVerification: true, isUserConsenting: true, isUserVerified: true, ...over });
 const signUp = async (email: string) => {
   await go(app.origin);
   await until("the sign-in form", () => js('return !document.getElementById("out").hidden'));
