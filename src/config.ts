@@ -147,7 +147,7 @@ export interface JwtConfig {
    * (and so `requireAuth`, `requireApiAuth`, next `getAuth`) and to the OIDC provider's userinfo and introspection.
    * `authloom/resource` verifies by signature only and is not affected. Costs indexed reads per request (the refresh token
    * issued with the access token, the user, the tenant's settings), about what a cookie session costs. Tokens issued by
-   * 0.8.0 are refused while it is on; clients refresh. For an upgrade without that, or while 0.8.0 instances still run, set
+   * 0.8.0 are refused while it is on; clients refresh, or sign in again if they have no refresh token. For an upgrade without that, or while 0.8.0 instances still run, set
    * false until the last access token of 0.8.0 has expired.
    */
   checkRevocation?: boolean;

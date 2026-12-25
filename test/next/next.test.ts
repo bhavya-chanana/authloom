@@ -381,6 +381,10 @@ describe("getSession / getAuth", () => {
     expect(viaBearer?.claims?.sub).toBe(id);
     expect(await s.kw.getAuth({ cookies: null, authorization: "Bearer junk" })).toBeNull();
     expect((await s.kw.getAuth({ cookies: cookie }))?.user?.email).toBe("a@b.co");
+    // A database failure is an error, not "signed out", for a Bearer token as for a cookie.
+    s.auth.adapter.getRefreshTokenByHash = () => Promise.reject(new Error("db down"));
+    await expect(s.kw.getAuth({ cookies: null, authorization: `Bearer ${tok.accessToken}` })).rejects.toThrow("db down");
+    expect(await s.kw.getAuth({ cookies: null, authorization: "Bearer junk" })).toBeNull();
   });
 });
 

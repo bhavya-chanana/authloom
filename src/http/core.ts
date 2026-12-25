@@ -294,7 +294,7 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
         const claims = await a.verifyAccessToken(bt);
         return { userId: claims.sub, claims };
       } catch (e) {
-        if (strict) throw e;
+        if (strict || !isAuthloomError(e)) throw e;
         return null;
       }
     }

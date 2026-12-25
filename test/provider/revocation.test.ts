@@ -72,6 +72,12 @@ describe("jwt.checkRevocation: provider access tokens at userinfo and introspect
     await end(w);
     expect(await w.works(t.access_token)).toEqual(YES);
   });
+  it.each([ONLINE, OFFLINE])("turned off, a disabled user is still refused (scope %s)", async (scope) => {
+    const w = await consented(false);
+    const t = await w.login(scope);
+    await w.h.auth.disableUser(w.who.user.id);
+    expect(await w.works(t.access_token)).toEqual(NO);
+  });
   it.each([ONLINE, OFFLINE])("is on by default (scope %s)", async (scope) => {
     const w = await consented(undefined);
     const t = await w.login(scope);

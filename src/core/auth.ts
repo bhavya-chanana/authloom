@@ -409,7 +409,7 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
       const claims = await svc.verify(accessToken, { ...opts, issuer: internals.issuerFor(tenantId)! });
       const invalid = () => new AuthloomError("INVALID_TOKEN", "Invalid access token");
       if (claims.tid !== tenantId) throw invalid();
-      if (opts?.checkRevocation ?? config.jwt?.checkRevocation ?? true) {
+      if ((opts?.checkRevocation ?? config.jwt?.checkRevocation) !== false) {
         const [stands, user] = await Promise.all([refreshTokenStands(internals, tenantId, claims.sub, claims.al_rt), findUser(claims.sub)]);
         // The user and SSO checks match validateSession: neither a late-stored row nor newly enforced SSO shows on the row itself.
         if (!stands || !user || user.disabledAt || (await ssoConnectionRequiredFor(internals, tenantId, user.email, claims.amr))) throw invalid();

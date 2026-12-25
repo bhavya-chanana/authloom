@@ -71,7 +71,7 @@ Auth server (`examples/auth-server`):
 | `AUDIENCE` | `sample-api` | Audience of access tokens. |
 | `COMPANY_NAME` | `Acme Accounts` | Shown on the pages. |
 | `TRUST_PROXY` | unset | Passed to Express `trust proxy`. |
-| `CHECK_REVOCATION` | `1` | `jwt.checkRevocation`: userinfo and introspection refuse an access token once its refresh token is revoked or, without one, its session has ended. `0` turns it off. Access tokens from 0.8.0 are refused until the app refreshes them. |
+| `CHECK_REVOCATION` | `1` | `jwt.checkRevocation`: userinfo and introspection refuse an access token once its refresh token is revoked or, without one, its session has ended. `0` turns it off. Signing in again here also ends the earlier session, so an app without `offline_access` then has to send the user through sign-in again (they are signed in, so it is quick). The same goes for access tokens from 0.8.0, unless the app can refresh: set `0` for the first 15 minutes after the upgrade to avoid that. |
 | `REVOKE_ON_SIGN_OUT` | `0` | `1` sets the provider's `revokeOnSignOut`: signing out ends the refresh tokens of every app that session signed in to. Signing in again signs the earlier session out here, so an app that asks for `prompt=login` ends the other apps' tokens from it too. Deploy this version to every instance before you turn it on. |
 | `MAIL_FROM` | unset | Sender of invitation and confirmation emails; required with a transport. |
 | `SMTP_URL` | unset | `smtp://user:pass@host:587` (STARTTLS) or `smtps://...:465`. Amazon SES: its SMTP interface, `email-smtp.<region>.amazonaws.com:587` with SES SMTP credentials. |
@@ -91,7 +91,9 @@ The generated dev secret and signing key are for local use only. Never commit `d
 
 ### Binding TOTP secrets from 0.8.0
 
-For a database that ran 0.8.0. Set `MFA_UNBOUND_SECRETS=accept` in the same deploy as the upgrade: without it the server refuses those secrets (a log line names each refused factor) and the command only reports. The command prints the ids as JSON and exits with 0 when nothing needs attention, 2 when it lists something to look at (or, on a dry run, to bind), 1 on an error. It connects to the same database with the same variables as the server and does not listen, so it can run next to it:
+Only for a database that ran 0.8.0, and only once, right after the upgrade. If the server logs a factor as refused (unbound) at any other time, someone may have written to your database: do not bind it, remove that factor and have the user enrol again.
+
+Set `MFA_UNBOUND_SECRETS=accept` in the same deploy as the upgrade: without it the server refuses those secrets (a log line names each refused factor) and the command only reports. The command prints the ids as JSON and exits with 0 when nothing needs attention, 2 when it lists something to look at (or, on a dry run, to bind), 1 on an error. It connects to the same database with the same variables as the server and does not listen, so it can run next to it:
 
 ```sh
 # only report
@@ -102,4 +104,4 @@ docker compose --env-file deploy/.env -f deploy/docker-compose.yml run --rm auth
 # from source:     npm start -- bind-totp-secrets
 ```
 
-Repeat it until every list is empty, remove `MFA_UNBOUND_SECRETS` and restart the server. Then run it once more as a check: without `accept` it never writes, and anything it lists is suspect. What each list means, and what to do about it: [docs/onboarding.md, section 4](../docs/onboarding.md#4-security-checklist-for-production). The server has no page or command for removing a factor: call `mfa.removeFactor` from a script that uses authloom with the same database and `AUTHLOOM_SECRET`.
+Repeat it until every list is empty, remove `MFA_UNBOUND_SECRETS` and start the server again with the new environment (with compose: `up -d`, because `restart` keeps the old one). Then run it once more as a check: without `accept` it never writes, and anything it lists is suspect. What each list means, and what to do about it: [docs/onboarding.md, section 4](../docs/onboarding.md#4-security-checklist-for-production). The server has no page or command for removing a factor: call `mfa.removeFactor` from a script that uses authloom with the same database and `AUTHLOOM_SECRET`.

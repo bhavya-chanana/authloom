@@ -152,6 +152,17 @@ describe("jwt.checkRevocation: first-party access tokens", () => {
     expect(await hasLiveSession(getInternals(s.auth), x.user.id, (row) => seen.push(row.id) < 0)).toBe(false);
     expect(seen).toEqual([x.session.id]);
   });
+  it("a value that is not a boolean is refused, never read as off", async () => {
+    for (const bad of ["", 0, Number.NaN, "false", null]) {
+      expect(() => mk(bad as unknown as boolean)).toThrow(/jwt\.checkRevocation must be true or false/);
+    }
+    const s = mk();
+    const x = await signedIn(s);
+    await s.auth.signOut(x.sessionToken);
+    for (const bad of ["", 0, Number.NaN, null, undefined]) {
+      expect(await code(s.auth.verifyAccessToken(x.tokens.accessToken, { checkRevocation: bad as unknown as boolean }))).toBe("INVALID_TOKEN");
+    }
+  });
   it("does not touch the database when off", async () => {
     const s = mk(false);
     const x = await signedIn(s);

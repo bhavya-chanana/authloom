@@ -54,7 +54,7 @@ describe("MFA_UNBOUND_SECRETS", () => {
       const userId = (await auth.adapter.getMfaFactor("f1"))!.userId;
       warn.mockClear();
       expect(await auth.mfa.verifyCode(userId, "123456")).toBe(false);
-      expect(warn.mock.calls).toEqual([[expect.stringMatching(/^\[auth-server\] MFA factor f1 refused \(unbound\)/)]]);
+      expect(warn.mock.calls).toEqual([[expect.stringMatching(/^\[auth-server\] MFA factor f1 refused \(unbound\).*tampering/)]]);
     } finally {
       warn.mockRestore();
     }
