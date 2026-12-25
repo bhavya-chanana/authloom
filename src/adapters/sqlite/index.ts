@@ -505,9 +505,9 @@ export function sqliteAdapter(opts: SqliteAdapterOptions): DatabaseAdapter {
     },
     createAuthorizationCode: async (c) =>
       insert(
-        `INSERT INTO ${T("authorization_codes")} (code_hash, client_id, user_id, tenant_id, redirect_uri, scope, code_challenge, code_challenge_method, nonce, auth_time, amr, expires_at, used_at, family_id, created_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *`,
-        [c.codeHash, c.clientId, c.userId, c.tenantId, c.redirectUri, c.scope, c.codeChallenge, c.codeChallengeMethod, c.nonce, ms(c.authTime), jsonText(c.amr), ms(c.expiresAt), ms(c.usedAt), c.familyId, ms(c.createdAt)],
+        `INSERT INTO ${T("authorization_codes")} (code_hash, client_id, user_id, tenant_id, redirect_uri, scope, code_challenge, code_challenge_method, nonce, auth_time, amr, expires_at, used_at, family_id, created_at, session_id)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *`,
+        [c.codeHash, c.clientId, c.userId, c.tenantId, c.redirectUri, c.scope, c.codeChallenge, c.codeChallengeMethod, c.nonce, ms(c.authTime), jsonText(c.amr), ms(c.expiresAt), ms(c.usedAt), c.familyId, ms(c.createdAt), c.sessionId],
         mapAuthCode,
       ),
     getAuthorizationCode: async (codeHash) =>

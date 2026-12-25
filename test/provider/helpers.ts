@@ -42,8 +42,8 @@ export const code = (p: Promise<unknown>) => p.then(() => "ok", (e: { code?: str
 export async function signedUp(h: Harness, email = "ann@example.com", tenant?: string) {
   const a = tenant ? h.auth.tenant(tenant) : h.auth;
   const r = await signUpOk(a.signUp({ email, password: PW, name: "Ann Lee" }));
-  const session: ProviderSessionInfo = { userId: r.user.id, authTime: r.session.createdAt, amr: r.session.amr };
-  return { user: r.user, session };
+  const session: ProviderSessionInfo = { userId: r.user.id, authTime: r.session.createdAt, amr: r.session.amr, sessionId: r.session.id };
+  return { user: r.user, session, sessionToken: r.sessionToken };
 }
 
 export function pkce() {

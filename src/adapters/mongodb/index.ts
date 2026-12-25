@@ -231,6 +231,18 @@ export function mongodbAdapter(opts: MongodbAdapterOptions): DatabaseAdapter {
     }
   };
 
+  /**
+   * Revoke refresh tokens. An updateMany can miss a document inserted while it runs, such as the child a refresh stores
+   * meanwhile: repeat until a fresh read finds nothing left. (Nothing modified is not enough: another revocation may have taken
+   * the same documents first.) A child stored after that read started has a parent already revoked, and the refresh re-reads
+   * the parent after storing the child, then revokes the family itself.
+   */
+  const revokeRefreshTokens = async (filter: Filter<Doc>, revokedAt: Date): Promise<void> => {
+    const live = { ...filter, revokedAt: null };
+    do await refreshTokens.updateMany(live, { $set: { revokedAt: new Date(revokedAt) } });
+    while (await refreshTokens.findOne(live, { projection: { _id: 1 }, readPreference: "primary" })); // a secondary may lag behind
+  };
+
   /** All `_id`s matching a filter (used by cascades). */
   const idsOf = async (col: Collection<Doc>, filter: Filter<Doc>): Promise<string[]> =>
     (await col.find(filter, { projection: { _id: 1 } }).toArray()).map((d) => d._id as string);
@@ -398,14 +410,12 @@ export function mongodbAdapter(opts: MongodbAdapterOptions): DatabaseAdapter {
       );
       return d ? mapRefresh(d) : null;
     },
-    async revokeRefreshTokenFamily(familyId, revokedAt) {
-      await refreshTokens.updateMany({ familyId, revokedAt: null }, { $set: { revokedAt: new Date(revokedAt) } });
-    },
+    revokeRefreshTokenFamily: (familyId, revokedAt) => revokeRefreshTokens({ familyId }, revokedAt),
     async revokeRefreshTokensByUser(userId, revokedAt, o) {
-      const filter: Filter<Doc> = { userId, revokedAt: null };
+      const filter: Filter<Doc> = { userId };
       if (o?.clientId !== undefined) filter.clientId = o.clientId;
       if (o?.sessionId !== undefined) filter.sessionId = o.sessionId;
-      await refreshTokens.updateMany(filter, { $set: { revokedAt: new Date(revokedAt) } });
+      await revokeRefreshTokens(filter, revokedAt);
     },
 
     // ── verification tokens

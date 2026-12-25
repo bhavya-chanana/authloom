@@ -67,7 +67,7 @@ export async function createServices(config: Config, overrides: ServiceOverrides
     adapter,
     ...(redis ? { rateLimit: { limiter: redisRateLimiter(redis) } } : {}),
     secret: config.secret,
-    jwt: { issuer: config.issuer, audience: config.audience, privateKeyPem: config.privateKeyPem, alg: config.jwtAlg },
+    jwt: { issuer: config.issuer, audience: config.audience, privateKeyPem: config.privateKeyPem, alg: config.jwtAlg, checkRevocation: config.checkRevocation },
     // Local development may use an http:// identity provider (the issuer itself is http then); production never does.
     sso: { allowInsecureRequests: config.issuer.startsWith("http://"), allowPrivateNetwork: config.issuer.startsWith("http://") },
     ...(dns ? { dns } : {}),
@@ -99,6 +99,7 @@ export async function createServices(config: Config, overrides: ServiceOverrides
 
   const provider = createProvider(auth, {
     extraScopes: EXTRA_SCOPES,
+    revokeOnSignOut: config.revokeOnSignOut,
     // authorize() sends the browser here when nobody is signed in (or the client asked for a fresh login).
     // After sign-in, our page sends it back to `returnTo` and the flow resumes. Each tenant has its own pages.
     loginUrl: ({ tenantId, returnTo, loginHint }) => {
