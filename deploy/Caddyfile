@@ -9,7 +9,8 @@
 	header {
 		Strict-Transport-Security "max-age=31536000"
 		X-Content-Type-Options "nosniff"
-		Referrer-Policy "no-referrer"
+		# Not "no-referrer": browsers would send "Origin: null" with form posts, and the server refuses those.
+		Referrer-Policy "same-origin"
 		-Server
 	}
 
