@@ -104,7 +104,10 @@ export interface RefreshToken {
   authTime: Date | null;
   /** When the family's first token was issued; carried into rotated tokens. Null on rows written before 0.9. */
   familyCreatedAt: Date | null;
-  /** The session a first-party family was minted from (http `/token`); signing that session out revokes the family. */
+  /**
+   * The session the family was minted from: http `/token`, or an OAuth client's sign-in under the provider option
+   * `revokeOnSignOut`. Signing that session out revokes the family.
+   */
   sessionId: string | null;
   /** All tokens produced by rotating one original token share a family. */
   familyId: string;
@@ -233,6 +236,8 @@ export interface AuthorizationCode {
   nonce: string | null;
   authTime: Date;
   amr: AuthMethod[];
+  /** The session that authorized the code. Null when the caller of `authorize` gave none, and on rows written before 0.9. */
+  sessionId: string | null;
   expiresAt: Date;
   /** Set once exchanged. A second exchange attempt is reuse. */
   usedAt: Date | null;

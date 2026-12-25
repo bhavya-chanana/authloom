@@ -143,7 +143,7 @@ console.log("authloom migrations applied");
 Postgres also offers two other ways to migrate. Pick one and stick with it:
 
 - `runMigrations(pool, { schema })`, exported from `authloom/adapters/postgres`, applies the same pending migrations.
-- `migrations/*.sql` in the package mirror each migration, for teams that run SQL through their own tooling (Flyway, Atlas, Prisma Migrate). Apply them in order (`0001_init.sql` to `0007_refresh_token_session.sql`), before you deploy the version that needs them (0007 comes with the absolute lifetimes: without it, issuing tokens and signing out fail); they are written with `IF NOT EXISTS` so replays are harmless.
+- `migrations/*.sql` in the package mirror each migration, for teams that run SQL through their own tooling (Flyway, Atlas, Prisma Migrate). Apply them in order (`0001_init.sql` to `0008_authorization_code_session.sql`), before you deploy the version that needs them (0007 comes with the absolute lifetimes: without it, issuing tokens and signing out fail; without 0008 the OIDC provider cannot issue codes); they are written with `IF NOT EXISTS` so replays are harmless.
 
 ### 1.2 Create the authloom instance
 
@@ -245,6 +245,7 @@ What each option does and when it is required:
 - `jwt`: required for `issueTokens`, `refresh`, `verifyAccessToken`, the JWKS route and the OIDC provider. Calls that need it throw `CONFIG_ERROR` ("Token mode requires the `jwt` config option").
 - `refreshToken.reuseIntervalSeconds` (default `0`): grace window for multi-tab clients. Presenting an already-rotated refresh token again within this many seconds of its first rotation returns a fresh rotation (a sibling token from the same parent) instead of revoking the family. Applies to `auth.refresh` and the OIDC provider's `refresh_token` grant. Anyone holding the old token can also refresh inside the window, so keep it to a few seconds. `0` is strict RFC 9700: any reuse revokes the family.
 - `session.absoluteTtlSeconds` and `refreshToken.absoluteTtlSeconds` (default 30 days, or the sliding TTL if that is longer): a session or refresh-token family ends this long after it started, however often it is used or rotated; sliding extension stops at that end. They must be positive numbers (`CONFIG_ERROR` otherwise). A refresh family counts from the sign-in, so by default it lasts at least as long as the session may. If you set the refresh value shorter than the session's, an older sign-in must sign in again to get tokens: `POST /token` answers 403 `REAUTH_REQUIRED` (`issueTokens` throws `LOGIN_REQUIRED`), and the OIDC provider sends an `offline_access` request to your login page. The refresh setting also caps the OIDC provider's refresh tokens.
+- `jwt.checkRevocation` (default `false`): verify access tokens against the database, so sign-out, sign-out everywhere, disabling, deleting, a password change or reset, refresh-token reuse or revocation and newly enforced SSO end them at once (`INVALID_TOKEN`) instead of when they expire. It covers `auth.verifyAccessToken`, `requireAuth`, `requireApiAuth`, `getAuth`/`withAuth` and the OIDC provider's userinfo and introspection. Override it for one call with `auth.verifyAccessToken(token, { checkRevocation: true })`, for example only on sensitive routes. The cost is a few indexed reads per Bearer request (the refresh token issued with it, the user, the tenant), about the same as a cookie session. Services that verify with `authloom/resource` cannot see the database and still accept a token until it expires. Access tokens issued by a version without this option are refused once you turn it on: clients refresh and carry on. So deploy this version to every instance first, then turn on this option and the provider's `revokeOnSignOut` ([2.3](#23-tokens)).
 - `webauthn`: required for passkeys.
 - Each `hooks.send*` is required by the feature that uses it. Calling `magicLinks.request` without `sendMagicLink` throws `CONFIG_ERROR`. A failing `sendVerificationEmail` during sign-up is logged and swallowed so sign-up still succeeds.
 - `kms` (envelope encryption) replaces `secret` for new values. See [section 4](#4-security-checklist-for-production).
@@ -470,7 +471,7 @@ You can use either or both.
 
 **Sessions (cookies).** The browser holds an opaque token; only its SHA-256 hash is stored. Right for server-rendered apps and SPAs on the same site. Sessions slide: 30 days by default, extended when more than a day old, but never past `session.absoluteTtlSeconds` after sign-in (default 30 days). They are individually revocable (`signOut`, `signOutEverywhere`); `signOut` also revokes the refresh tokens minted from that session via `/token`. Confirming or removing an MFA factor, or removing a passkey, ends the user's other sessions and all their refresh tokens (`keepSessionId` option keeps one session; the HTTP routes keep the caller's, direct callers must pass it or the current session ends too). All of these, a password change or reset, disabling and signing out everywhere also cancel what is still pending: authorization codes, MFA challenges, magic links and password-reset links.
 
-**JWT access tokens plus refresh tokens.** Right for mobile apps, third-party API clients, and services that verify tokens without calling you. Access tokens last 15 minutes by default and are verified by signature (JWKS). Refresh tokens last 30 days, rotate on every use (the family ends at `refreshToken.absoluteTtlSeconds`, default 30 days), and reuse of a used token revokes the whole family (`TOKEN_REUSED`). Access tokens are stateless: after sign-out, disable or reset they stay valid until they expire (15 minutes by default); refresh is refused for disabled users.
+**JWT access tokens plus refresh tokens.** Right for mobile apps, third-party API clients, and services that verify tokens without calling you. Access tokens last 15 minutes by default and are verified by signature (JWKS). Refresh tokens last 30 days, rotate on every use (the family ends at `refreshToken.absoluteTtlSeconds`, default 30 days), and reuse of a used token revokes the whole family (`TOKEN_REUSED`). Access tokens are stateless: after sign-out, disable or reset they stay valid until they expire (15 minutes by default) unless you turn on `jwt.checkRevocation` ([1.2](#12-create-the-authloom-instance)); refresh is refused for disabled users. Sign-out ends only tokens tied to that session: `POST /token` ties them, `issueTokens` does when you pass `sessionId`.
 
 Token-only login for a mobile client (no cookie kept on the device):
 
@@ -887,6 +888,8 @@ export const provider = createProvider(auth, {
   consentUrl: ({ consentToken }) => `/consent?${new URLSearchParams({ token: consentToken })}`,
   // Optional: roles or other claims in ID tokens and userinfo.
   // extraClaims: async ({ userId }) => ({ roles: await auth.rbac.getUserRoles(userId) }),
+  // Optional: end client refresh tokens when the user signs out of the session that authorized them (see 2.3).
+  // revokeOnSignOut: true,
   // Optional lifetimes: authorizationCodeTtlSeconds (60), idTokenTtlSeconds (3600), accessTokenTtlSeconds (900), refreshTokenTtlSeconds (30 days).
 });
 ```
@@ -1141,10 +1144,11 @@ Manage them with `provider.clients.list()`, `get`, `update` (a client cannot cha
 | `refresh_token` | apps holding a refresh token | rotated tokens; reusing a used refresh token revokes the family |
 | `client_credentials` | services | access token only; `sub` is the client id |
 
-- **Access tokens** are signed JWTs (`typ: at+jwt`) with `iss`, `aud` (`accessTokenAudience`, default `jwt.audience`), `sub`, `scope`, `client_id` and `tid`. They last 15 minutes by default and cannot be revoked individually, which is why they are short.
+- **Access tokens** are signed JWTs (`typ: at+jwt`) with `iss`, `aud` (`accessTokenAudience`, default `jwt.audience`), `sub`, `scope`, `client_id` and `tid`. They last 15 minutes by default and cannot be revoked individually, which is why they are short. With `jwt.checkRevocation`, userinfo and introspection refuse a user's token once the refresh token issued with it is revoked or, when there was none (no `offline_access`), once the session it came from has ended. For a client that is not first-party they also refuse it once the consent for its scopes is withdrawn. A password or MFA change that keeps the current session also keeps the access tokens that came from it without `offline_access`. APIs that verify with `authloom/resource` still accept a token until it expires.
 - **ID tokens** carry `aud` = the client id, `nonce`, `auth_time`, `amr`, `acr` (`urn:authloom:acr:mfa` or `...:sfa`), `at_hash`, plus profile and email claims for the granted scopes.
-- **Refresh tokens** are opaque, rotate on use, and live 30 days.
-- Authorization codes last 60 seconds and are single use; presenting one twice revokes the tokens issued from it.
+- **Refresh tokens** are opaque, rotate on use, and live 30 days. They survive a normal sign-out (OpenID Connect Back-Channel Logout 1.0, section 2.7, expects that of `offline_access`); signing out everywhere, disabling the user, a password change or reset and withdrawing consent end them. With `createProvider(auth, { revokeOnSignOut: true, ... })` signing out of the session that authorized the app ends them too, and a code from a session that has ended gives no tokens. Only a sign-out does this: a session that expires on its own leaves them. After signing in again in the same browser, tokens authorized under the earlier session end with sign-out everywhere (or at their own expiry), not with a plain sign-out of the new session. It applies to refresh tokens issued after you turn it on. If you call `provider.authorize` yourself, pass `sessionId` with the session.
+- Authorization codes last 60 seconds and are single use; presenting one twice revokes the refresh token issued from it (and, with `jwt.checkRevocation`, the access tokens that came with it). It does not end an access token issued without `offline_access`. For a client that is not first-party, a code or refresh token is refused if the user's consent no longer covers its scopes.
+- `/oauth2/revoke` ends a refresh token and its family. Sent an access token, it answers 200 and does nothing: revoke the refresh token.
 - `/oauth2/authorize` supports `prompt` (`none`, `login`, `consent`), `max_age`, and `login_hint`.
 
 Try the machine flow:
@@ -1780,6 +1784,7 @@ export const devKms = (secret: string): KeyManagementProvider => localKms(secret
 - [ ] The app is served over HTTPS only, with HSTS at your proxy. Cookies are `Secure` and `__Host-` prefixed unless `NODE_ENV` is `development` or `test` (or `cookie.secure: false`). Do not set `cookie.domain` unless you must share a session across subdomains.
 - [ ] Session cookies are `HttpOnly` and `SameSite=Lax` (use `cookie: { sameSite: "strict" }` if your flows allow it).
 - [ ] CSRF: state-changing requests with a cookie session must carry an `Origin` that is your own origin or one in `allowedOrigins`; Bearer-authenticated requests are exempt, and requests with no `Origin` header (curl, server-to-server) pass. Browsers always send `Origin` on cross-site POSTs, so this plus `SameSite=Lax` is defence in depth. For high-risk forms add your own CSRF token (`examples/auth-server/src/http.ts` has a double-submit implementation). `requireAuth` applies the same check to your own routes.
+- [ ] Decide how fast a sign-out must bite. By default an access token works until it expires (`jwt.accessTokenTtlSeconds`, 15 minutes) and OAuth clients keep their refresh tokens; `jwt.checkRevocation` ([1.2](#12-create-the-authloom-instance)) and the provider's `revokeOnSignOut` ([2.3](#23-tokens)) close both.
 - [ ] Cross-origin SPAs: add the frontend origin to `allowedOrigins`, set your own CORS policy (authloom does not set CORS headers except on OIDC token, userinfo, JWKS and discovery endpoints), and fetch with `credentials: "include"`.
 
 **Rate limiting and proxies**
@@ -1869,6 +1874,7 @@ Use it with `createAuthloom({ ..., rateLimit: { limiter: redisRateLimiter(redis)
 **Migrations and backups**
 
 - [ ] Run `adapter.migrate?.()` (or `runMigrations`, or the SQL in `migrations/`) as a deploy step before the new version starts. Migrations are additive (`IF NOT EXISTS`), take an advisory lock on Postgres, and require Postgres 15+. Read the changelog between versions before upgrading.
+- [ ] authloom deletes nothing on a timer. Run `adapter.deleteExpiredSessions(new Date())` regularly (a daily job is enough): expired sessions are never accepted, but they pile up, and `jwt.checkRevocation` and `revokeOnSignOut` read all of a user's sessions.
 - [ ] Back up the database on a schedule and **test a restore**. Back up `AUTHLOOM_SECRET` and the JWT keys separately, with different access.
 - [ ] After restoring an old backup, sessions and refresh tokens created since then are gone (users sign in again) and tokens used since then can be replayed once. Rotate the signing key and call `signOutEverywhere` for affected users if the backup came from a compromise.
 - [ ] SQLite: take consistent backups (`sqlite3 db ".backup file"` or `VACUUM INTO`), not a plain file copy of a live database.
@@ -1984,7 +1990,7 @@ Errors are `AuthloomError`s with a `code` (see `src/errors.ts`) and an HTTP stat
 | Error | Usual cause |
 | --- | --- |
 | `invalid_client` (401) | Wrong client id or secret, or a client authenticating with a different method from the one it was registered with (a client registered `client_secret_basic` that posts its secret, or the reverse). |
-| `invalid_grant` (400) | Authorization code expired (60 seconds) or already used, `redirect_uri` differs from the authorize request, PKCE verifier mismatch, or a reused or revoked refresh token. |
+| `invalid_grant` (400) | Authorization code expired (60 seconds) or already used, `redirect_uri` differs from the authorize request, PKCE verifier mismatch, consent withdrawn since, or a reused or revoked refresh token. |
 | `invalid_request` (400) | A missing parameter. At `/oauth2/authorize`, a `redirect_uri` that is not registered shows an error page and never redirects. |
 | `invalid_scope` (400) | The client asked for a scope it is not registered for, or one the provider does not offer. Add it to `extraScopes` first and then to the client. |
 | `unauthorized_client` (400) | The client does not have this grant type. |

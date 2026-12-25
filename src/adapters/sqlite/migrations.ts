@@ -317,6 +317,10 @@ ALTER TABLE ${t("refresh_tokens")} ADD COLUMN family_created_at INTEGER;
 ALTER TABLE ${t("refresh_tokens")} ADD COLUMN session_id TEXT;
 `,
   },
+  {
+    id: "0008_authorization_code_session",
+    sql: (t) => `ALTER TABLE ${t("authorization_codes")} ADD COLUMN session_id TEXT;`,
+  },
 ];
 
 /**

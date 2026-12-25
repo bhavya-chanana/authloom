@@ -10,11 +10,11 @@ type KeyAlg = NonNullable<JwtSigningKey["alg"]>;
 const KEY_ALGS: readonly string[] = ["ES256", "EdDSA", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "RS256"];
 
 export interface JwtService {
-  /** `opts.issuer` overrides the configured issuer (per-tenant issuers); `tid` and `amr` become claims. */
+  /** `opts.issuer` overrides the configured issuer (per-tenant issuers); `tid`, `amr` and `refreshTokenHash` (as `al_rt`) become claims. */
   sign(
     sub: string,
     extraClaims?: Record<string, unknown>,
-    opts?: { issuer?: string; tid?: string; amr?: AuthMethod[] },
+    opts?: { issuer?: string; tid?: string; amr?: AuthMethod[]; refreshTokenHash?: string },
   ): Promise<{ token: string; expiresIn: number }>;
   verify(token: string, opts?: { audience?: string | string[]; issuer?: string }): Promise<AccessTokenClaims>;
   getJwks(): Promise<{ keys: Record<string, unknown>[] }>;
@@ -36,7 +36,8 @@ export interface JwtService {
 }
 
 // azp, nonce and at_hash mark OIDC ID tokens (see authloom/resource), so first-party access tokens never carry them.
-const RESERVED = new Set(["iss", "aud", "sub", "iat", "exp", "jti", "nbf", "tid", "amr", "azp", "nonce", "at_hash", "client_id"]);
+// al_rt, al_sid and al_con say which refresh token, session and consent back a token (jwt.checkRevocation), so callers never set them.
+const RESERVED = new Set(["iss", "aud", "sub", "iat", "exp", "jti", "nbf", "tid", "amr", "azp", "nonce", "at_hash", "client_id", "al_rt", "al_sid", "al_con"]);
 
 export function generateKeyPairPem(alg: "ES256" | "EdDSA" | "ML-DSA-44" | "ML-DSA-65" | "ML-DSA-87" = "ES256"): { privateKeyPem: string; publicKeyPem: string } {
   const opts = { privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } } as const;
@@ -202,6 +203,7 @@ export async function createJwtService(cfg: JwtConfig, now: () => Date): Promise
       for (const [k, v] of Object.entries(extraClaims)) if (!RESERVED.has(k)) claims[k] = v;
       if (opts.tid !== undefined) claims.tid = opts.tid;
       if (opts.amr !== undefined) claims.amr = opts.amr;
+      if (opts.refreshTokenHash !== undefined) claims.al_rt = opts.refreshTokenHash;
       const iat = Math.floor(now().getTime() / 1000);
       const token = await new SignJWT(claims)
         .setProtectedHeader({ alg, kid, typ: "JWT" })

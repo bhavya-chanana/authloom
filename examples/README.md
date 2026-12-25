@@ -71,6 +71,8 @@ Auth server (`examples/auth-server`):
 | `AUDIENCE` | `sample-api` | Audience of access tokens. |
 | `COMPANY_NAME` | `Acme Accounts` | Shown on the pages. |
 | `TRUST_PROXY` | unset | Passed to Express `trust proxy`. |
+| `CHECK_REVOCATION` | `0` | `1` sets `jwt.checkRevocation`: userinfo and introspection refuse an access token once its refresh token is revoked or its session has ended. |
+| `REVOKE_ON_SIGN_OUT` | `0` | `1` sets the provider's `revokeOnSignOut`: signing out ends the refresh tokens of every app that session signed in to. Signing in again signs the earlier session out here, so an app that asks for `prompt=login` ends the other apps' tokens from it too. Deploy this version to every instance before you turn either on. |
 | `MAIL_FROM` | unset | Sender of invitation and confirmation emails; required with a transport. |
 | `SMTP_URL` | unset | `smtp://user:pass@host:587` (STARTTLS) or `smtps://...:465`. Amazon SES: its SMTP interface, `email-smtp.<region>.amazonaws.com:587` with SES SMTP credentials. |
 | `RESEND_API_KEY` | unset | Sends through Resend's HTTP API instead. Set this or `SMTP_URL`, not both. Without either, links go to the outbox (below); `NODE_ENV=production` refuses to start without one. |

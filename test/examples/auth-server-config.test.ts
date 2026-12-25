@@ -26,6 +26,19 @@ describe("auth-server config", () => {
     expect(loadConfig({ ...keys, JWT_ALG: "ML-DSA-65" }).jwtAlg).toBe("ML-DSA-65");
     expect(() => loadConfig({ ...keys, JWT_ALG: "none" })).toThrow(/JWT_ALG/);
   });
+
+  it("CHECK_REVOCATION and REVOKE_ON_SIGN_OUT are off unless 1", () => {
+    const flags = (env: Record<string, string>) => {
+      const c = loadConfig({ DATABASE: "memory", ...env });
+      return [c.checkRevocation, c.revokeOnSignOut];
+    };
+    expect(flags({})).toEqual([false, false]);
+    expect(flags({ CHECK_REVOCATION: "", REVOKE_ON_SIGN_OUT: "0" })).toEqual([false, false]);
+    expect(flags({ CHECK_REVOCATION: "1" })).toEqual([true, false]);
+    expect(flags({ REVOKE_ON_SIGN_OUT: "1" })).toEqual([false, true]);
+    expect(() => flags({ CHECK_REVOCATION: "true" })).toThrow(/CHECK_REVOCATION must be 1 or 0/);
+    expect(() => flags({ REVOKE_ON_SIGN_OUT: "yes" })).toThrow(/REVOKE_ON_SIGN_OUT must be 1 or 0/);
+  });
 });
 
 describe("seed guard", () => {
