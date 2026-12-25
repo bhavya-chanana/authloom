@@ -89,7 +89,7 @@ export interface ProviderSessionInfo {
   authTime: Date;
   amr: AuthMethod[];
   /**
-   * session.id. The framework adapters always set it. `revokeOnSignOut` requires it; with `jwt.checkRevocation`, userinfo
+   * session.id. The framework adapters always set it. `revokeOnSignOut` requires it; unless `jwt.checkRevocation` is false, userinfo
    * and introspection refuse access tokens of a sign-in without it, unless a refresh token was issued too.
    */
   sessionId?: string;

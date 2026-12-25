@@ -76,9 +76,11 @@ describe("userinfo", () => {
     await h.auth.disableUser(user.id);
     await bad(h.provider.userinfo(bearer(body.access_token)));
     await h.auth.enableUser(user.id);
-    expect((await h.provider.userinfo(bearer(body.access_token))).status).toBe(200);
+    await bad(h.provider.userinfo(bearer(body.access_token))); // disabling revoked it for good
+    const other = await login(c, "openid", "other@example.com");
+    expect((await h.provider.userinfo(bearer(other.body.access_token))).status).toBe(200);
     await h.provider.clients.delete(c.client.id);
-    await bad(h.provider.userinfo(bearer(body.access_token)));
+    await bad(h.provider.userinfo(bearer(other.body.access_token)));
   });
   it("requires the openid scope (403 insufficient_scope) and rejects expired tokens", async () => {
     const c = await confidential();
@@ -106,8 +108,8 @@ describe("revocation", () => {
     for (const token of ["unknown-token", body.access_token, "a.b.c"]) {
       expect((await h.provider.revoke(form({ token }, basic(c.client.id, c.secret!)))).status).toBe(200);
     }
-    // Access tokens remain valid (stateless JWTs).
-    expect((await h.provider.userinfo(bearer(body.access_token))).status).toBe(200);
+    // The access tokens issued with that family end too (jwt.checkRevocation).
+    expect((await h.provider.userinfo(bearer(body.access_token))).status).toBe(401);
   });
   it("requires client authentication and ignores other clients' tokens", async () => {
     const a = await confidential();

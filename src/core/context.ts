@@ -143,6 +143,10 @@ export function createInternals(config: AuthloomConfig): AuthloomInternals {
   if (config.mfa?.unboundSecrets !== undefined && !["accept", "reject"].includes(config.mfa.unboundSecrets)) {
     throw new AuthloomError("CONFIG_ERROR", 'mfa.unboundSecrets must be "accept" or "reject"');
   }
+  if (config.jwt?.checkRevocation !== undefined && typeof config.jwt.checkRevocation !== "boolean") {
+    // An empty or zero value, say from the environment, must not read as off.
+    throw new AuthloomError("CONFIG_ERROR", "jwt.checkRevocation must be true or false");
+  }
   const firstSessionTtl = Math.min(sessionTtl, sessionAbsoluteTtl(config));
   const pendingTtl = config.mfa?.pendingTtlSeconds ?? 300;
 

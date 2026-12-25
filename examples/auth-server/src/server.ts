@@ -1,5 +1,6 @@
 import { createApp } from "./app.js";
 import { bindTotpSecrets } from "./bind-totp.js";
+import { cleanUpDaily } from "./cleanup.js";
 import { loadConfig } from "./config.js";
 import { createServices } from "./services.js";
 
@@ -17,6 +18,7 @@ if (command === "bind-totp-secrets") {
 } else {
   const services = await createServices(config);
   const app = createApp(config, services);
+  const stopCleanUp = cleanUpDaily(services.auth);
 
   const server = app.listen(config.port, () => {
     console.log(`[auth-server] ${config.company} listening on port ${config.port}`);
@@ -24,6 +26,9 @@ if (command === "bind-totp-secrets") {
   });
 
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
-    process.on(signal, () => server.close(() => void services.close().finally(() => process.exit(0))));
+    process.on(signal, () => {
+      stopCleanUp();
+      server.close(() => void services.close().finally(() => process.exit(0)));
+    });
   }
 }

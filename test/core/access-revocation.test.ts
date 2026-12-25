@@ -48,8 +48,8 @@ const causes: Array<[string, (s: S, x: In) => Promise<unknown>]> = [
 ];
 
 describe("jwt.checkRevocation: first-party access tokens", () => {
-  it.each(causes)("%s ends an access token already issued", async (_n, end) => {
-    const s = mk(true);
+  it.each(causes)("by default, %s ends an access token already issued", async (_n, end) => {
+    const s = mk();
     const x = await signedIn(s);
     expect((await s.auth.verifyAccessToken(x.tokens.accessToken)).sub).toBe(x.user.id);
     await end(s, x);
@@ -66,8 +66,8 @@ describe("jwt.checkRevocation: first-party access tokens", () => {
     expect(await code(s.auth.verifyAccessToken(x.tokens.accessToken))).toBe("INVALID_TOKEN");
     expect(await code(s.auth.verifyAccessToken(next.accessToken))).toBe("INVALID_TOKEN");
   });
-  it.each(causes)("off by default: after %s the token is accepted until it expires", async (_n, end) => {
-    const s = mk();
+  it.each(causes)("turned off: after %s the token is accepted until it expires", async (_n, end) => {
+    const s = mk(false);
     const x = await signedIn(s);
     await end(s, x);
     expect(await code(s.auth.verifyAccessToken(x.tokens.accessToken))).toBe("ok");
@@ -83,7 +83,7 @@ describe("jwt.checkRevocation: first-party access tokens", () => {
     expect(await code(s.auth.verifyAccessToken(t.accessToken))).toBe("ok");
   });
   it("can be switched per call, both ways", async () => {
-    const off = mk();
+    const off = mk(false);
     const a = await signedIn(off);
     await off.auth.signOut(a.sessionToken);
     expect(await code(off.auth.verifyAccessToken(a.tokens.accessToken, { checkRevocation: true }))).toBe("INVALID_TOKEN");
@@ -152,8 +152,19 @@ describe("jwt.checkRevocation: first-party access tokens", () => {
     expect(await hasLiveSession(getInternals(s.auth), x.user.id, (row) => seen.push(row.id) < 0)).toBe(false);
     expect(seen).toEqual([x.session.id]);
   });
-  it("does not touch the database when off", async () => {
+  it("a value that is not a boolean is refused, never read as off", async () => {
+    for (const bad of ["", 0, Number.NaN, "false", null]) {
+      expect(() => mk(bad as unknown as boolean)).toThrow(/jwt\.checkRevocation must be true or false/);
+    }
     const s = mk();
+    const x = await signedIn(s);
+    await s.auth.signOut(x.sessionToken);
+    for (const bad of ["", 0, Number.NaN, null, undefined]) {
+      expect(await code(s.auth.verifyAccessToken(x.tokens.accessToken, { checkRevocation: bad as unknown as boolean }))).toBe("INVALID_TOKEN");
+    }
+  });
+  it("does not touch the database when off", async () => {
+    const s = mk(false);
     const x = await signedIn(s);
     s.adapter.getRefreshTokenByHash = () => Promise.reject(new Error("no reads expected"));
     s.adapter.getUserById = () => Promise.reject(new Error("no reads expected"));

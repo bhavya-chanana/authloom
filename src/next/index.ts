@@ -42,7 +42,7 @@ import type { ApiKeyIdentity, CoreOptions, HttpRequest, HttpResult, Identity } f
 import { bearerToken } from "../http/cookies.js";
 import { HttpError } from "../http/errors.js";
 import type { ErrorResponse } from "../http/errors.js";
-import { AuthloomError } from "../errors.js";
+import { AuthloomError, isAuthloomError } from "../errors.js";
 import type { OAuth } from "../oauth/types.js";
 import type { PublicUser, Session } from "../types.js";
 import { createScimHandler } from "../scim/index.js";
@@ -257,8 +257,9 @@ export function authloomNext(auth: Authloom, options: AuthloomNextOptions): Auth
       try {
         const claims: AccessTokenClaims = await core.authFor(i.tenantId).verifyAccessToken(bt);
         return { userId: claims.sub, claims };
-      } catch {
-        return null;
+      } catch (e) {
+        if (isAuthloomError(e)) return null;
+        throw e; // the database failed: not the same as "signed out"
       }
     }
     const s = await getSession(input);

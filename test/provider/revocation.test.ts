@@ -8,7 +8,7 @@ import { authorizeUrl, basic, code, form, getCode, ISS, newClient, pkce, PW, q, 
 
 const jwt = { issuer: ISS, audience: "api", privateKeyPem: generateKeyPairPem().privateKeyPem };
 
-async function world(checkRevocation: boolean, opts: Partial<ProviderOptions> = {}, client: Parameters<typeof newClient>[1] = {}) {
+async function world(checkRevocation: boolean | undefined, opts: Partial<ProviderOptions> = {}, client: Parameters<typeof newClient>[1] = {}) {
   const h = setup({ jwt: { ...jwt, checkRevocation }, rateLimit: { limiter: false } }, { extraScopes: ["api:read"], ...opts });
   const c = await newClient(h, { scopes: ["openid", "email", "offline_access", "api:read"], grantTypes: ["authorization_code", "refresh_token", "client_credentials"], ...client });
   const who = await signedUp(h);
@@ -51,7 +51,7 @@ const grant = (w: W, scope: string) => {
 };
 
 /** A client that is not first-party, with the user's consent already given. */
-async function consented(check: boolean, opts: Partial<ProviderOptions> = {}) {
+async function consented(check: boolean | undefined, opts: Partial<ProviderOptions> = {}) {
   const w = await world(check, opts, { firstParty: false });
   await grant(w, OFFLINE);
   return w;
@@ -66,11 +66,34 @@ describe("jwt.checkRevocation: provider access tokens at userinfo and introspect
     await end(w);
     expect(await w.works(t.access_token)).toEqual(NO);
   });
-  it.each(ends.flatMap(([n, end]) => [ONLINE, OFFLINE].map((scope) => [n, scope, end] as const)))("off by default: %s leaves a token with scope %s", async (_n, scope, end) => {
+  it.each(ends.flatMap(([n, end]) => [ONLINE, OFFLINE].map((scope) => [n, scope, end] as const)))("turned off: %s leaves a token with scope %s", async (_n, scope, end) => {
     const w = await consented(false);
     const t = await w.login(scope);
     await end(w);
     expect(await w.works(t.access_token)).toEqual(YES);
+  });
+  it.each([ONLINE, OFFLINE])("turned off, a disabled user is still refused (scope %s)", async (scope) => {
+    const w = await consented(false);
+    const t = await w.login(scope);
+    await w.h.auth.disableUser(w.who.user.id);
+    expect(await w.works(t.access_token)).toEqual(NO);
+  });
+  it.each([ONLINE, OFFLINE])("a database failure is an error, not an invalid token (scope %s)", async (scope) => {
+    const w = await consented(undefined);
+    const t = await w.login(scope);
+    const down = () => Promise.reject(new Error("db down"));
+    w.h.adapter.listSessionsByUser = down;
+    w.h.adapter.getRefreshTokenByHash = down;
+    await expect(w.h.provider.userinfo({ params: {}, authorization: `Bearer ${t.access_token}` })).rejects.toThrow("db down");
+    await expect(w.h.provider.introspect(form({ token: t.access_token }, w.auth))).rejects.toThrow("db down");
+    expect((await w.h.provider.userinfo({ params: {}, authorization: "Bearer junk" })).status).toBe(401);
+  });
+  it.each([ONLINE, OFFLINE])("is on by default (scope %s)", async (scope) => {
+    const w = await consented(undefined);
+    const t = await w.login(scope);
+    expect(await w.works(t.access_token)).toEqual(YES);
+    await w.h.auth.signOutEverywhere(w.who.user.id);
+    expect(await w.works(t.access_token)).toEqual(NO);
   });
   it("signOut ends the token of a client without offline_access, for that session only", async () => {
     const w = await world(true);
