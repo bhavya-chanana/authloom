@@ -5,7 +5,7 @@ import type { AuthloomTenant, PublicUser, Session, SignInResult } from "authloom
 import { authloomExpress, authloomScimExpress } from "authloom/express";
 import type { ProviderTenant } from "authloom/provider";
 import { DEFAULT_TENANT, type Config } from "./config.js";
-import { clearCookie, csrf as makeCsrf, parseCookies, safeReturnTo, sameOriginPosts, securityHeaders, signedValue, strings } from "./http.js";
+import { clearCookie, csrf as makeCsrf, logRejected, parseCookies, safeReturnTo, sameOriginPosts, securityHeaders, signedValue, strings } from "./http.js";
 import type { Services } from "./services.js";
 import * as v from "./views.js";
 import * as o from "./views-org.js";
@@ -294,6 +294,7 @@ export function createApp(config: Config, { auth, provider }: Services): express
     clearCookie(res, ssoCookie, secureCookies);
     try {
       if (!data || data.tid !== sc.id || data.connectionId !== connectionId || typeof data.exp !== "number" || data.exp < Date.now() || !data.state || typeof data.state !== "object") {
+        logRejected(req, 400, data ? "sso state expired or for another sign-in" : "sso state cookie missing or invalid");
         return html(res, 400, o.orgSignInPage({ ...formCtx(req, res, null), error: "That sign-in expired. Start again." }));
       }
       const returnTo = safeReturnTo(data.returnTo);
@@ -303,6 +304,7 @@ export function createApp(config: Config, { auth, provider }: Services): express
       if (r.mfaRequired) return html(res, 200, v.totpPage({ ...formCtx(req, res, returnTo), mfaToken: r.mfaToken }));
       await finishSignIn(req, res, r, returnTo);
     } catch (e) {
+      if (isAuthloomError(e) && e.status < 500) logRejected(req, e.status, `sso callback refused: ${e.code}`); // messageOf logs the rest
       html(res, statusOf(e), o.orgSignInPage({ ...formCtx(req, res, null), error: messageOf(e) }));
     }
   });

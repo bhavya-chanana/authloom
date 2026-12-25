@@ -7,6 +7,7 @@ import type { Authloom } from "../../src/index.js";
 const load = (file: string) => import(/* @vite-ignore */ new URL(`../../examples/auth-server/src/${file}.ts`, import.meta.url).href);
 
 interface Booted {
+  app: Express;
   auth: Authloom;
   browser: ReturnType<typeof request.agent>;
   /** Submits a form with the CSRF token of the page it is on. */
@@ -24,10 +25,11 @@ export async function bootAuthServer(): Promise<Booted> {
     dns: { resolveTxt: (name: string) => Promise.resolve(txt[name] ?? []) },
     hooks: { sendInvitation: capture("invitation"), sendVerificationEmail: capture("verification"), sendPasswordResetEmail: capture("password-reset") },
   })) as { auth: Authloom };
-  const browser = request.agent(createApp(loadConfig({ DATABASE: "memory", ISSUER: "http://127.0.0.1:4000" }), services) as Express);
+  const app = createApp(loadConfig({ DATABASE: "memory", ISSUER: "http://127.0.0.1:4000" }), services) as Express;
+  const browser = request.agent(app);
   const submit: Booted["submit"] = async (page, action, fields) => {
     const html = (await browser.get(page)).text;
     return browser.post(action).type("form").send({ _csrf: /name="_csrf" value="([^"]+)"/.exec(html)![1]!, ...fields });
   };
-  return { auth: services.auth, browser, submit, mails, txt };
+  return { app, auth: services.auth, browser, submit, mails, txt };
 }

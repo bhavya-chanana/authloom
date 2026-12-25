@@ -51,7 +51,7 @@ Notes: the auth server has one session cookie, so a browser signed in to one org
 npm run e2e        # from the repo root (run `npm ci` in examples/e2e, examples/auth-server, examples/b2c-next and examples/b2b-express first)
 ```
 
-It builds the Next app (`next build && next start`) and starts both servers on free ports, so the first run takes a minute. Servers are always stopped afterwards. Set `E2E_VERBOSE=1` to see their logs. This suite is not part of the root `npm test`.
+It builds the Next app (`next build && next start`) and starts both servers on free ports, so the first run takes a minute. Servers are always stopped afterwards. Set `E2E_VERBOSE=1` to see their logs. This suite is not part of the root `npm test`. CI runs it on every pull request.
 
 ## Configuration
 
