@@ -15,8 +15,9 @@ jobs:
           - { browser: firefox, os: ubuntu-latest }
           - { browser: chrome, os: ubuntu-latest }
           - { browser: edge, os: ubuntu-latest }
-          - { browser: safari, os: macos-latest }
-          - { browser: safari, os: macos-latest, transport: usb }
+          - { browser: safari, os: macos-latest, transport: usb, probe: probe }
+          - { browser: safari, os: macos-latest, transport: usb, uv: preferred }
+          - { browser: safari, os: macos-latest, transport: usb, uv: discouraged }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
@@ -33,4 +34,6 @@ jobs:
       - run: npm --prefix examples/notes-app ci
       - if: matrix.browser == 'safari'
         run: sudo safaridriver --enable
-      - run: cd examples/notes-app && npx tsx test/passkeys.ts ${{ matrix.browser }} ${{ matrix.transport || 'internal' }} probe
+      - run: cd examples/notes-app && npx tsx test/passkeys.ts ${{ matrix.browser }} ${{ matrix.transport || 'internal' }} ${{ matrix.probe }}
+        env:
+          PAGE_UV: ${{ matrix.uv }}

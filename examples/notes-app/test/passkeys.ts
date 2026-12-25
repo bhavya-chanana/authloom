@@ -45,7 +45,14 @@ console.log(`${session.capabilities.browserName} ${session.capabilities.browserV
 
 const EL = "element-6066-11e4-a52e-4f735466cecf";
 const find = async (css: string) => (await wd("POST", `${S}/element`, { using: "css selector", value: css }))[EL] as string;
-const click = async (css: string) => wd("POST", `${S}/element/${await find(css)}/click`);
+// Safari's virtual authenticator never answers when a page asks for user verification (see the probe). PAGE_UV asks for less in
+// the page only; authloom's server still insists on the "user verified" flag.
+const PAGE_UV = process.env.PAGE_UV;
+const click = async (css: string) => {
+  if (PAGE_UV && css.startsWith("#passkey"))
+    await js(`if (!window.plainFetch) { window.plainFetch = window.fetch; window.fetch = async (...a) => { const r = await window.plainFetch(...a); if (!/passkeys.*options/.test(a[0]) || !r.ok) return r; const j = await r.json(); (j.options.authenticatorSelection ?? j.options).userVerification = "${PAGE_UV}"; return new Response(JSON.stringify(j), { status: 200, headers: { "content-type": "application/json" } }); }; }`);
+  return wd("POST", `${S}/element/${await find(css)}/click`);
+};
 const type = async (css: string, text: string) => {
   const id = await find(css);
   for (let i = 0; i < 5; i++) {
@@ -89,9 +96,9 @@ const passkeysOf = async (email: string) => app.auth.passkeys.list((await app.au
 if (process.argv[4] === "probe") {
   const probe = createServer((_req, res) => res.writeHead(200, { "content-type": "text/html" }).end("<!doctype html><button id=go>go</button><p id=out></p>"));
   await new Promise<void>((r) => probe.listen(4590, r));
-  const id = await authenticator();
   for (const rk of ["discouraged", "required"]) {
     for (const uv of ["discouraged", "required"]) {
+      const id = await authenticator();
       const authenticatorSelection = JSON.stringify({ residentKey: rk, requireResidentKey: rk === "required", userVerification: uv });
       const allow = rk === "required" ? "[]" : '[{ type: "public-key", id: window.made }]';
       await go("http://localhost:4590/");
@@ -106,10 +113,10 @@ if (process.argv[4] === "probe") {
         console.log(`INFO probe residentKey=${rk} userVerification=${uv} ${step}: ${out || "no answer"}`);
         if (out !== "ok") break;
       }
+      await wd("DELETE", `${S}/webauthn/authenticator/${id}`);
     }
   }
   probe.close();
-  await wd("DELETE", `${S}/webauthn/authenticator/${id}`);
 }
 
 let failed = 0;
@@ -134,7 +141,8 @@ await check("add a passkey", async () => {
 await check("the same device can't be added twice", async () => {
   await click("#passkey-add");
   await until("an error", async () => String(await status()).startsWith("Error:"));
-  if ((await passkeysOf(ana)).length !== 1) throw new Error("stored twice");
+  const n = (await passkeysOf(ana)).length;
+  if (n !== 1) throw new Error(`${n} passkeys stored; message: ${await status()}`);
 });
 await check("sign in with only the passkey, twice", async () => {
   for (let i = 0; i < 2; i++) {
