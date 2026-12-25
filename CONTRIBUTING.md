@@ -61,6 +61,20 @@ Common areas: `core`, `oauth`, `provider`, `resource`, `scim`, `adapters/<name>`
 - CI must pass. A maintainer reviews every PR; security-sensitive areas (crypto, tokens, sessions, tenant isolation, OAuth) need extra scrutiny and may take longer.
 - Keep the branch up to date with `main`. Maintainers merge once review threads are resolved.
 
+## Releasing (maintainers)
+
+Versions are published from `main` by the [Release workflow](.github/workflows/release.yml), not from a laptop:
+
+1. Merge a pull request that raises `version` in `package.json` and `package-lock.json` and adds a `## <version>` section to `CHANGELOG.md`. That section becomes the GitHub release notes.
+2. When CI is green on `main`, open **Actions > Release** and press **Run workflow**. It builds the package and stages it on npm, where nobody can install it yet.
+3. Approve it on npmjs.com under **Staged Packages** with your second factor, or reject it there and cancel the run. After the approval, the workflow checks that npm serves the file it built, then makes the `v<version>` tag and the GitHub release. If you approve more than an hour later, press **Re-run failed jobs**.
+4. The version is on npm under the `next` tag (`publishConfig.tag` in `package.json`). When you are happy with it, make it the default install: `npm dist-tag add authloom@<version> latest`.
+
+The workflow holds no npm token. It relies on two settings:
+
+- **GitHub:** an environment named `npm` whose deployment branches are limited to `main`.
+- **npm:** a trusted publisher on the package for GitHub Actions, with user `bhavya-chanana`, repository `authloom`, workflow `release.yml` and environment `npm`, allowed to stage only. npm drops a new entry that has not published within 2 days, so add it on the day of a release.
+
 ## Security rules for code
 
 These come up in almost every review:

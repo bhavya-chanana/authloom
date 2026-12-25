@@ -1,6 +1,8 @@
 # authloom
 
 [![CI](https://github.com/bhavya-chanana/authloom/actions/workflows/ci.yml/badge.svg)](https://github.com/bhavya-chanana/authloom/actions/workflows/ci.yml)
+[![npm version](https://img.shields.io/npm/v/authloom.svg)](https://www.npmjs.com/package/authloom)
+[![Latest release](https://img.shields.io/github/v/release/bhavya-chanana/authloom.svg)](https://github.com/bhavya-chanana/authloom/releases)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 Self-hosted authentication and authorization for Node.js. Use it for in-house auth inside one app, or run it as the OAuth 2.1 / OpenID Connect provider your other apps sign in through.
@@ -16,17 +18,17 @@ Self-hosted authentication and authorization for Node.js. Use it for in-house au
 - Frameworks: Express, Next.js App Router (any Fetch API runtime)
 - API security: resource server for verifying access tokens in any API, signing key rotation, secret rotation with optional KMS envelope encryption
 
-> Status: pre-release (0.x), published to npm under the `next` tag. See [docs/SPEC.md](docs/SPEC.md) for the spec and roadmap.
+> Status: pre-release (0.x), published to npm. See [docs/SPEC.md](docs/SPEC.md) for the spec and roadmap.
 
 **New here? Start with the [onboarding guide](docs/onboarding.md):** choose a mode (embedded, central login service, B2B), follow a runnable path, then use the production checklist and troubleshooting tables.
 
 ## Install
 
 ```bash
-npm install authloom@next pg   # or: npm install authloom@next mongodb
+npm install authloom pg   # or: npm install authloom mongodb
 ```
 
-Requires Node.js 20+ or Bun 1.5+. Post-quantum ML-DSA signing needs Node.js 24.7+ or Bun 1.5+. authloom is pre-release: versions below 1.0 are published under the `next` tag and may change between minor versions. Upgrading from 0.8.0 needs a few steps: see the [changelog](CHANGELOG.md).
+Requires Node.js 20+ or Bun 1.5+. Post-quantum ML-DSA signing needs Node.js 24.7+ or Bun 1.5+. authloom is pre-release: versions below 1.0 may change between minor versions. A new version is published under the `next` tag first and becomes the default install (`latest`) later. Upgrading from 0.8.0 needs a few steps: see the [changelog](CHANGELOG.md).
 
 ## Core
 
