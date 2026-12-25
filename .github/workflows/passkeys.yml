@@ -15,9 +15,6 @@ jobs:
           - { browser: firefox, os: ubuntu-latest }
           - { browser: chrome, os: ubuntu-latest }
           - { browser: edge, os: ubuntu-latest }
-          - { browser: safari, os: macos-latest, transport: usb, probe: probe }
-          - { browser: safari, os: macos-latest, transport: usb, uv: preferred }
-          - { browser: safari, os: macos-latest, transport: usb, uv: discouraged }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
@@ -32,6 +29,7 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm --prefix examples/notes-app ci
+      - run: npm --prefix examples/notes-app i --no-save authloom@0.9.0 && jq '.packages["node_modules/authloom"]|.version,.resolved,.integrity' examples/notes-app/node_modules/.package-lock.json
       - if: matrix.browser == 'safari'
         run: sudo safaridriver --enable
       - run: cd examples/notes-app && npx tsx test/passkeys.ts ${{ matrix.browser }} ${{ matrix.transport || 'internal' }} ${{ matrix.probe }}

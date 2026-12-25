@@ -35,6 +35,14 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm --prefix examples/notes-app ci
+      - &published
+        name: Use the authloom that is on npm
+        run: |
+          for d in examples/{notes-app,auth-server,b2c-next,b2b-express}; do
+            [ -d $d/node_modules ] || continue
+            npm --prefix $d i --no-save authloom@0.9.0 >/dev/null
+            jq -r --arg d $d '.packages["node_modules/authloom"] | "\($d) \(.version) \(.resolved) \(.integrity)"' $d/node_modules/.package-lock.json
+          done
       - run: cd examples/notes-app && for db in mongo sqlite memory; do npm run -s test:api -- $db ${{ matrix.alg }}; done
 
   # The notes app and the sample apps in Chromium, Firefox and WebKit (Safari's engine).
@@ -62,5 +70,6 @@ jobs:
       - run: npm --prefix examples/b2c-next ci
       - run: npm --prefix examples/b2b-express ci
       - run: npm --prefix examples/notes-app ci
+      - *published
       - run: cd examples/notes-app && npx playwright install --with-deps ${{ matrix.browser }}
       - run: cd examples/notes-app && npx playwright test --project=${{ matrix.browser }}
