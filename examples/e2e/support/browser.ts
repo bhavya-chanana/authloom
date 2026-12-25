@@ -43,12 +43,12 @@ export class Browser {
 
   /**
    * Requests `url` and follows redirects. A POST (`form`) is sent url-encoded with an Origin header, like a
-   * browser form. `stopAt` ends the chain at a redirect target without requesting it (for redirect URIs
+   * browser form on the page `from` (without it: on a page of the target's own origin). `stopAt` ends the chain at a redirect target without requesting it (for redirect URIs
    * that no server listens on); the page returned then has status 302 and `url` set to that target.
    */
   async request(
     url: URL | string,
-    opts: { form?: Record<string, string>; headers?: Record<string, string>; stopAt?: (u: URL) => boolean } = {},
+    opts: { form?: Record<string, string>; from?: Page; headers?: Record<string, string>; stopAt?: (u: URL) => boolean } = {},
   ): Promise<Page> {
     let target = new URL(url);
     let form = opts.form;
@@ -59,7 +59,7 @@ export class Browser {
       const headers: Record<string, string> = { ...(cookies ? { cookie: cookies } : {}), ...opts.headers };
       if (form) {
         headers["content-type"] = "application/x-www-form-urlencoded";
-        headers.origin ??= target.origin;
+        headers.origin ??= opts.from ? formOrigin(opts.from, target) : target.origin;
       }
       const res = await fetch(target, { method: form ? "POST" : "GET", headers, ...(form ? { body: new URLSearchParams(form) } : {}), redirect: "manual" });
       this.store(target, res);
@@ -82,8 +82,19 @@ export class Browser {
 
   /** Submits the first <form method="post"> on `page`: its hidden fields, plus `fields` (inputs and the pressed button). */
   submit(page: Page, fields: Record<string, string> = {}, opts: { stopAt?: (u: URL) => boolean } = {}): Promise<Page> {
-    return this.request(new URL(formAction(page), page.url), { form: { ...hiddenFields(page.text), ...fields }, ...opts });
+    return this.request(new URL(formAction(page), page.url), { form: { ...hiddenFields(page.text), ...fields }, from: page, ...opts });
   }
+}
+
+/**
+ * The Origin header a browser sends when a form on `page` is posted to `target`. The page's referrer policy decides:
+ * see "Effect on the Origin header" in MDN's Referrer-Policy page.
+ */
+function formOrigin(page: Page, target: URL): string {
+  const policy = page.headers.get("referrer-policy")?.split(",").pop()!.trim().toLowerCase();
+  if (policy === "no-referrer") return "null";
+  if (policy === "same-origin" && page.url.origin !== target.origin) return "null";
+  return page.url.origin;
 }
 
 /** The POST form whose action ends with `actionSuffix` on a page that has several (the admin console's). */
@@ -92,7 +103,7 @@ export function submitForm(b: Browser, page: Page, actionSuffix: string, fields:
     const attrs = m[1]!;
     const action = unescapeHtml(/action="([^"]*)"/.exec(attrs)?.[1] ?? "");
     if (/method="post"/i.test(attrs) && action.split("?")[0]!.endsWith(actionSuffix)) {
-      return b.request(new URL(action, page.url), { form: { ...hiddenFields(m[2]!), ...fields } });
+      return b.request(new URL(action, page.url), { form: { ...hiddenFields(m[2]!), ...fields }, from: page });
     }
   }
   throw new Error(`No POST form ending in ${actionSuffix} on ${page.url}`);

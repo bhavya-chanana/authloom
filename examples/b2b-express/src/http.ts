@@ -17,11 +17,15 @@ export function parseCookies(header: string | undefined): Record<string, string>
   return out;
 }
 
-/** Headers for every response. The CSP has no form-action because browsers apply it to the redirect after a POST. */
+/**
+ * Headers for every response. The CSP has no form-action because browsers apply it to the redirect after a POST.
+ * Referrer policy: not "no-referrer", because under it browsers send `Origin: null` with form posts, even to our own
+ * origin, and sameOriginPosts() rightly refuses that.
+ */
 export function securityHeaders(_req: Request, res: Response, next: NextFunction): void {
   res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'");
   res.setHeader("X-Content-Type-Options", "nosniff");
-  res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("Referrer-Policy", "same-origin");
   res.setHeader("Cache-Control", "no-store");
   next();
 }
