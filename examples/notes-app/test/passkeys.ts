@@ -7,8 +7,10 @@ const browser = process.argv[2] as "firefox" | "safari" | "chrome" | "edge";
 const PORT = 4500;
 const PW = "violet kettle marble 42";
 const headless = { args: ["--headless=new", "--no-sandbox"] };
+// Firefox asks every kind of authenticator at once and waits for a USB key: leave it only the virtual one, as Mozilla's own tests do.
+const SOFT_TOKEN = { "security.webauth.webauthn_enable_softtoken": true, "security.webauth.webauthn_enable_usbtoken": false };
 const DRIVERS = {
-  firefox: { cmd: [`${process.env.GECKOWEBDRIVER ?? "/usr/local/share/gecko_driver"}/geckodriver`, "--port"], caps: { browserName: "firefox", "moz:firefoxOptions": { args: ["-headless"] } } },
+  firefox: { cmd: [`${process.env.GECKOWEBDRIVER ?? "/usr/local/share/gecko_driver"}/geckodriver`, "--port"], caps: { browserName: "firefox", "moz:firefoxOptions": { args: ["-headless"], prefs: SOFT_TOKEN } } },
   safari: { cmd: ["safaridriver", "-p"], caps: { browserName: "safari" } },
   chrome: { cmd: [`${process.env.CHROMEWEBDRIVER}/chromedriver`, "--port"], caps: { browserName: "chrome", "goog:chromeOptions": headless } },
   edge: { cmd: [`${process.env.EDGEWEBDRIVER}/msedgedriver`, "--port"], caps: { browserName: "MicrosoftEdge", "ms:edgeOptions": headless } },
