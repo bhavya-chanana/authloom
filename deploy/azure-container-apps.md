@@ -179,11 +179,12 @@ az acr build -r $ACR -t authloom:2 .
 az containerapp update -g $RG -n $APP --image $ACR.azurecr.io/authloom:2
 ```
 
-If the database ran 0.8.0, bind its TOTP secrets after the update ([what it does](../examples/README.md#binding-totp-secrets-from-080)), then refuse unbound ones. On a new database set `MFA_UNBOUND_SECRETS=reject` from the start.
+If the database ran 0.8.0, its TOTP secrets are refused until they are bound ([what that is](../examples/README.md#binding-totp-secrets-from-080)). So accept them in the same update, bind them, then remove the setting:
 
 ```sh
+az containerapp update -g $RG -n $APP --image $ACR.azurecr.io/authloom:2 --set-env-vars MFA_UNBOUND_SECRETS=accept   # instead of the update above
 az containerapp exec -g $RG -n $APP --command "node dist/server.js bind-totp-secrets"   # repeat until it lists nothing
-az containerapp update -g $RG -n $APP --set-env-vars MFA_UNBOUND_SECRETS=reject
+az containerapp update -g $RG -n $APP --remove-env-vars MFA_UNBOUND_SECRETS
 ```
 
 ## Cost (East US, Azure Retail Prices API, 2026-12-17; estimates)

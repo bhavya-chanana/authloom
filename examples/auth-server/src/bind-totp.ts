@@ -2,7 +2,7 @@ import type { Authloom, BindTotpSecretsResult } from "authloom";
 
 /**
  * `node dist/server.js bind-totp-secrets [--dry-run]`: binds the TOTP secrets authloom 0.8.0 stored to their factor.
- * With MFA_UNBOUND_SECRETS=reject it only reports. Exit code 0: nothing left to do. 2: look at the lists (1 is a crash).
+ * It writes only with MFA_UNBOUND_SECRETS=accept; otherwise it reports. Exit code 0: nothing left to do. 2: look at the lists (1 is a crash).
  */
 export async function bindTotpSecrets(auth: Authloom, args: string[]): Promise<{ result: BindTotpSecretsResult; exitCode: 0 | 2 }> {
   // A mistyped --dry-run must not write.

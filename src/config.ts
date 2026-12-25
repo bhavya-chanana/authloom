@@ -143,11 +143,12 @@ export interface JwtConfig {
   clockToleranceSeconds?: number;
   /**
    * Look every access token of a user up in the database when it is verified, so that sign-out, disable, a password reset
-   * and every other revocation end it at once instead of when it expires. Default false. Applies to `verifyAccessToken`
+   * and every other revocation end it at once instead of when it expires. Default true. Applies to `verifyAccessToken`
    * (and so `requireAuth`, `requireApiAuth`, next `getAuth`) and to the OIDC provider's userinfo and introspection.
    * `authloom/resource` verifies by signature only and is not affected. Costs indexed reads per request (the refresh token
    * issued with the access token, the user, the tenant's settings), about what a cookie session costs. Tokens issued by
-   * a version without this option are refused while it is on; clients refresh. So deploy this version everywhere before you turn it on.
+   * 0.8.0 are refused while it is on; clients refresh. For an upgrade without that, or while 0.8.0 instances still run, set
+   * false until the last access token of 0.8.0 has expired.
    */
   checkRevocation?: boolean;
 }
@@ -233,10 +234,10 @@ export interface AuthloomConfig {
     /** How long an mfaToken from sign-in stays valid. Default 5 min. */
     pendingTtlSeconds?: number;
     /**
-     * TOTP secrets written by 0.8.0 are encrypted but not bound to their factor. "accept" (default): they work and are bound
-     * after the user's next correct code. "reject": such a factor matches no code and is never rewritten; recovery codes,
-     * passkeys and the user's other factors keep working, and `mfa.factor_refused` is emitted. Switch to "reject" once
-     * `auth.bindTotpSecrets()` has nothing left to bind or report. New installs can use "reject" from the start.
+     * TOTP secrets written by 0.8.0 are encrypted but not bound to their factor. "reject" (default): such a factor matches no
+     * code and is never rewritten; recovery codes, passkeys and the user's other factors keep working, and
+     * `mfa.factor_refused` is emitted. "accept": they work and are bound after the user's next correct code. A database that
+     * ran 0.8.0 needs "accept" from the upgrade until `auth.bindTotpSecrets()` has nothing left to bind or report.
      */
     unboundSecrets?: "accept" | "reject";
   };
@@ -726,7 +727,7 @@ export interface BindTotpSecretsResult {
   bound: TotpFactorRef[];
   /**
    * Groups of factors that hold the same secret. Secrets are random, so one was copied; none of these was changed.
-   * `bound` says whether a factor already was: that one keeps working with `mfa.unboundSecrets: "reject"`.
+   * `bound` says whether a factor already was: that one keeps working without `mfa.unboundSecrets: "accept"`.
    */
   duplicates: Array<Array<TotpFactorRef & { bound: boolean }>>;
   /**
@@ -755,10 +756,10 @@ export interface Authloom extends AuthloomTenant {
   /**
    * One-off admin operation after upgrading from 0.8.0: binds the TOTP secrets 0.8.0 wrote to their factor, in every tenant.
    * Can run while users sign in. It trusts a secret found on one factor only. Repeat it until `duplicates`, `unreadable` and
-   * `skipped` are dealt with and `bound` is empty, then set `mfa.unboundSecrets: "reject"`. It queries every user one by
+   * `skipped` are dealt with and `bound` is empty, then remove `mfa.unboundSecrets: "accept"`. It queries every user one by
    * one: on a large install, run it in a separate process. Never expose it to end users.
    *
-   * `dryRun` only reads and reports. Default: false with `mfa.unboundSecrets: "accept"`, true with "reject": nothing writes
+   * `dryRun` only reads and reports. Default: false with `mfa.unboundSecrets: "accept"`, else true: after the steps above nothing writes
    * unbound values any more, so one that shows up then was put there by someone, and binding it would make it work.
    * Remove that factor and have the user enrol again.
    */

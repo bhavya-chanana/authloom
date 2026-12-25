@@ -645,7 +645,7 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
       if (p.sub !== client.id) {
         user = await loadUser(p.sub);
         if (!user) return null;
-        if (config.jwt!.checkRevocation && !(await stillStands(p, user, client, scopes))) return null;
+        if ((config.jwt!.checkRevocation ?? true) && !(await stillStands(p, user, client, scopes))) return null;
       }
       return { payload: p, client, user, scopes };
     } catch {

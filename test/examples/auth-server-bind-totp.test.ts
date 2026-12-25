@@ -14,6 +14,8 @@ const { bindTotpSecrets } = await load("bind-totp");
 const hasSqlite = !!(await import("node:sqlite").catch(() => null)); // not in Node 20
 const SECRET = "x".repeat(40);
 const env = { DATABASE: "memory", AUTHLOOM_SECRET: SECRET, AUTHLOOM_PRIVATE_KEY: "pem" };
+/** What the upgrade from 0.8.0 sets until its secrets are bound. */
+const UPGRADE = { MFA_UNBOUND_SECRETS: "accept" };
 
 /** A TOTP secret as 0.8.0 stored it: encrypted, not bound to its factor. */
 function legacy(plain = base32Encode(generateTotpSecret())): string {
@@ -37,17 +39,31 @@ async function boot(over: Record<string, string> = {}) {
 }
 
 describe("MFA_UNBOUND_SECRETS", () => {
-  it("is accept by default, passed to authloom, and anything unknown stops the start", async () => {
-    expect(loadConfig(env).mfaUnboundSecrets).toBe("accept");
+  it("is reject by default, passed to authloom, and anything unknown stops the start", async () => {
+    expect(loadConfig(env).mfaUnboundSecrets).toBe("reject");
     for (const bad of ["", "Reject", "1"]) expect(() => loadConfig({ ...env, MFA_UNBOUND_SECRETS: bad })).toThrow(/MFA_UNBOUND_SECRETS/);
-    expect((await (await boot()).auth.bindTotpSecrets()).dryRun).toBe(false);
-    expect((await (await boot({ MFA_UNBOUND_SECRETS: "reject" })).auth.bindTotpSecrets()).dryRun).toBe(true); // authloom's default with "reject"
+    expect((await (await boot()).auth.bindTotpSecrets()).dryRun).toBe(true); // authloom's default with "reject"
+    expect((await (await boot({ MFA_UNBOUND_SECRETS: "accept" })).auth.bindTotpSecrets()).dryRun).toBe(false);
+  });
+
+  it("logs a refused factor once per check, by id only", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { auth, addFactor } = await boot();
+      await addFactor("f1");
+      const userId = (await auth.adapter.getMfaFactor("f1"))!.userId;
+      warn.mockClear();
+      expect(await auth.mfa.verifyCode(userId, "123456")).toBe(false);
+      expect(warn.mock.calls).toEqual([[expect.stringMatching(/^\[auth-server\] MFA factor f1 refused \(unbound\)/)]]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 
 describe("bind-totp-secrets", () => {
   it("exits 0 only when nothing needs attention", async () => {
-    const { auth, addFactor } = await boot();
+    const { auth, addFactor } = await boot(UPGRADE);
     await addFactor("f1");
     const dry = await bindTotpSecrets(auth, ["--dry-run"]);
     expect(dry).toMatchObject({ exitCode: 2, result: { dryRun: true, bound: [{ factorId: "f1" }] } });
@@ -61,8 +77,15 @@ describe("bind-totp-secrets", () => {
     expect(await bindTotpSecrets(auth, [])).toMatchObject({ exitCode: 2, result: { unreadable: [{ factorId: "f4" }] } });
   });
 
-  it("refuses an unknown option instead of writing", async () => {
+  it("without accept it only reports, so a skipped step shows", async () => {
     const { auth, addFactor } = await boot();
+    await addFactor("f1");
+    expect(await bindTotpSecrets(auth, [])).toMatchObject({ exitCode: 2, result: { dryRun: true, bound: [{ factorId: "f1" }] } });
+    expect((await auth.adapter.getMfaFactor("f1"))!.secret).toMatch(/^v2\./);
+  });
+
+  it("refuses an unknown option instead of writing", async () => {
+    const { auth, addFactor } = await boot(UPGRADE);
     await addFactor("f1");
     await expect(bindTotpSecrets(auth, ["--dryrun"])).rejects.toThrow(/--dry-run/);
     expect((await auth.adapter.getMfaFactor("f1"))!.secret).toMatch(/^v2\./);
@@ -81,7 +104,7 @@ describe("bind-totp-secrets", () => {
 
   it.skipIf(!hasSqlite)("runs from server.ts: prints the result as JSON and exits without listening", async () => {
     const dir = mkdtempSync(join(tmpdir(), "authloom-bind-"));
-    const over = { DATABASE_URL: "", DATABASE: join(dir, "auth.db"), AUTHLOOM_PRIVATE_KEY: "pem", REDIS_URL: "redis://127.0.0.1:1", PORT: "0" };
+    const over = { DATABASE_URL: "", DATABASE: join(dir, "auth.db"), AUTHLOOM_PRIVATE_KEY: "pem", REDIS_URL: "redis://127.0.0.1:1", PORT: "0", ...UPGRADE };
     const before = await boot({ DATABASE: over.DATABASE });
     await before.addFactor("f1");
     const { argv } = process;
