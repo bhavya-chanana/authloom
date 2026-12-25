@@ -317,9 +317,11 @@ describe("Globex: verified-domain sign-up and auto-join", () => {
     expect([res.status, ((await res.json()) as { error: string }).error]).toEqual([403, "insufficient_role"]);
     expect((await api("/api/projects", token, { method: "POST", body: { name: "Nope" } })).status).toBe(403);
 
-    // Confirming keeps this browser signed in and joins the organization: the same token now works.
+    // Confirming keeps this browser signed in and joins the organization. It ends the tokens from before the address was
+    // proven (jwt.checkRevocation, on by default); a new one, issued without signing in again, works.
     expect(textOf((await ub.submit(await ub.get(outboxLink("verification", email)))).text)).toContain("Email confirmed");
-    expect((await api("/api/projects", token)).status).toBe(200);
+    expect((await api("/api/projects", token)).status).toBe(401);
+    expect((await api("/api/projects", (await tokensFor(ub, "globex")).accessToken)).status).toBe(200);
     expect(textOf((await ub.get(`${stack.app}/t/globex`)).text)).toContain(`Signed in as ${email} (member)`);
     await policy("domain");
   });
