@@ -2,6 +2,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import express from "express";
+import request from "supertest";
 import { build, type Options } from "tsup";
 import { expect, it } from "vitest";
 import config from "../tsup.config.js";
@@ -13,12 +15,11 @@ it("the CommonJS build recognises errors across its entry points", async () => {
   try {
     await build({ ...(config as Options), config: false, format: ["cjs"], dts: false, sourcemap: false, clean: false, silent: true, outDir });
     const load = createRequire(join(outDir, "x.cjs"));
-    /* eslint-disable @typescript-eslint/consistent-type-imports */
     const { createAuthloom, generateKeyPairPem, AuthloomError } = load("./index.cjs") as typeof import("../src/index.js");
     const { memoryAdapter } = load("./adapters/memory/index.cjs") as typeof import("../src/adapters/memory/index.js");
-    const { authloomNext } = load("./next/index.cjs") as typeof import("../src/next/index.js");
-    const resource = load("./resource/index.cjs") as typeof import("../src/resource/index.js");
-    /* eslint-enable @typescript-eslint/consistent-type-imports */
+    const { authloomNext, withToken } = load("./next/index.cjs") as typeof import("../src/next/index.js");
+    const { authloomExpress } = load("./express/index.cjs") as typeof import("../src/express/index.js");
+    const { createResourceServer } = load("./resource/index.cjs") as typeof import("../src/resource/index.js");
     const secret = "s".repeat(40);
     const auth = createAuthloom({
       adapter: memoryAdapter(), secret, rateLimit: { limiter: false },
@@ -31,7 +32,14 @@ it("the CommonJS build recognises errors across its entry points", async () => {
     expect(await post("/sign-in", { email: "a@b.co", password: "wrong horse battery" })).toBe(401);
     expect(await kw.getAuth({ cookies: null, authorization: "Bearer junk" })).toBeNull();
     await expect(auth.verifyAccessToken("junk")).rejects.toBeInstanceOf(AuthloomError);
-    expect(resource.ResourceServerError).toBeTypeOf("function");
+    const app = express();
+    const ex = authloomExpress(auth, { secret });
+    app.get("/maybe", ex.optionalAuth(), (req, res) => void res.json({ id: req.authloom?.userId ?? null }));
+    app.use(ex.errorHandler());
+    const maybe = await request(app).get("/maybe").set("authorization", "Bearer junk");
+    expect([maybe.status, maybe.body]).toEqual([200, { id: null }]);
+    const guarded = withToken(createResourceServer({ issuer: "https://auth.test", audience: "api", jwks: (await auth.getJwks()) as { keys: never[] } }), () => new Response("ok"));
+    expect((await guarded(new Request("http://app.test/", { headers: { authorization: "Bearer junk" } }), {})).status).toBe(401);
   } finally {
     rmSync(outDir, { recursive: true, force: true });
   }

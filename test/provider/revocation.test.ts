@@ -81,7 +81,9 @@ describe("jwt.checkRevocation: provider access tokens at userinfo and introspect
   it.each([ONLINE, OFFLINE])("a database failure is an error, not an invalid token (scope %s)", async (scope) => {
     const w = await consented(undefined);
     const t = await w.login(scope);
-    w.h.adapter.listSessionsByUser = w.h.adapter.getRefreshTokenByHash = () => Promise.reject(new Error("db down"));
+    const down = () => Promise.reject(new Error("db down"));
+    w.h.adapter.listSessionsByUser = down;
+    w.h.adapter.getRefreshTokenByHash = down;
     await expect(w.h.provider.userinfo({ params: {}, authorization: `Bearer ${t.access_token}` })).rejects.toThrow("db down");
     await expect(w.h.provider.introspect(form({ token: t.access_token }, w.auth))).rejects.toThrow("db down");
     expect((await w.h.provider.userinfo({ params: {}, authorization: "Bearer junk" })).status).toBe(401);
