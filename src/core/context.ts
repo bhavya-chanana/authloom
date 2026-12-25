@@ -123,6 +123,9 @@ export function createInternals(config: AuthloomConfig): AuthloomInternals {
     // NaN (say, from a missing environment variable) would make every "has it ended?" comparison false.
     if (v !== undefined && !(Number.isFinite(v) && v > 0)) throw new AuthloomError("CONFIG_ERROR", `${k}.absoluteTtlSeconds must be a positive number`);
   }
+  if (config.mfa?.unboundSecrets !== undefined && !["accept", "reject"].includes(config.mfa.unboundSecrets)) {
+    throw new AuthloomError("CONFIG_ERROR", 'mfa.unboundSecrets must be "accept" or "reject"');
+  }
   const firstSessionTtl = Math.min(sessionTtl, sessionAbsoluteTtl(config));
   const pendingTtl = config.mfa?.pendingTtlSeconds ?? 300;
 

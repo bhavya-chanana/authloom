@@ -94,6 +94,7 @@ export async function createServices(config: Config, overrides: ServiceOverrides
     },
     // The reset hook would switch the default to "reset" (wrong guesses lock the account until a reset): keep plain rate limits.
     signIn: { onMaxAttempts: "none" },
+    mfa: { unboundSecrets: config.mfaUnboundSecrets },
   });
 
   const provider = createProvider(auth, {

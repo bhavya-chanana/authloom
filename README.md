@@ -330,6 +330,8 @@ Rotate in four steps: (1) add the new key as `verify-only` and deploy, so the JW
 
 **Stored secrets (TOTP secrets, OAuth provider tokens).** `secret` accepts `[current, ...previous]`. New values are written with the first secret; values written with an older one still decrypt and are re-encrypted with the current one the next time they are written (OAuth tokens on sign-in and refresh). Drop a previous secret only after its values have been rewritten. Values written by 0.8.0 keep decrypting after an upgrade and are rewritten in the current format the same way (TOTP secrets after the user's next successful code); newly written TOTP ciphertexts are bound to their tenant, user and factor. 0.8.0 cannot read values written by a newer version: update all instances together and do not roll back to it.
 
+TOTP secrets written by 0.8.0 are encrypted but not bound until they are rewritten. After every instance is upgraded, run `await auth.bindTotpSecrets()` from an admin script: it binds them in all tenants and returns `{ dryRun, checked, bound, duplicates, unreadable, skipped }` (ids only; `{ dryRun: true }` only reports). Repeat it until the lists are empty: `duplicates` hold the same secret, so one was copied, and nothing is bound while a value is `unreadable`. Only then set `mfa: { unboundSecrets: "reject" }` to refuse anything still unbound, and run it once more as a check (with `"reject"` it is a dry run by default): remove what it lists, do not bind it. The default, `"accept"`, keeps those values working. Steps and limits: [docs/onboarding.md](docs/onboarding.md#4-security-checklist-for-production).
+
 ```ts
 createAuthloom({ adapter, secret: [process.env.SECRET_NEW!, process.env.SECRET_OLD!], jwt });
 ```
@@ -352,7 +354,7 @@ The key id is stored with each value and passed back to `unwrapKey`, so rotate t
 
 ## Deploy with Docker
 
-The `Dockerfile` at the repo root packages the OIDC login service in `examples/auth-server` (non-root, read-only file system, `GET /healthz`). It reads `DATABASE_URL` (Postgres), `REDIS_URL` (shared rate limiter) and, in production, requires `AUTHLOOM_SECRET`, `AUTHLOOM_PRIVATE_KEY` and a mail transport for invitation and verification emails: `MAIL_FROM` plus `SMTP_URL` (any SMTP server; Amazon SES through its SMTP interface) or `RESEND_API_KEY`. Outside production, mail falls back to an outbox directory.
+The `Dockerfile` at the repo root packages the OIDC login service in `examples/auth-server` (non-root, read-only file system, `GET /healthz`). It reads `DATABASE_URL` (Postgres), `REDIS_URL` (shared rate limiter) and, in production, requires `AUTHLOOM_SECRET`, `AUTHLOOM_PRIVATE_KEY` and a mail transport for invitation and verification emails: `MAIL_FROM` plus `SMTP_URL` (any SMTP server; Amazon SES through its SMTP interface) or `RESEND_API_KEY`. Outside production, mail falls back to an outbox directory. If the database ran 0.8.0, [bind its TOTP secrets](examples/README.md#binding-totp-secrets-from-080), then set `MFA_UNBOUND_SECRETS=reject`.
 
 - Any VM or a laptop: [`deploy/docker-compose.yml`](deploy/docker-compose.yml) runs Caddy (automatic HTTPS), authloom, Postgres and Redis; copy [`deploy/.env.example`](deploy/.env.example) to `deploy/.env` and fill it in. Use `AUTH_DOMAIN=localhost` for a laptop.
 - Azure Container Apps: [`deploy/azure-container-apps.md`](deploy/azure-container-apps.md), with costs.

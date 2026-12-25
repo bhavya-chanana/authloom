@@ -5,7 +5,7 @@ import { createDiscover, createDomains } from "./domains.js";
 import { createInvitations } from "./invitations.js";
 import { attachInternals, createInternals, type AuthloomInternals } from "./context.js";
 import { createMagicLinks } from "./magic-links.js";
-import { createMfa } from "./mfa.js";
+import { createBindTotpSecrets, createMfa } from "./mfa.js";
 import { createPasskeys } from "./passkeys.js";
 import { createRbac } from "./rbac.js";
 import { createSso } from "./sso.js";
@@ -66,6 +66,7 @@ export function createAuthloom(config: AuthloomConfig): Authloom {
     tenant,
     tenants: createTenants(internals),
     discover: createDiscover(internals),
+    bindTotpSecrets: createBindTotpSecrets(internals),
     async getJwks() {
       return (await internals.jwtService()).getJwks();
     },
