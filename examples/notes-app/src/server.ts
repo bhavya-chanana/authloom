@@ -7,17 +7,19 @@ import { authloomExpress } from "authloom/express";
 import { createOAuth, oidc } from "authloom/oauth";
 import { createProvider } from "authloom/provider";
 import { randomBytes } from "node:crypto";
+import { fileURLToPath } from "node:url";
 import { PAGE, SCRIPT, readerPage } from "./pages.js";
 
 /** Starts the notes app on `port` and Reader, a second app that signs in through it, on `port + 1`. */
-export async function start(opts: { port: number; mongodbUrl: string; dbName: string; alg?: "ES256" | "ML-DSA-44" | "ML-DSA-65" | "ML-DSA-87" }) {
+export async function start(opts: { port: number; mongodbUrl?: string; dbName: string; alg?: "ES256" | "ML-DSA-44" | "ML-DSA-65" | "ML-DSA-87" }) {
   const { port, alg = "ML-DSA-65" } = opts;
   const origin = `http://localhost:${port}`;
   const readerOrigin = `http://localhost:${port + 1}`;
   const mails: { kind: string; to: string; token: string }[] = []; // stands in for a mail provider
 
-  const client = await new MongoClient(opts.mongodbUrl).connect();
-  const adapter = mongodbAdapter({ client, dbName: opts.dbName });
+  // Without a MongoDB URL everything stays in memory (the Safari run has no MongoDB).
+  const client = opts.mongodbUrl ? await new MongoClient(opts.mongodbUrl).connect() : null;
+  const adapter = client ? mongodbAdapter({ client, dbName: opts.dbName }) : memoryAdapter();
   await adapter.migrate?.();
 
   const secret = randomBytes(48).toString("base64");
@@ -40,7 +42,9 @@ export async function start(opts: { port: number; mongodbUrl: string; dbName: st
   });
   const http = authloomExpress(auth, { secret, provider, cookie: { secure: false } });
 
-  const notes = client.db(opts.dbName).collection<{ by: string; text: string }>("notes");
+  const kept: { by: string; text: string }[] = [];
+  const collection = client?.db(opts.dbName).collection<{ by: string; text: string }>("notes");
+  const notesBy = async (by: string) => (collection ? await collection.find({ by }).toArray() : kept.filter((n) => n.by === by)).map((n) => n.text);
   const app = express();
   app.use((_req, res, next) => {
     res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'");
@@ -49,12 +53,15 @@ export async function start(opts: { port: number; mongodbUrl: string; dbName: st
   });
   app.get("/", (_req, res) => void res.type("html").send(PAGE));
   app.get("/app.js", (_req, res) => void res.type("js").send(SCRIPT));
+  app.get("/webauthn.js", (_req, res) => res.sendFile(fileURLToPath(new URL("../node_modules/@simplewebauthn/browser/dist/bundle/index.umd.min.js", import.meta.url))));
   app.get("/notes", http.requireAuth(), async (req, res) => {
     const by = req.authloom!.userId;
-    res.json({ notes: (await notes.find({ by }).toArray()).map((n) => n.text), canWrite: await auth.rbac.can(by, "notes:write") });
+    res.json({ notes: await notesBy(by), canWrite: await auth.rbac.can(by, "notes:write") });
   });
   app.post("/notes", http.requirePermission("notes:write"), express.json(), async (req, res) => {
-    await notes.insertOne({ by: req.authloom!.userId, text: String(req.body.text).slice(0, 500) });
+    const note = { by: req.authloom!.userId, text: String(req.body.text).slice(0, 500) };
+    if (collection) await collection.insertOne(note);
+    else kept.push(note);
     res.status(201).json({ ok: true });
   });
   app.use("/", http.router);
@@ -97,7 +104,7 @@ export async function start(opts: { port: number; mongodbUrl: string; dbName: st
         s.close();
         s.closeAllConnections();
       }
-      await client.close();
+      await client?.close();
     },
   };
 }

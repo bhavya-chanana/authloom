@@ -13,7 +13,7 @@ export const PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8">
   <form id="write"><label>New note <input name="text" required></label><button>Add</button></form>
   <p><button id="totp">Set up two-step verification</button> <button id="passkey-add">Add a passkey</button> <button id="sign-out">Sign out</button></p>
   <form id="totp-form" hidden><p>Secret: <code id="secret"></code></p><label>First code <input name="code" required></label><button>Turn on</button></form>
-</section><script src="/app.js"></script></body></html>`;
+</section><script src="/webauthn.js"></script><script src="/app.js"></script></body></html>`;
 
 /** The page's script: it talks to authloom's JSON routes with fetch. */
 export const SCRIPT = String.raw`
@@ -56,13 +56,13 @@ $("totp").onclick = act(async () => { const e = await call("/mfa/totp/enroll", {
 $("totp-form").onsubmit = act(async (e) => { const r = await call("/mfa/totp/confirm", { factorId, code: form(e).code }); $("totp-form").hidden = true; say("Two-step verification is on. Recovery code: " + r.recoveryCodes[0]); });
 $("passkey-add").onclick = act(async () => {
   const { challengeId, options } = await call("/passkeys/register/options", {});
-  const cred = await navigator.credentials.create({ publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options) });
-  await call("/passkeys/register/verify", { challengeId, response: cred.toJSON(), name: "This browser" }); say("Passkey added.");
+  const response = await SimpleWebAuthnBrowser.startRegistration({ optionsJSON: options });
+  await call("/passkeys/register/verify", { challengeId, response, name: "This browser" }); say("Passkey added.");
 });
 $("passkey-in").onclick = act(async () => {
   const { challengeId, options } = await call("/passkeys/authenticate/options", {});
-  const cred = await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options) });
-  await call("/passkeys/authenticate/verify", { challengeId, response: cred.toJSON() }); await entered();
+  const response = await SimpleWebAuthnBrowser.startAuthentication({ optionsJSON: options });
+  await call("/passkeys/authenticate/verify", { challengeId, response }); await entered();
 });
 const decide = (approved) => act(async () => { location.assign((await call("/oauth2/consent", { consentToken: q.get("consent"), approved })).redirectTo); });
 $("allow").onclick = decide(true); $("deny").onclick = decide(false);
