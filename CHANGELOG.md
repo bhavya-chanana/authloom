@@ -18,13 +18,15 @@ This release fixes findings from the December 2026 security review. Upgrade if y
 
 Expect some sign-outs: sessions that started more than 30 days ago end at once, and so do refresh tokens whose sign-in is that old. To keep them longer, set `session.absoluteTtlSeconds` and `refreshToken.absoluteTtlSeconds` before you deploy. OAuth and SSO logins in progress during the deploy fail once.
 
+Refresh tokens issued by 0.8.0 do not name their session, so signing out does not end them, even after they are refreshed. A password reset or `signOutEverywhere` does, and otherwise they end within 30 days of the upgrade (with the default lifetimes). To end them sooner, call `signOutEverywhere(userId)` for each user, who then signs in again.
+
 ### Breaking changes
 
 **Sessions and tokens**
 
 - Sessions and refresh tokens end 30 days after the sign-in, however often they are used (or after the sliding lifetime, if you set a longer one).
-- Access tokens are checked against the database, so a sign-out, password reset or disabled account ends them at once. This costs a few indexed reads per Bearer request; `jwt.checkRevocation: false` turns it off. Services that verify with `authloom/resource` still accept a token until it expires.
-- Signing out also revokes the refresh tokens that session got from `POST /token`.
+- Access tokens are checked against the database, so each one stops working as soon as the refresh token or session behind it ends, for example after a password reset or when the account is disabled. This costs a few indexed reads per Bearer request; `jwt.checkRevocation: false` turns it off. Services that verify with `authloom/resource` still accept a token until it expires.
+- Signing out also ends the refresh and access tokens that the session got from `POST /token` on 0.9.0. Tokens from `issueTokens()` without a `sessionId` are not tied to a session and survive a sign-out.
 - Confirming or removing an authenticator app, and removing a passkey, sign the user out everywhere else. The HTTP routes keep the current session. If you call `mfa.confirmTotp`, `mfa.removeFactor` or `passkeys.remove` yourself, pass `{ keepSessionId }` or the current session ends too.
 - `clockToleranceSeconds` above 300 is a `CONFIG_ERROR`, in `jwt` and in `authloom/resource`.
 
