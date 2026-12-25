@@ -59,6 +59,7 @@ services:
       AUDIENCE: ${AUDIENCE:-sample-api}
       COMPANY_NAME: ${COMPANY_NAME:-Acme Accounts}
       JWT_ALG: ${JWT_ALG:-ES256}
+      MFA_UNBOUND_SECRETS: ${MFA_UNBOUND_SECRETS:-accept}
     networks: [edge, backend]
     depends_on:
       postgres:

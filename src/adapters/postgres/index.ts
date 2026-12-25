@@ -60,7 +60,7 @@ export function postgresAdapter(opts: PostgresAdapterOptions): DatabaseAdapter {
   const insert = async <R>(text: string, params: unknown[], map: (r: Row) => R): Promise<R> =>
     map((await q(text, params)).rows[0]!);
 
-  /** Build `UPDATE ... SET` from a patch; `cols` maps patch keys to columns. Empty patch returns the current row. */
+  /** Build `UPDATE ... SET` from a patch; `cols` maps patch keys to columns. Empty patch returns the current row. `only`: a column that must still hold a value. */
   const update = async <R>(
     table: string,
     id: string,
@@ -68,6 +68,7 @@ export function postgresAdapter(opts: PostgresAdapterOptions): DatabaseAdapter {
     cols: Record<string, string>,
     map: (r: Row) => R,
     jsonKeys: string[] = [],
+    only?: [column: string, value: unknown],
   ): Promise<R | null> => {
     const sets: string[] = [];
     const params: unknown[] = [id];
@@ -78,8 +79,9 @@ export function postgresAdapter(opts: PostgresAdapterOptions): DatabaseAdapter {
       params.push(isJson ? JSON.stringify(v) : v);
       sets.push(`${col} = $${params.length}${isJson ? "::jsonb" : ""}`);
     }
-    if (sets.length === 0) return one(`SELECT * FROM ${T(table)} WHERE id = $1`, [id], map);
-    return one(`UPDATE ${T(table)} SET ${sets.join(", ")} WHERE id = $1 RETURNING *`, params, map);
+    const guard = only ? ` AND ${only[0]} = $${params.push(only[1])}` : "";
+    if (sets.length === 0) return one(`SELECT * FROM ${T(table)} WHERE id = $1${guard}`, params, map);
+    return one(`UPDATE ${T(table)} SET ${sets.join(", ")} WHERE id = $1${guard} RETURNING *`, params, map);
   };
 
   /** scope filter shared by listUserRoles / listUserPermissions. */
@@ -350,7 +352,8 @@ export function postgresAdapter(opts: PostgresAdapterOptions): DatabaseAdapter {
     getMfaFactor: (id) => one(`SELECT * FROM ${T("mfa_factors")} WHERE id = $1`, [id], mapMfaFactor),
     listMfaFactors: (userId) =>
       many(`SELECT * FROM ${T("mfa_factors")} WHERE user_id = $1 ORDER BY created_at, id`, [userId], mapMfaFactor),
-    updateMfaFactor: (id, patch) => update("mfa_factors", id, patch, { confirmedAt: "confirmed_at", label: "label", secret: "secret" }, mapMfaFactor),
+    updateMfaFactor: (id, patch, ifSecret) =>
+      update("mfa_factors", id, patch, { confirmedAt: "confirmed_at", label: "label", secret: "secret" }, mapMfaFactor, [], ifSecret === undefined ? undefined : ["secret", ifSecret]),
     advanceMfaFactorStep: (id, step) =>
       one(
         `UPDATE ${T("mfa_factors")} SET last_used_step = $2 WHERE id = $1 AND (last_used_step IS NULL OR last_used_step < $2) RETURNING *`,

@@ -104,7 +104,7 @@ export function sqliteAdapter(opts: SqliteAdapterOptions): DatabaseAdapter {
   const insert = <R>(sql: string, params: SqliteParam[], map: (r: Row) => R): R => one(sql, params, map)!;
 
   /** UPDATE ... RETURNING from a patch. An empty patch returns the current row. */
-  const update = <R>(table: string, id: string, patch: Record<string, unknown>, cols: Cols, map: (r: Row) => R): R | null => {
+  const update = <R>(table: string, id: string, patch: Record<string, unknown>, cols: Cols, map: (r: Row) => R, only?: [column: string, value: SqliteParam]): R | null => {
     const sets: string[] = [];
     const params: SqliteParam[] = [];
     for (const [key, [column, encode]] of Object.entries(cols)) {
@@ -114,8 +114,10 @@ export function sqliteAdapter(opts: SqliteAdapterOptions): DatabaseAdapter {
       sets.push(`${column} = ?`);
     }
     params.push(id);
-    if (sets.length === 0) return one(`SELECT * FROM ${T(table)} WHERE id = ?`, [id], map);
-    return one(`UPDATE ${T(table)} SET ${sets.join(", ")} WHERE id = ? RETURNING *`, params, map);
+    if (only) params.push(only[1]);
+    const where = `WHERE id = ?${only ? ` AND ${only[0]} = ?` : ""}`;
+    if (sets.length === 0) return one(`SELECT * FROM ${T(table)} ${where}`, params, map);
+    return one(`UPDATE ${T(table)} SET ${sets.join(", ")} ${where} RETURNING *`, params, map);
   };
 
   /** Runs `fn` inside a SAVEPOINT (valid whether or not the caller already has a transaction open). */
@@ -397,8 +399,8 @@ export function sqliteAdapter(opts: SqliteAdapterOptions): DatabaseAdapter {
     getMfaFactor: async (id) => one(`SELECT * FROM ${T("mfa_factors")} WHERE id = ?`, [id], mapMfaFactor),
     listMfaFactors: async (userId) =>
       many(`SELECT * FROM ${T("mfa_factors")} WHERE user_id = ? ORDER BY created_at, id`, [userId], mapMfaFactor),
-    updateMfaFactor: async (id, patch) =>
-      update("mfa_factors", id, patch, { confirmedAt: ["confirmed_at", date], label: ["label", plain], secret: ["secret", plain] }, mapMfaFactor),
+    updateMfaFactor: async (id, patch, ifSecret) =>
+      update("mfa_factors", id, patch, { confirmedAt: ["confirmed_at", date], label: ["label", plain], secret: ["secret", plain] }, mapMfaFactor, ifSecret === undefined ? undefined : ["secret", ifSecret]),
     advanceMfaFactorStep: async (id, step) =>
       one(
         `UPDATE ${T("mfa_factors")} SET last_used_step = ? WHERE id = ? AND (last_used_step IS NULL OR last_used_step < ?) RETURNING *`,

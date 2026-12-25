@@ -215,15 +215,16 @@ export function mongodbAdapter(opts: MongodbAdapterOptions): DatabaseAdapter {
     patch: Record<string, unknown>,
     keys: readonly string[],
     map: (d: Row) => R,
+    only: Filter<Doc> = {},
   ): Promise<R | null> => {
     const $set: Record<string, unknown> = {};
     for (const k of keys) {
       const v = patch[k];
       if (v !== undefined) $set[k] = copy(v);
     }
-    if (Object.keys($set).length === 0) return getOne(col, { _id: id }, map);
+    if (Object.keys($set).length === 0) return getOne(col, { ...only, _id: id }, map);
     try {
-      const d = await col.findOneAndUpdate({ _id: id }, { $set }, { returnDocument: "after" });
+      const d = await col.findOneAndUpdate({ ...only, _id: id }, { $set }, { returnDocument: "after" });
       return d ? map(d) : null;
     } catch (err) {
       return rethrow(err);
@@ -467,7 +468,7 @@ export function mongodbAdapter(opts: MongodbAdapterOptions): DatabaseAdapter {
     createMfaFactor: (f) => create(mfaFactors, mfaDoc(f), mapMfaFactor),
     getMfaFactor: (id) => getOne(mfaFactors, { _id: id }, mapMfaFactor),
     listMfaFactors: (userId) => list(mfaFactors, { userId }, mapMfaFactor),
-    updateMfaFactor: (id, patch) => update(mfaFactors, id, patch, ["confirmedAt", "label", "secret"], mapMfaFactor),
+    updateMfaFactor: (id, patch, ifSecret) => update(mfaFactors, id, patch, ["confirmedAt", "label", "secret"], mapMfaFactor, ifSecret === undefined ? {} : { secret: ifSecret }),
     /** Filter (null or lower step) and $set are one atomic document update, so a replayed step matches nothing. */
     async advanceMfaFactorStep(id, step) {
       const d = await mfaFactors.findOneAndUpdate(

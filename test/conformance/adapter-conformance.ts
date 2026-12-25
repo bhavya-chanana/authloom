@@ -918,6 +918,19 @@ export function runAdapterConformance(
         expect((await a.getMfaFactor(f.id))!.secret).toBe("v2.rotated");
         expect(await a.updateMfaFactor(id(), { label: "x" })).toBeNull();
       });
+      it("updateMfaFactor with ifSecret writes only over that secret", async () => {
+        const u = await user();
+        const f = await a.createMfaFactor(mkFactor(u.id));
+        expect(await a.updateMfaFactor(f.id, { secret: "v3.lost" }, "v2.other")).toBeNull();
+        expect(await a.getMfaFactor(f.id)).toEqual(f);
+        expect(await a.updateMfaFactor(f.id, {}, "v2.other")).toBeNull();
+        expect(await a.updateMfaFactor(f.id, {}, f.secret)).toEqual(f);
+        expect((await a.updateMfaFactor(f.id, { secret: "v3.new", label: "L" }, f.secret))!).toMatchObject({ secret: "v3.new", label: "L" });
+        const won = (await Promise.all(["a", "b", "c", "d"].map((s) => a.updateMfaFactor(f.id, { secret: s }, "v3.new")))).filter(Boolean);
+        expect(won).toHaveLength(1);
+        expect((await a.getMfaFactor(f.id))!.secret).toBe(won[0]!.secret);
+        expect(await a.updateMfaFactor(id(), { secret: "x" }, "x")).toBeNull();
+      });
       it("advanceMfaFactorStep accepts increasing steps and rejects replays", async () => {
         const u = await user();
         const f = await a.createMfaFactor(mkFactor(u.id));
