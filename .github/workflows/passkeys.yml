@@ -33,4 +33,4 @@ jobs:
       - run: npm --prefix examples/notes-app ci
       - if: matrix.browser == 'safari'
         run: sudo safaridriver --enable
-      - run: cd examples/notes-app && npx tsx test/passkeys.ts ${{ matrix.browser }} ${{ matrix.transport }}
+      - run: cd examples/notes-app && npx tsx test/passkeys.ts ${{ matrix.browser }} ${{ matrix.transport || 'internal' }} probe

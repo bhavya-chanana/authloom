@@ -45,6 +45,8 @@ async function refresh() {
 const form = (e) => Object.fromEntries(new FormData(e.target));
 $("credentials").onsubmit = act(async (e) => {
   const r = await call("/" + e.submitter.value, form(e));
+  const mail = e.submitter.value === "sign-up" && (await call("/demo/mail").catch(() => null));
+  if (mail?.token) await call("/email/verify", mail);
   if (r.mfaRequired) { mfaToken = r.mfaToken; return show("second"); }
   await entered();
 });

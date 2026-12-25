@@ -1,6 +1,7 @@
 // Passkeys in the browsers people use, through each browser's own WebDriver and its virtual authenticator.
 // Usage: tsx test/passkeys.ts <firefox|safari|chrome|edge> [internal|usb]
 import { spawn } from "node:child_process";
+import { createServer } from "node:http";
 import { start } from "../src/server.js";
 
 const browser = process.argv[2] as "firefox" | "safari" | "chrome" | "edge";
@@ -60,7 +61,7 @@ const status = () => js('return document.getElementById("message").textContent')
 const who = () => js('return document.getElementById("in").hidden ? null : document.getElementById("who").textContent');
 async function until(what: string, f: () => Promise<unknown>) {
   let last: unknown;
-  for (let i = 0; i < 75; i++) {
+  for (let i = 0; i < (browser === "safari" ? 35 : 75); i++) {
     if ((last = await f().catch((e) => void (last = e)))) return last;
     await sleep(200);
   }
@@ -83,6 +84,33 @@ const signOut = async () => {
   await until("sign-out", async () => (await status()) === "Signed out.");
 };
 const passkeysOf = async (email: string) => app.auth.passkeys.list((await app.auth.getUserByEmail(email))!.id);
+
+/** What this browser's virtual authenticator can do on its own, without authloom: tells a test-tool limit from a bug. */
+if (process.argv[4] === "probe") {
+  const probe = createServer((_req, res) => res.writeHead(200, { "content-type": "text/html" }).end("<!doctype html><button id=go>go</button><p id=out></p>"));
+  await new Promise<void>((r) => probe.listen(4590, r));
+  const id = await authenticator();
+  for (const rk of ["discouraged", "required"]) {
+    for (const uv of ["discouraged", "required"]) {
+      const authenticatorSelection = JSON.stringify({ residentKey: rk, requireResidentKey: rk === "required", userVerification: uv });
+      const allow = rk === "required" ? "[]" : '[{ type: "public-key", id: window.made }]';
+      await go("http://localhost:4590/");
+      for (const [step, code] of [
+        ["create", `navigator.credentials.create({ publicKey: { challenge: new Uint8Array(32), rp: { name: "p", id: "localhost" }, user: { id: new Uint8Array([1, 2, 3]), name: "p", displayName: "p" }, pubKeyCredParams: [{ type: "public-key", alg: -7 }], authenticatorSelection: ${authenticatorSelection}, timeout: 10000 } }).then((c) => { window.made = c.rawId; return "ok"; })`],
+        ["get", `navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32), rpId: "localhost", userVerification: "${uv}", allowCredentials: ${allow}, timeout: 10000 } }).then(() => "ok")`],
+      ] as const) {
+        await js(`const o = document.getElementById("out"); o.textContent = ""; document.getElementById("go").onclick = () => { ${code}.catch((e) => e.name).then((t) => { o.textContent = t; }); };`);
+        await click("#go");
+        let out = "";
+        for (let i = 0; i < 40 && !out; i++) out = (await js('return document.getElementById("out").textContent')) || (await sleep(200), "");
+        console.log(`INFO probe residentKey=${rk} userVerification=${uv} ${step}: ${out || "no answer"}`);
+        if (out !== "ok") break;
+      }
+    }
+  }
+  probe.close();
+  await wd("DELETE", `${S}/webauthn/authenticator/${id}`);
+}
 
 let failed = 0;
 async function check(name: string, f: () => Promise<void>) {

@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { PAGE, SCRIPT, readerPage } from "./pages.js";
 
 /** Starts the notes app on `port` and Reader, a second app that signs in through it, on `port + 1`. */
-export async function start(opts: { port: number; mongodbUrl?: string; dbName: string; alg?: "ES256" | "ML-DSA-44" | "ML-DSA-65" | "ML-DSA-87" }) {
+export async function start(opts: { port: number; mongodbUrl?: string; dbName: string; demo?: boolean; alg?: "ES256" | "ML-DSA-44" | "ML-DSA-65" | "ML-DSA-87" }) {
   const { port, alg = "ML-DSA-65" } = opts;
   const origin = `http://localhost:${port}`;
   const readerOrigin = `http://localhost:${port + 1}`;
@@ -53,6 +53,8 @@ export async function start(opts: { port: number; mongodbUrl?: string; dbName: s
   });
   app.get("/", (_req, res) => void res.type("html").send(PAGE));
   app.get("/app.js", (_req, res) => void res.type("js").send(SCRIPT));
+  // Demo only: hands the confirmation token to the person who just signed up, in place of an email.
+  if (opts.demo) app.get("/demo/mail", http.requireAuth(), (req, res) => res.json({ token: mails.findLast((m) => m.kind === "verify" && m.to === req.authloom!.user?.email)?.token }));
   app.get("/webauthn.js", (_req, res) => res.sendFile(fileURLToPath(new URL("../node_modules/@simplewebauthn/browser/dist/bundle/index.umd.min.js", import.meta.url))));
   app.get("/notes", http.requireAuth(), async (req, res) => {
     const by = req.authloom!.userId;
@@ -110,6 +112,6 @@ export async function start(opts: { port: number; mongodbUrl?: string; dbName: s
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const app = await start({ port: Number(process.env.PORT ?? 4300), mongodbUrl: process.env.MONGODB_URL ?? "mongodb://localhost:27017", dbName: "authloom_notes" });
+  const app = await start({ port: Number(process.env.PORT ?? 4300), mongodbUrl: process.env.MONGODB_URL, dbName: "authloom_notes", demo: true, alg: (process.env.ALG ?? "ES256") as "ES256" });
   console.log(`Notes: ${app.origin}\nReader: ${app.readerOrigin}`);
 }
