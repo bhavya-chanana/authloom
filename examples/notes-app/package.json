@@ -1,0 +1,28 @@
+{
+  "name": "authloom-example-notes-app",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A small notes app on MongoDB with post-quantum tokens, passkeys and a second app that signs in through it. Tested in real browsers.",
+  "engines": { "node": ">=24.7" },
+  "scripts": {
+    "start": "tsx src/server.ts",
+    "test:api": "tsx test/full.ts",
+    "test:browser": "playwright test",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "authloom": "file:../..",
+    "express": "5.3.0",
+    "mongodb": "^7.10.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.58.0",
+    "@types/express": "^5.0.6",
+    "@types/node": "^24.0.0",
+    "@types/pg": "^8.20.0",
+    "pg": "^8.23.1",
+    "tsx": "^4.23.16",
+    "typescript": "5.9.3"
+  }
+}

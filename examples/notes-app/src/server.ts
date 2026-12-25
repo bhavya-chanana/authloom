@@ -1,0 +1,108 @@
+import express from "express";
+import { MongoClient } from "mongodb";
+import { createAuthloom, generateKeyPairPem } from "authloom";
+import { memoryAdapter } from "authloom/adapters/memory";
+import { mongodbAdapter } from "authloom/adapters/mongodb";
+import { authloomExpress } from "authloom/express";
+import { createOAuth, oidc } from "authloom/oauth";
+import { createProvider } from "authloom/provider";
+import { randomBytes } from "node:crypto";
+import { PAGE, SCRIPT, readerPage } from "./pages.js";
+
+/** Starts the notes app on `port` and Reader, a second app that signs in through it, on `port + 1`. */
+export async function start(opts: { port: number; mongodbUrl: string; dbName: string; alg?: "ES256" | "ML-DSA-44" | "ML-DSA-65" | "ML-DSA-87" }) {
+  const { port, alg = "ML-DSA-65" } = opts;
+  const origin = `http://localhost:${port}`;
+  const readerOrigin = `http://localhost:${port + 1}`;
+  const mails: { kind: string; to: string; token: string }[] = []; // stands in for a mail provider
+
+  const client = await new MongoClient(opts.mongodbUrl).connect();
+  const adapter = mongodbAdapter({ client, dbName: opts.dbName });
+  await adapter.migrate?.();
+
+  const secret = randomBytes(48).toString("base64");
+  const auth = createAuthloom({
+    adapter,
+    secret,
+    jwt: { issuer: origin, audience: "notes", alg, privateKeyPem: generateKeyPairPem(alg).privateKeyPem },
+    webauthn: { rpId: "localhost", rpName: "Notes", origins: [origin] },
+    hooks: {
+      sendVerificationEmail: ({ user, token }) => void mails.push({ kind: "verify", to: user.email, token }),
+      sendPasswordResetEmail: ({ user, token }) => void mails.push({ kind: "reset", to: user.email, token }),
+      sendMagicLink: ({ email, token }) => void mails.push({ kind: "magic", to: email, token }),
+    },
+  });
+  await auth.rbac.createRole("writer", { permissions: ["notes:write"] }).catch(() => {});
+
+  const provider = createProvider(auth, {
+    loginUrl: ({ returnTo }) => `/?${new URLSearchParams({ returnTo })}`,
+    consentUrl: ({ consentToken }) => `/?${new URLSearchParams({ consent: consentToken })}`,
+  });
+  const http = authloomExpress(auth, { secret, provider, cookie: { secure: false } });
+
+  const notes = client.db(opts.dbName).collection<{ by: string; text: string }>("notes");
+  const app = express();
+  app.use((_req, res, next) => {
+    res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'");
+    res.setHeader("Referrer-Policy", "same-origin");
+    next();
+  });
+  app.get("/", (_req, res) => void res.type("html").send(PAGE));
+  app.get("/app.js", (_req, res) => void res.type("js").send(SCRIPT));
+  app.get("/notes", http.requireAuth(), async (req, res) => {
+    const by = req.authloom!.userId;
+    res.json({ notes: (await notes.find({ by }).toArray()).map((n) => n.text), canWrite: await auth.rbac.can(by, "notes:write") });
+  });
+  app.post("/notes", http.requirePermission("notes:write"), express.json(), async (req, res) => {
+    await notes.insertOne({ by: req.authloom!.userId, text: String(req.body.text).slice(0, 500) });
+    res.status(201).json({ ok: true });
+  });
+  app.use("/", http.router);
+  app.use(http.errorHandler());
+
+  // Reader: another app with its own users and database, which only knows the notes app's issuer URL.
+  const registered = await provider.clients.create({
+    name: "Reader",
+    redirectUris: [`${readerOrigin}/auth/oauth/notes/callback`],
+    scopes: ["openid", "profile", "email"],
+    tokenEndpointAuthMethod: "client_secret_post",
+  });
+  const readerSecret = randomBytes(48).toString("base64");
+  const readerAuth = createAuthloom({ adapter: memoryAdapter(), secret: readerSecret });
+  const oauth = createOAuth(readerAuth, {
+    providers: [oidc({ id: "notes", name: "Notes", issuer: origin, clientId: registered.client.id, clientSecret: registered.clientSecret!, redirectUri: `${readerOrigin}/auth/oauth/notes/callback` })],
+    storeTokens: true,
+    allowInsecureRequests: true,
+  });
+  // Cookies ignore ports, so the two apps on localhost need different cookie names.
+  const readerHttp = authloomExpress(readerAuth, { secret: readerSecret, oauth, cookie: { name: "reader.session", secure: false }, oauthRedirect: { success: "/", failure: "/?failed=1" } });
+  const reader = express();
+  reader.get("/", readerHttp.optionalAuth(), async (req, res) => {
+    const me = req.authloom?.user;
+    const idToken = me ? (await oauth.getAccountTokens(me.id, "notes"))?.idToken : null;
+    const usedAlg = idToken ? (JSON.parse(Buffer.from(idToken.split(".")[0]!, "base64url").toString()) as { alg: string }).alg : null;
+    res.type("html").send(readerPage(me?.email ?? null, usedAlg));
+  });
+  reader.use("/auth", readerHttp.router);
+  reader.use(readerHttp.errorHandler());
+
+  const servers = [app.listen(port), reader.listen(port + 1)];
+  return {
+    origin,
+    readerOrigin,
+    auth,
+    mail: (kind: string, to: string) => mails.findLast((m) => m.kind === kind && m.to === to)?.token,
+    stop: async () => {
+      for (const s of servers) {
+        s.close();
+        s.closeAllConnections();
+      }
+      await client.close();
+    },
+  };
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const app = await start({ port: Number(process.env.PORT ?? 4300), mongodbUrl: process.env.MONGODB_URL ?? "mongodb://localhost:27017", dbName: "authloom_notes" });
+  console.log(`Notes: ${app.origin}\nReader: ${app.readerOrigin}`);
+}

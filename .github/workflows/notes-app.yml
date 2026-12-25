@@ -1,0 +1,66 @@
+name: Notes app
+on:
+  push:
+    branches: [test/full-app]
+
+permissions:
+  contents: read
+
+jobs:
+  # Every export and method of authloom, on MongoDB and Postgres, signed with each algorithm.
+  api:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        alg: [ES256, ML-DSA-44, ML-DSA-65, ML-DSA-87]
+    services: &services
+      mongo:
+        image: public.ecr.aws/docker/library/mongo:7
+        ports: ["27017:27017"]
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ ping: 1 }).ok'"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      MONGODB_URL: mongodb://localhost:27017
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            examples/*/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: npm --prefix examples/notes-app ci
+      - run: cd examples/notes-app && for db in mongo sqlite memory; do npm run -s test:api -- $db ${{ matrix.alg }}; done
+
+  # The notes app and the sample apps in Chromium, Firefox and WebKit (Safari's engine).
+  browser:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    services: *services
+    env:
+      MONGODB_URL: mongodb://localhost:27017
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            examples/*/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: npm --prefix examples/auth-server ci
+      - run: npm --prefix examples/b2c-next ci
+      - run: npm --prefix examples/b2b-express ci
+      - run: npm --prefix examples/notes-app ci
+      - run: cd examples/notes-app && npx playwright install --with-deps ${{ matrix.browser }}
+      - run: cd examples/notes-app && npx playwright test --project=${{ matrix.browser }}
