@@ -1873,7 +1873,7 @@ Use it with `createAuthloom({ ..., rateLimit: { limiter: redisRateLimiter(redis)
 
 **Migrations and backups**
 
-- [ ] Run `adapter.migrate?.()` (or `runMigrations`, or the SQL in `migrations/`) as a deploy step before the new version starts. Migrations are additive (`IF NOT EXISTS`), take an advisory lock on Postgres, and require Postgres 15+. Read the changelog between versions before upgrading.
+- [ ] Run `adapter.migrate?.()` (or `runMigrations`, or the SQL in `migrations/`) as a deploy step before the new version starts. Migrations are additive (`IF NOT EXISTS`), take an advisory lock on Postgres, and require Postgres 15+. Read the [changelog](../CHANGELOG.md) between versions before upgrading.
 - [ ] authloom deletes nothing on a timer. Run `adapter.deleteExpiredSessions(new Date())` regularly (a daily job is enough): expired sessions are never accepted, but they pile up, and `jwt.checkRevocation` and `revokeOnSignOut` read all of a user's sessions.
 - [ ] Back up the database on a schedule and **test a restore**. Back up `AUTHLOOM_SECRET` and the JWT keys separately, with different access.
 - [ ] After restoring an old backup, sessions and refresh tokens created since then are gone (users sign in again) and tokens used since then can be replayed once. Rotate the signing key and call `signOutEverywhere` for affected users if the backup came from a compromise.
