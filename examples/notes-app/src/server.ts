@@ -79,8 +79,8 @@ export async function start(opts: { port: number; mongodbUrl: string; dbName: st
   const reader = express();
   reader.get("/", readerHttp.optionalAuth(), async (req, res) => {
     const me = req.authloom?.user;
-    const idToken = me ? (await oauth.getAccountTokens(me.id, "notes"))?.idToken : null;
-    const usedAlg = idToken ? (JSON.parse(Buffer.from(idToken.split(".")[0]!, "base64url").toString()) as { alg: string }).alg : null;
+    const token = me ? (await oauth.getAccountTokens(me.id, "notes"))?.accessToken : null;
+    const usedAlg = token ? (JSON.parse(Buffer.from(token.split(".")[0]!, "base64url").toString()) as { alg: string }).alg : null;
     res.type("html").send(readerPage(me?.email ?? null, usedAlg));
   });
   reader.use("/auth", readerHttp.router);

@@ -144,7 +144,7 @@ test.describe("notes app: MongoDB and ML-DSA-65", () => {
     await expect(page.getByRole("status")).toContainText("Error:");
   });
 
-  test("Reader signs in through the notes app: consent, ML-DSA ID token, denied consent, single sign-on", async ({ page }) => {
+  test("Reader signs in through the notes app: consent, ML-DSA token, denied consent, single sign-on", async ({ page }) => {
     const email = unique("rita");
     await signUp(page, email);
     await page.getByRole("button", { name: "Sign out" }).click();
@@ -230,7 +230,7 @@ test.describe("sample organizations: work email, invitation, single sign-on", ()
   const adminIn = async (page: Page, org: string) => {
     await page.goto(stack.app);
     await page.getByLabel("Work email").fill(`admin@${org}.example`);
-    await page.getByRole("button", { name: "Continue" }).last().click();
+    await page.getByRole("button", { name: "Continue" }).first().click();
     await page.getByLabel("Password").fill(stack.adminPassword);
     await page.getByRole("button", { name: "Sign in" }).click();
     await expect(page).toHaveURL(`${stack.app}/t/${org}`);
@@ -238,7 +238,7 @@ test.describe("sample organizations: work email, invitation, single sign-on", ()
   const invite = async (page: Page, org: string, email: string, role: string) => {
     await page.goto(`${stack.idp}/t/${org}/admin`);
     await page.getByLabel("Email").fill(email);
-    await page.getByLabel("Role").selectOption(role);
+    await page.locator("select[name=role]").selectOption(role);
     await page.getByRole("button", { name: "Send invitation" }).click();
     await expect(page.getByText("Invitation sent.")).toBeVisible();
     return outboxLink(stack.outboxDir, "invitation", email);
@@ -254,6 +254,17 @@ test.describe("sample organizations: work email, invitation, single sign-on", ()
     await page.getByLabel("Name").fill("Launch");
     await page.getByRole("button", { name: "Create project" }).click();
     await expect(page.getByText("Launch").first()).toBeVisible();
+    // A domain counts only once its TXT record is published.
+    await page.goto(`${stack.idp}/t/acme/admin/domains`);
+    await page.getByLabel("Domain").fill("acme-labs.example");
+    await page.getByRole("button", { name: "Add domain" }).click();
+    await page.getByRole("button", { name: "Verify" }).click();
+    await expect(page.getByText("TXT record was not found yet")).toBeVisible();
+    const [name, value] = await page.locator("td code").allTextContents();
+    writeFileSync(stack.dnsFile, JSON.stringify({ [name!]: [value!] }));
+    await page.getByRole("button", { name: "Verify" }).click();
+    await expect(page.getByText("Domain verified.")).toBeVisible();
+
     const email = unique("maya", "guest.example");
     const link = await invite(page, "acme", email, "member");
     const [context, guest] = await fresh(browser);
@@ -268,16 +279,6 @@ test.describe("sample organizations: work email, invitation, single sign-on", ()
 
   test("single sign-on required: an invited person accepts without a password and signs in at the company's provider", async ({ page, browser }) => {
     await adminIn(page, "globex");
-    // Prove the domain with a TXT record, add the company's provider, then require it.
-    await page.goto(`${stack.idp}/t/globex/admin/domains`);
-    if (!/globex\.example[\s\S]*verified/i.test(await page.locator("body").innerText())) {
-      await page.getByLabel("Domain").fill("globex.example");
-      await page.getByRole("button", { name: "Add domain" }).click();
-      const record = /authloom-verification=[\w-]+/.exec(await page.locator("body").innerText())![0];
-      writeFileSync(stack.dnsFile, JSON.stringify({ "_authloom.globex.example": [record] }));
-      await page.getByRole("button", { name: /verify/i }).first().click();
-      await expect(page.getByText("Domain verified.")).toBeVisible();
-    }
     await page.goto(`${stack.idp}/t/globex/admin/sso`);
     await page.getByLabel("Name").fill("Company login");
     await page.getByLabel("Issuer").fill(idp.issuer);
@@ -285,8 +286,9 @@ test.describe("sample organizations: work email, invitation, single sign-on", ()
     await page.getByLabel("Client secret").fill(idp.clientSecret);
     await page.getByRole("button", { name: "Add connection" }).click();
     await expect(page.getByText("Connection added.")).toBeVisible();
-    const enable = page.getByRole("button", { name: /^enable/i });
-    if (await enable.count()) await enable.first().click();
+    const enable = page.getByRole("button", { name: "Enable" });
+    if (await enable.count()) await enable.click();
+    await expect(page.getByRole("cell", { name: "enabled", exact: true })).toBeVisible();
     const email = unique("ivy", "globex.example");
     const link = await invite(page, "globex", email, "member");
     await page.goto(`${stack.idp}/t/globex/admin/sso`);
@@ -297,12 +299,10 @@ test.describe("sample organizations: work email, invitation, single sign-on", ()
     idp.signInAs({ email, name: "Ivy Invited" });
     const [context, guest] = await fresh(browser);
     await guest.goto(link);
-    const passwordless = guest.getByRole("button", { name: "Accept and continue with single sign-on" });
-    if (!(await passwordless.count())) {
-      await guest.getByLabel(/^Password/).fill(PW);
-      await guest.getByRole("button", { name: "Accept invitation" }).click();
-    }
-    await passwordless.click();
+    await guest.getByLabel("Name").fill("Ivy Invited");
+    await guest.getByLabel(/^Password/).fill(PW);
+    await guest.getByRole("button", { name: "Accept invitation" }).click(); // refused: the company requires single sign-on
+    await guest.getByRole("button", { name: "Accept and continue with single sign-on" }).click();
     await expect(guest.getByText(`Signed in as ${email}`)).toBeVisible();
     await context.close();
   });

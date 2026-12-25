@@ -77,5 +77,5 @@ act(async () => {
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 export const readerPage = (email: string | null, alg: string | null) =>
   `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Reader</title></head><body><h1>Reader</h1>${
-    email ? `<p>Reading as <strong>${esc(email)}</strong></p><p>ID token signed with <code>${esc(alg ?? "")}</code></p>` : `<p><a href="/auth/oauth/notes">Sign in with Notes</a></p>`
+    email ? `<p>Reading as <strong>${esc(email)}</strong></p><p>Access token signed with <code>${esc(alg ?? "")}</code></p>` : `<p><a href="/auth/oauth/notes">Sign in with Notes</a></p>`
   }</body></html>`;
