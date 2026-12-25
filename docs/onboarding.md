@@ -35,10 +35,10 @@ What authloom does not do, so you can plan for it:
 - A database: Postgres 15+, MongoDB 6+, SQLite 3.35+, or the in-memory adapter for tests.
 - A TypeScript runner for the scripts below, for example `npm install -D tsx typescript @types/node @types/express`.
 
-authloom is pre-release and published to npm under the `next` tag:
+authloom is pre-release and published to npm (a new version gets the `next` tag first, then `latest`):
 
 ```bash
-npm install authloom@next express pg
+npm install authloom express pg
 ```
 
 To try unreleased changes, build and pack a checkout of this repository instead:
