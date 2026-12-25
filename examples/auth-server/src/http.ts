@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHmac, hkdfSync, randomBytes, timingSafeEqual } from "node:crypto";
 import type { NextFunction, Request, Response } from "express";
 
 export function parseCookies(header: string | undefined): Record<string, string> {
@@ -40,10 +40,26 @@ export function clearCookie(res: Response, name: string, secure: boolean): void 
   res.clearCookie(name, { path: "/", secure, httpOnly: true, sameSite: "lax" });
 }
 
+/** HMAC key for one purpose, derived from the server secret, which is also the root of authloom's own keys: never key with it directly. */
+const deriveKey = (secret: string, info: string) => Buffer.from(hkdfSync("sha256", secret, "auth-server:kdf-salt:v1", info, 32));
+
+/** Client-controlled text for a log line: printable ASCII only (no line breaks or terminal escapes) and capped. */
+const printable = (s: string, max: number) => (s.length > max ? `${s.slice(0, max)}...` : s).replace(/[^\x20-\x7e]/g, "?");
+
+/** One line per rejected form or sign-in state. `reason` is ours: never put a token, cookie or form field in it. */
+export function logRejected(req: Request, status: number, reason: string): void {
+  // baseUrl, because routers are mounted under /t/<id>. Never originalUrl: its query string can hold tokens, and an
+  // absolute-form request target (http://user:pass@host/path) credentials.
+  const path = printable(req.baseUrl + req.path, 200);
+  console.warn(`[auth-server] ${req.method} ${path} -> ${status} ${reason}`);
+}
+
 /** Rejects cross-origin POSTs. Browsers always send Origin on them. */
 export function sameOriginPosts(origin: string) {
   return (req: Request, res: Response, next: NextFunction): void => {
     if (req.method === "POST" && req.headers.origin !== undefined && req.headers.origin !== origin) {
+      // The origin tells a wrong ISSUER or proxy setup from a foreign site.
+      logRejected(req, 403, `cross-origin request, origin ${JSON.stringify(printable(req.headers.origin, 100))}`);
       res.status(403).type("text/plain").send(`Cross-origin request rejected. Use ${origin}.`);
       return;
     }
@@ -53,11 +69,12 @@ export function sameOriginPosts(origin: string) {
 
 /**
  * CSRF protection for the forms: signed double-submit. A random id lives in an httpOnly cookie, and each form
- * carries HMAC(secret, id) as a hidden field. An attacker who can plant a cookie still cannot compute the token.
+ * carries HMAC(key derived from the secret, id) as a hidden field. An attacker who can plant a cookie still cannot compute the token.
  * (On top of this, the session cookie is SameSite=Lax and POSTs are checked for a same-origin Origin header.)
  */
 export function csrf(opts: { secret: string; cookieName: string; secure: boolean }) {
-  const sign = (id: string) => createHmac("sha256", opts.secret).update(`csrf:${id}`).digest("base64url");
+  const key = deriveKey(opts.secret, "auth-server:csrf:v1");
+  const sign = (id: string) => createHmac("sha256", key).update(`csrf:${id}`).digest("base64url");
   const idOf = (req: Request) => {
     const id = parseCookies(req.headers.cookie)[opts.cookieName];
     return id && /^[\w-]{43}$/.test(id) ? id : null;
@@ -78,6 +95,7 @@ export function csrf(opts: { secret: string; cookieName: string; secure: boolean
       const sent = typeof req.body?._csrf === "string" ? Buffer.from(req.body._csrf) : null;
       const expected = id ? Buffer.from(sign(id)) : null;
       if (!sent || !expected || sent.length !== expected.length || !timingSafeEqual(sent, expected)) {
+        logRejected(req, 403, !expected ? "csrf cookie missing" : !sent ? "csrf token missing" : "csrf token invalid");
         res.status(403).type("text/plain").send("Invalid or missing CSRF token. Go back, reload the page and try again.");
         return;
       }
@@ -103,9 +121,10 @@ export function safeReturnTo(raw: unknown): string | null {
   }
 }
 
-/** A tamper-proof value for a short-lived cookie (HMAC-SHA-256 over the JSON, keyed by the server secret and a purpose label). */
+/** A tamper-proof value for a short-lived cookie (HMAC-SHA-256 over the JSON, with a key derived from the server secret for this purpose). */
 export function signedValue(secret: string, purpose: string) {
-  const mac = (payload: string) => createHmac("sha256", secret).update(`${purpose}:${payload}`).digest("base64url");
+  const key = deriveKey(secret, `auth-server:signed-value:${purpose}:v1`);
+  const mac = (payload: string) => createHmac("sha256", key).update(`${purpose}:${payload}`).digest("base64url");
   return {
     sign(value: unknown): string {
       const payload = Buffer.from(JSON.stringify(value)).toString("base64url");
