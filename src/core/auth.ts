@@ -134,7 +134,7 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
     const svc = await internals.jwtService();
     const refreshToken = crypto.randomToken();
     const refreshTokenHash = crypto.sha256Hex(refreshToken);
-    // The access token always names its refresh token, so turning jwt.checkRevocation on later covers tokens already issued.
+    // The access token always names its refresh token, so jwt.checkRevocation can be turned off and on again without refusing tokens issued in between.
     const access = await svc.sign(userId, extra, { issuer: internals.issuerFor(tenantId)!, tid: tenantId, amr: f.amr, refreshTokenHash });
     const row = await storeRefreshToken(userId, f, refreshTokenHash);
     return {
@@ -409,7 +409,7 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
       const claims = await svc.verify(accessToken, { ...opts, issuer: internals.issuerFor(tenantId)! });
       const invalid = () => new AuthloomError("INVALID_TOKEN", "Invalid access token");
       if (claims.tid !== tenantId) throw invalid();
-      if (opts?.checkRevocation ?? config.jwt?.checkRevocation) {
+      if ((opts?.checkRevocation ?? config.jwt?.checkRevocation) !== false) {
         const [stands, user] = await Promise.all([refreshTokenStands(internals, tenantId, claims.sub, claims.al_rt), findUser(claims.sub)]);
         // The user and SSO checks match validateSession: neither a late-stored row nor newly enforced SSO shows on the row itself.
         if (!stands || !user || user.disabledAt || (await ssoConnectionRequiredFor(internals, tenantId, user.email, claims.amr))) throw invalid();

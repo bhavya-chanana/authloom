@@ -99,12 +99,13 @@ describe("a real relying party (oauth4webapi) signing in through Authloom", () =
     expect(refreshed.refresh_token).toBeTruthy();
     expect(refreshed.refresh_token).not.toBe(result.refresh_token);
     expect(refreshed.id_token).toBeTruthy();
+    const introspect = async () => oauth.processIntrospectionResponse(as, rpClient, await oauth.introspectionRequest(as, rpClient, rpAuth, refreshed.access_token, f));
+    expect(await introspect()).toMatchObject({ active: true, sub: user.id, client_id: client.id });
     const reuse = oauth.refreshTokenGrantRequest(as, rpClient, rpAuth, result.refresh_token!, f).then((res) => oauth.processRefreshTokenResponse(as, rpClient, res));
     await expect(reuse).rejects.toMatchObject({ error: "invalid_grant" });
 
-    // 8. introspection and revocation (the reuse above already revoked the family)
-    const intro = await oauth.processIntrospectionResponse(as, rpClient, await oauth.introspectionRequest(as, rpClient, rpAuth, refreshed.access_token, f));
-    expect(intro).toMatchObject({ active: true, sub: user.id, client_id: client.id });
+    // 8. introspection and revocation (the reuse above already revoked the family, and its access tokens with it)
+    expect((await introspect()).active).toBe(false);
     const dead = await oauth.processIntrospectionResponse(as, rpClient, await oauth.introspectionRequest(as, rpClient, rpAuth, refreshed.refresh_token!, f));
     expect(dead.active).toBe(false);
     await oauth.processRevocationResponse(await oauth.revocationRequest(as, rpClient, rpAuth, refreshed.access_token, f));

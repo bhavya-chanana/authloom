@@ -40,7 +40,7 @@ export function createBindTotpSecrets(internals: AuthloomInternals): Authloom["b
     // Only a hash of each secret is kept, under a key that lives as long as this run.
     const runKey = randomBytes(32);
     const hashOf = (plain: string) => createHmac("sha256", runKey).update(plain).digest("base64url");
-    const dryRun = opts.dryRun ?? config.mfa?.unboundSecrets === "reject";
+    const dryRun = opts.dryRun ?? config.mfa?.unboundSecrets !== "accept";
     const result: BindTotpSecretsResult = { dryRun, checked: 0, bound: [], duplicates: [], unreadable: [], skipped: [] };
     const byHash = new Map<string, Array<{ ref: TotpFactorRef; bound: boolean }>>();
 
@@ -130,12 +130,12 @@ export function createMfa(internals: AuthloomInternals, tenantId: string): Mfa {
   const aadOf = (userId: string, factorId: string) => totpAad(tenantId, userId, factorId);
   /**
    * Decrypts a factor secret. `stale`: it should be rewritten (old key, or written unbound by 0.8.0). Null: unbound and
-   * `mfa.unboundSecrets` is "reject", so callers treat it as a factor no code matches; only the event says why.
+   * `mfa.unboundSecrets` is not "accept", so callers treat it as a factor no code matches; only the event says why.
    */
   async function openSecret(f: MfaFactor): Promise<{ plain: string; stale: boolean } | null> {
     const b = getBox();
     const { plain, bound } = await openTotp(b, f.secret, aadOf(f.userId, f.id));
-    if (!bound && internals.config.mfa?.unboundSecrets === "reject") {
+    if (!bound && internals.config.mfa?.unboundSecrets !== "accept") {
       await internals.emit({ type: "mfa.factor_refused", tenantId, userId: f.userId, factorId: f.id, reason: "unbound" });
       return null;
     }

@@ -104,9 +104,9 @@ describe("L1: TOTP ciphertext is bound to its tenant, user and factor", () => {
     await expect(s.auth.mfa.verifyCode(v.u.id, codeFor(s, a.enr.secret))).rejects.toMatchObject({ code: "CONFIG_ERROR" });
   });
 
-  it.each(["secret", "kms"] as const)("0.8.0 unbound TOTP ciphertexts (%s) still verify and are re-encrypted bound", async (mode) => {
+  it.each(["secret", "kms"] as const)("0.8.0 unbound TOTP ciphertexts (%s) verify and are re-encrypted bound with mfa.unboundSecrets accept", async (mode) => {
     const kms = localKms(S1, "kid");
-    const s = setup(mode === "kms" ? { kms, rateLimit: { limiter: false } } : { secret: S1, rateLimit: { limiter: false } });
+    const s = setup({ ...(mode === "kms" ? { kms } : { secret: S1 }), mfa: { unboundSecrets: "accept" }, rateLimit: { limiter: false } });
     const u = await user(s, "old@b.co");
     const b32 = base32Encode(generateTotpSecret());
     // 0.8.0 wrote TOTP secrets with no AAD

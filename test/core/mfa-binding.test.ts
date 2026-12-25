@@ -36,9 +36,9 @@ function world(adapter: DatabaseAdapter = memoryAdapter(), base: Partial<Authloo
   let t = T0;
   let n = 0;
   const events: AuthloomEvent[] = [];
-  /** An instance over the same database and clock. */
+  /** An instance over the same database and clock, set up for the upgrade from 0.8.0 unless told otherwise. */
   const instance = (over: Partial<AuthloomConfig> = {}) =>
-    createAuthloom({ adapter, now: () => new Date(t), rateLimit: { limiter: false }, hooks: { onEvent: (e) => void events.push(e) }, ...base, ...over });
+    createAuthloom({ adapter, now: () => new Date(t), rateLimit: { limiter: false }, hooks: { onEvent: (e) => void events.push(e) }, mfa: { unboundSecrets: "accept" }, ...base, ...over });
   const auth = instance();
   async function addUser(id = `u${String(++n).padStart(4, "0")}`, tenantId = "default") {
     if (!(await adapter.getTenant(tenantId))) await (tenantId === "default" ? auth.tenants.list() : auth.tenants.create({ id: tenantId, name: tenantId }));
@@ -408,13 +408,16 @@ describe('mfa.unboundSecrets: "reject"', () => {
     expect(await w.stored(enr.factorId)).not.toBe(before);
   });
 
-  it("is off by default and rejects unknown values", async () => {
+  it("is the default; accept has to be asked for, and unknown values are refused", async () => {
     const w = world();
-    for (const over of [{}, { mfa: { unboundSecrets: "accept" as const } }]) {
+    const cases = [[{ mfa: undefined }, false], [{ mfa: {} }, false], [{ mfa: { unboundSecrets: undefined } }, false], [{ mfa: { unboundSecrets: "accept" as const } }, true]] as const;
+    for (const [over, works] of cases) {
       const b32 = newSecret();
       const u = await w.addUser();
       await w.addFactor(u, legacy(b32));
-      expect(await w.instance(over).mfa.verifyCode(u, w.codeFor(b32))).toBe(true);
+      const auth = w.instance(over);
+      expect((await auth.bindTotpSecrets()).dryRun).toBe(!works);
+      expect(await auth.mfa.verifyCode(u, w.codeFor(b32))).toBe(works);
     }
     for (const bad of ["Reject", "", true, null]) {
       expect(() => w.instance({ mfa: { unboundSecrets: bad as unknown as "reject" } })).toThrow(/mfa\.unboundSecrets/);

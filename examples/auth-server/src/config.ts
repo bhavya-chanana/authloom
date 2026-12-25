@@ -23,15 +23,15 @@ export interface Config {
   /** Signing algorithm (JWT_ALG). ML-DSA (post-quantum) needs Node.js 24.7+; the image ships Node 24. */
   jwtAlg: JwtAlg;
   /**
-   * What to do with TOTP secrets that authloom 0.8.0 stored unbound (MFA_UNBOUND_SECRETS): "accept", or "reject" once
-   * `node dist/server.js bind-totp-secrets` has nothing left to bind or report.
+   * What to do with TOTP secrets that authloom 0.8.0 stored unbound (MFA_UNBOUND_SECRETS): "reject" (default), or "accept"
+   * until `node dist/server.js bind-totp-secrets` has nothing left to bind or report.
    */
   mfaUnboundSecrets: "accept" | "reject";
   /** Cookies are Secure (and __Host- prefixed) whenever the issuer is https. */
   secureCookies: boolean;
   /** Passed to express "trust proxy" when set (e.g. "1" behind one reverse proxy). */
   trustProxy: string | undefined;
-  /** CHECK_REVOCATION=1: jwt.checkRevocation, so userinfo and introspection refuse a token as soon as what it came from is revoked. */
+  /** jwt.checkRevocation, off with CHECK_REVOCATION=0: userinfo and introspection refuse a token as soon as what it came from is revoked. */
   checkRevocation: boolean;
   /**
    * REVOKE_ON_SIGN_OUT=1: the provider's revokeOnSignOut. Signing in again signs the earlier session out (finishSignIn), so
@@ -67,9 +67,9 @@ export const DEFAULT_TENANT = "default";
 /** Scopes this server offers on top of the OIDC ones. "projects:*" belong to the B2B sample (examples/b2b-express). */
 export const EXTRA_SCOPES = ["orders:read", "projects:read", "projects:write"];
 
-/** An on/off variable: 1, or 0 / empty / unset. Anything else stops startup, so "true" is not silently off. */
-function flag(env: NodeJS.ProcessEnv, name: string): boolean {
-  const v = env[name] || "0";
+/** An on/off variable: 1 or 0; empty or unset is `byDefault`. Anything else stops startup, so "true" is not silently off. */
+function flag(env: NodeJS.ProcessEnv, name: string, byDefault: "0" | "1"): boolean {
+  const v = env[name] || byDefault;
   if (v !== "0" && v !== "1") throw new Error(`${name} must be 1 or 0`);
   return v === "1";
 }
@@ -94,7 +94,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (production && url.protocol !== "https:") throw new Error("ISSUER must be https:// when NODE_ENV=production");
   const jwtAlg = (env.JWT_ALG ?? "ES256") as JwtAlg;
   if (!JWT_ALGS.includes(jwtAlg)) throw new Error(`JWT_ALG must be one of ${JWT_ALGS.join(", ")}`);
-  const mfaUnboundSecrets = env.MFA_UNBOUND_SECRETS ?? "accept";
+  const mfaUnboundSecrets = env.MFA_UNBOUND_SECRETS ?? "reject";
   if (mfaUnboundSecrets !== "accept" && mfaUnboundSecrets !== "reject") throw new Error("MFA_UNBOUND_SECRETS must be accept or reject");
   const database = env.DATABASE ?? "./data/auth.db";
   const databaseUrl = env.DATABASE_URL || null;
@@ -136,7 +136,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     mfaUnboundSecrets,
     secureCookies: url.protocol === "https:",
     trustProxy: env.TRUST_PROXY,
-    checkRevocation: flag(env, "CHECK_REVOCATION"),
-    revokeOnSignOut: flag(env, "REVOKE_ON_SIGN_OUT"),
+    checkRevocation: flag(env, "CHECK_REVOCATION", "1"),
+    revokeOnSignOut: flag(env, "REVOKE_ON_SIGN_OUT", "0"),
   };
 }

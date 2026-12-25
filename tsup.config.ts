@@ -18,6 +18,9 @@ export default defineConfig({
   dts: true,
   sourcemap: true,
   clean: true,
+  // Shared chunks in the CommonJS build too (ESM has them by default): otherwise every entry point gets its own copy of
+  // AuthloomError, and authloom/next and authloom/express answer 500 to errors thrown by authloom.
+  splitting: true,
   target: "node20",
   external: ["pg", "mongodb", "@simplewebauthn/server", "express", "@node-rs/argon2", "jose", "oauth4webapi"],
 });
