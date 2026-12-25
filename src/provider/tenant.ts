@@ -635,22 +635,25 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
   }
 
   async function verifyAccess(tokenStr: string): Promise<{ payload: JWTPayload; client: OAuthClient; user: User | null; scopes: string[] } | null> {
+    const svc = await jwt();
+    let p: JWTPayload;
     try {
-      const p = await (await jwt()).verifyJwt(tokenStr, { issuer, audience: accessAudience, typ: AT_TYP });
-      if (p.tid !== tenantId || typeof p.sub !== "string" || typeof p.client_id !== "string") return null;
-      const client = await loadClient(p.client_id);
-      if (!client) return null;
-      const scopes = parseScope(typeof p.scope === "string" ? p.scope : "");
-      let user: User | null = null;
-      if (p.sub !== client.id) {
-        user = await loadUser(p.sub);
-        if (!user) return null;
-        if (config.jwt!.checkRevocation !== false && !(await stillStands(p, user, client, scopes))) return null;
-      }
-      return { payload: p, client, user, scopes };
+      p = await svc.verifyJwt(tokenStr, { issuer, audience: accessAudience, typ: AT_TYP });
     } catch {
       return null;
     }
+    // Past the signature, a failure is the database's: it must not read as "this token is invalid".
+    if (p.tid !== tenantId || typeof p.sub !== "string" || typeof p.client_id !== "string") return null;
+    const client = await loadClient(p.client_id);
+    if (!client) return null;
+    const scopes = parseScope(typeof p.scope === "string" ? p.scope : "");
+    let user: User | null = null;
+    if (p.sub !== client.id) {
+      user = await loadUser(p.sub);
+      if (!user) return null;
+      if (config.jwt!.checkRevocation !== false && !(await stillStands(p, user, client, scopes))) return null;
+    }
+    return { payload: p, client, user, scopes };
   }
 
   async function userinfo(req: EndpointRequest): Promise<EndpointResponse> {

@@ -77,7 +77,7 @@ export async function createServices(config: Config, overrides: ServiceOverrides
         if (e.type !== "mfa.factor_refused") return;
         const why = e.reason === "unbound"
           ? "right after an upgrade from 0.8.0, bind its secrets (examples/README.md); at any other time treat it as tampering: remove the factor, do not bind it"
-          : "no configured key opens its secret";
+          : "no configured key opens its secret, or it was copied from another account";
         console.warn(`[auth-server] MFA factor ${e.factorId} refused (${e.reason}): ${why}`);
       },
       sendInvitation: async ({ tenantId, invitation, token }) => {

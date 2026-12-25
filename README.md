@@ -5,7 +5,7 @@
 
 Self-hosted authentication and authorization for Node.js. Use it for in-house auth inside one app, or run it as the OAuth 2.1 / OpenID Connect provider your other apps sign in through.
 
-- Email + password (argon2id), database sessions and/or JWT access tokens with rotating refresh tokens and reuse detection. Sessions and refresh families end 30 days after they start (`session.absoluteTtlSeconds`, `refreshToken.absoluteTtlSeconds`); `signOut` revokes the refresh tokens minted from that session; access tokens (15 minutes by default) are refused as soon as the refresh token or session behind them ends (disable, reset, sign-out), at the cost of a few reads per request; `jwt.checkRevocation: false` skips the reads. Services that verify with `authloom/resource` accept them until they expire
+- Email + password (argon2id), database sessions and/or JWT access tokens with rotating refresh tokens and reuse detection. Sessions and refresh families end 30 days after they start (`session.absoluteTtlSeconds`, `refreshToken.absoluteTtlSeconds`); `signOut` revokes the refresh tokens minted from that session; access tokens (15 minutes by default) are refused as soon as the refresh token behind them is revoked or, without one, the session ends (disable, reset, sign-out), at the cost of a few reads per request; `jwt.checkRevocation: false` skips the reads. Services that verify with `authloom/resource` accept them until they expire
 - Email verification, password reset, magic links (you send the email, authloom handles the tokens)
 - MFA with TOTP and recovery codes; passkeys (WebAuthn), which also satisfy MFA
 - RBAC per tenant with wildcard permissions and optional scoped assignments
@@ -360,7 +360,7 @@ The `Dockerfile` at the repo root packages the OIDC login service in `examples/a
 
 - Any VM or a laptop: [`deploy/docker-compose.yml`](deploy/docker-compose.yml) runs Caddy (automatic HTTPS), authloom, Postgres and Redis; copy [`deploy/.env.example`](deploy/.env.example) to `deploy/.env` and fill it in. Use `AUTH_DOMAIN=localhost` for a laptop.
 - Azure Container Apps: [`deploy/azure-container-apps.md`](deploy/azure-container-apps.md), with costs.
-- Revocation: userinfo and introspection refuse an access token once the refresh token or session behind it has ended (`CHECK_REVOCATION=0` turns that off). `REVOKE_ON_SIGN_OUT=1` makes a sign-out end the refresh tokens that apps hold too (see [`examples/README.md`](examples/README.md#configuration)).
+- Revocation: userinfo and introspection refuse an access token once its refresh token is revoked or, without one, its session has ended (`CHECK_REVOCATION=0` turns that off). `REVOKE_ON_SIGN_OUT=1` makes a sign-out end the refresh tokens that apps hold too (see [`examples/README.md`](examples/README.md#configuration)).
 
 ## Development
 
