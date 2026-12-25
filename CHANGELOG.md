@@ -68,7 +68,7 @@ Refresh tokens issued by 0.8.0 do not name their session, so signing out does no
 
 ### Bug fixes
 
-- With `require("authloom")`, a wrong password answered 500 instead of 401 in the Express and Next.js integrations.
+- With `require("authloom")`, a wrong password answered 500 instead of 401 in the Express and Next.js integrations. The CommonJS files now share code to fix this, and ship without source maps.
 
 ### New
 

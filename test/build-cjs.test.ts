@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -42,5 +43,21 @@ it("the CommonJS build recognises errors across its entry points", async () => {
     expect((await guarded(new Request("http://app.test/", { headers: { authorization: "Bearer junk" } }), {})).status).toBe(401);
   } finally {
     rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+// tsup writes the absolute build path into the source maps of the CommonJS build, so package.json leaves those out.
+it("the npm package does not contain the path of the machine that built it", async () => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const dir = mkdtempSync(join(root, "node_modules", ".authloom-pack-"));
+  try {
+    await build({ ...(config as Options), config: false, dts: false, clean: false, silent: true, outDir: join(dir, "dist") });
+    copyFileSync(join(root, "package.json"), join(dir, "package.json"));
+    const out = execFileSync("npm", ["pack", "--dry-run", "--json", "--ignore-scripts"], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    const files = (JSON.parse(out) as [{ files: { path: string }[] }])[0].files.map((f) => f.path);
+    expect(files).toEqual(expect.arrayContaining(["dist/index.js", "dist/index.js.map", "dist/index.cjs", "dist/next/index.cjs"]));
+    expect(files.filter((f) => readFileSync(join(dir, f), "utf8").includes(root))).toEqual([]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

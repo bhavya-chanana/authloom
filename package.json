@@ -20,6 +20,7 @@
   "sideEffects": false,
   "files": [
     "dist",
+    "!dist/**/*.cjs.map",
     "migrations",
     "README.md",
     "NOTICE",
