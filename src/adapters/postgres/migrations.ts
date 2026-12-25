@@ -322,6 +322,12 @@ ALTER TABLE ${S}.refresh_tokens ADD COLUMN IF NOT EXISTS family_created_at times
 ALTER TABLE ${S}.refresh_tokens ADD COLUMN IF NOT EXISTS session_id text;
 `,
   },
+  {
+    id: "0008_authorization_code_session",
+    sql: (S) => `
+ALTER TABLE ${S}.authorization_codes ADD COLUMN IF NOT EXISTS session_id text;
+`,
+  },
 ];
 
 export interface RunMigrationsOptions {

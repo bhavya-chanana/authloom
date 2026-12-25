@@ -31,6 +31,13 @@ export interface Config {
   secureCookies: boolean;
   /** Passed to express "trust proxy" when set (e.g. "1" behind one reverse proxy). */
   trustProxy: string | undefined;
+  /** CHECK_REVOCATION=1: jwt.checkRevocation, so userinfo and introspection refuse a token as soon as what it came from is revoked. */
+  checkRevocation: boolean;
+  /**
+   * REVOKE_ON_SIGN_OUT=1: the provider's revokeOnSignOut. Signing in again signs the earlier session out (finishSignIn), so
+   * an app that asks for prompt=login then ends the refresh tokens other apps got from that session.
+   */
+  revokeOnSignOut: boolean;
   /**
    * How invitation and verification emails are sent: SMTP_URL (any SMTP server, Amazon SES included) or RESEND_API_KEY,
    * from MAIL_FROM. null falls back to the outbox below, which is refused when NODE_ENV=production.
@@ -59,6 +66,13 @@ export const DEFAULT_TENANT = "default";
 
 /** Scopes this server offers on top of the OIDC ones. "projects:*" belong to the B2B sample (examples/b2b-express). */
 export const EXTRA_SCOPES = ["orders:read", "projects:read", "projects:write"];
+
+/** An on/off variable: 1, or 0 / empty / unset. Anything else stops startup, so "true" is not silently off. */
+function flag(env: NodeJS.ProcessEnv, name: string): boolean {
+  const v = env[name] || "0";
+  if (v !== "0" && v !== "1") throw new Error(`${name} must be 1 or 0`);
+  return v === "1";
+}
 
 /** Reads a dev secret from `dir`, creating it on first use. */
 function persisted(dir: string, file: string, create: () => string, memory: boolean): string {
@@ -122,5 +136,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     mfaUnboundSecrets,
     secureCookies: url.protocol === "https:",
     trustProxy: env.TRUST_PROXY,
+    checkRevocation: flag(env, "CHECK_REVOCATION"),
+    revokeOnSignOut: flag(env, "REVOKE_ON_SIGN_OUT"),
   };
 }

@@ -185,6 +185,7 @@ const mkCode = (u: User, clientId: string, o: Partial<AuthorizationCode> = {}): 
   nonce: null,
   authTime: at(0),
   amr: ["pwd"],
+  sessionId: null,
   expiresAt: at(60_000),
   usedAt: null,
   familyId: null,
@@ -657,6 +658,20 @@ export function runAdapterConformance(
         expect((await a.getRefreshTokenByHash(r2.tokenHash))!.revokedAt!.getTime()).toBe(at(9).getTime());
         expect((await a.getRefreshTokenByHash(o.tokenHash))!.revokedAt).toBeNull();
       });
+      it("both ways of revoking cover used tokens (access tokens are checked against the row they were issued with)", async () => {
+        const u = await user();
+        const revokedAt = async (x: RefreshToken) => (await a.getRefreshTokenByHash(x.tokenHash))!.revokedAt?.getTime();
+        const byFamily = await a.createRefreshToken(mkRefresh(u));
+        await a.markRefreshTokenUsed(byFamily.id, at(1));
+        await a.revokeRefreshTokenFamily(byFamily.familyId, at(9));
+        expect(await revokedAt(byFamily)).toBe(at(9).getTime());
+        const byUser = await a.createRefreshToken(mkRefresh(u, { usedAt: at(1) }));
+        const bySession = await a.createRefreshToken(mkRefresh(u, { usedAt: at(1), sessionId: "s-1" }));
+        await a.revokeRefreshTokensByUser(u.id, at(10), { sessionId: "s-1" });
+        expect([await revokedAt(byUser), await revokedAt(bySession)]).toEqual([undefined, at(10).getTime()]);
+        await a.revokeRefreshTokensByUser(u.id, at(11));
+        expect(await revokedAt(byUser)).toBe(at(11).getTime());
+      });
       it("revokeRefreshTokensByUser revokes all of a user's tokens; with clientId only that client's", async () => {
         const u = await user();
         const other = await user();
@@ -686,6 +701,29 @@ export function runAdapterConformance(
         await a.revokeRefreshTokensByUser(u.id, at(5), { sessionId: sid });
         const revoked = async (x: RefreshToken): Promise<boolean> => (await a.getRefreshTokenByHash(x.tokenHash))!.revokedAt !== null;
         expect([await revoked(mine), await revoked(otherSession), await revoked(noSession), await revoked(othersUser)]).toEqual([true, false, false, false]);
+      });
+      it("no refresh token outlives a revocation that ran while tokens were being rotated", async () => {
+        const u = await user();
+        for (let round = 0; round < 2; round++) {
+          const familyId = id();
+          const stored: RefreshToken[] = [];
+          // What a refresh does (core/auth.ts, provider/tenant.ts): store the child, re-read the parent, and if that is revoked revoke the family.
+          const rotate = async (parent: RefreshToken, steps: number): Promise<void> => {
+            for (let i = 0; i < steps; i++) {
+              const child = await a.createRefreshToken(mkRefresh(u, { familyId, parentId: parent.id }));
+              stored.push(child);
+              if ((await a.getRefreshTokenByHash(parent.tokenHash))!.revokedAt) return a.revokeRefreshTokenFamily(familyId, at(3));
+              parent = child;
+            }
+          };
+          await Promise.all(Array.from({ length: 1500 }, () => a.createRefreshToken(mkRefresh(u, { familyId, usedAt: at(1) })))); // makes the revocation take a while
+          const parents = await Promise.all(Array.from({ length: 8 }, () => a.createRefreshToken(mkRefresh(u, { familyId }))));
+          const rotations = parents.map((p) => rotate(p, 100)); // 100: far more than fit into one revocation
+          await a.getRefreshTokenByHash(parents[0]!.tokenHash);
+          await (round % 2 ? a.revokeRefreshTokensByUser(u.id, at(2)) : a.revokeRefreshTokenFamily(familyId, at(2)));
+          await Promise.all(rotations);
+          for (const c of stored) expect((await a.getRefreshTokenByHash(c.tokenHash))!.revokedAt).not.toBeNull();
+        }
       });
     });
 
@@ -1137,6 +1175,7 @@ export function runAdapterConformance(
           nonce: "n-1",
           amr: ["pwd", "otp"],
           authTime: at(3),
+          sessionId: id(),
           usedAt: at(4),
           familyId: id(),
           createdAt: at(2),
@@ -1144,8 +1183,12 @@ export function runAdapterConformance(
         expect(await a.createAuthorizationCode(code)).toEqual(code);
         expect(await a.getAuthorizationCode(code.codeHash)).toEqual(code);
         const plain = await a.createAuthorizationCode(mkCode(u, c.id));
-        expect(plain).toMatchObject({ nonce: null, usedAt: null, familyId: null });
+        expect(plain).toMatchObject({ nonce: null, sessionId: null, usedAt: null, familyId: null });
         expect(await a.getAuthorizationCode("nope")).toBeNull();
+        // Using or cancelling a code keeps the session it came from.
+        expect((await a.markAuthorizationCodeUsed(plain.codeHash, at(5), null))!.sessionId).toBeNull();
+        const bound = await a.createAuthorizationCode(mkCode(u, c.id, { sessionId: "sess-1" }));
+        expect((await a.markAuthorizationCodeUsed(bound.codeHash, at(5), id()))!.sessionId).toBe("sess-1");
       });
       it("conflicts on duplicate code hash", async () => {
         const u = await user();

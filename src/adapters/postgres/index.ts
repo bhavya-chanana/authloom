@@ -84,6 +84,19 @@ export function postgresAdapter(opts: PostgresAdapterOptions): DatabaseAdapter {
     return one(`UPDATE ${T(table)} SET ${sets.join(", ")} WHERE id = $1${guard} RETURNING *`, params, map);
   };
 
+  /**
+   * Revoke refresh tokens. An UPDATE sees only rows committed before it started, so it misses a child that a refresh stores
+   * meanwhile: repeat until a fresh read finds nothing left. (Zero rows changed is not enough: the UPDATE may have waited for
+   * another revocation of the same rows.) A child stored after that read started has a parent already revoked, and the refresh
+   * re-reads the parent after storing the child, then revokes the family itself.
+   */
+  const revokeRefreshTokens = async (where: string, params: unknown[]): Promise<void> => {
+    const live = `${where} AND revoked_at IS NULL`;
+    // `$2::timestamptz IS NOT NULL` only gives the SELECT the same parameters as the UPDATE.
+    do await q(`UPDATE ${T("refresh_tokens")} SET revoked_at = $2 WHERE ${live}`, params);
+    while ((await q(`SELECT 1 FROM ${T("refresh_tokens")} WHERE ${live} AND $2::timestamptz IS NOT NULL LIMIT 1`, params)).rowCount);
+  };
+
   /** scope filter shared by listUserRoles / listUserPermissions. */
   const scopeFilter = (scope: string | null | undefined, params: unknown[]): string => {
     if (scope === undefined) return "";
@@ -239,21 +252,19 @@ export function postgresAdapter(opts: PostgresAdapterOptions): DatabaseAdapter {
         [id, usedAt],
         mapRefresh,
       ),
-    async revokeRefreshTokenFamily(familyId, revokedAt) {
-      await q(`UPDATE ${T("refresh_tokens")} SET revoked_at = $2 WHERE family_id = $1 AND revoked_at IS NULL`, [familyId, revokedAt]);
-    },
+    revokeRefreshTokenFamily: (familyId, revokedAt) => revokeRefreshTokens("family_id = $1", [familyId, revokedAt]),
     async revokeRefreshTokensByUser(userId, revokedAt, opts) {
       const params: unknown[] = [userId, revokedAt];
-      let filter = "";
+      let where = "user_id = $1";
       if (opts?.clientId !== undefined) {
         params.push(opts.clientId);
-        filter += `AND client_id = $${params.length} `;
+        where += ` AND client_id = $${params.length}`;
       }
       if (opts?.sessionId !== undefined) {
         params.push(opts.sessionId);
-        filter += `AND session_id = $${params.length}`;
+        where += ` AND session_id = $${params.length}`;
       }
-      await q(`UPDATE ${T("refresh_tokens")} SET revoked_at = $2 WHERE user_id = $1 AND revoked_at IS NULL ${filter}`, params);
+      await revokeRefreshTokens(where, params);
     },
 
     // ── verification tokens
@@ -445,9 +456,9 @@ export function postgresAdapter(opts: PostgresAdapterOptions): DatabaseAdapter {
     },
     createAuthorizationCode: (c) =>
       insert(
-        `INSERT INTO ${T("authorization_codes")} (code_hash, client_id, user_id, tenant_id, redirect_uri, scope, code_challenge, code_challenge_method, nonce, auth_time, amr, expires_at, used_at, family_id, created_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING *`,
-        [c.codeHash, c.clientId, c.userId, c.tenantId, c.redirectUri, c.scope, c.codeChallenge, c.codeChallengeMethod, c.nonce, c.authTime, c.amr, c.expiresAt, c.usedAt, c.familyId, c.createdAt],
+        `INSERT INTO ${T("authorization_codes")} (code_hash, client_id, user_id, tenant_id, redirect_uri, scope, code_challenge, code_challenge_method, nonce, auth_time, amr, expires_at, used_at, family_id, created_at, session_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING *`,
+        [c.codeHash, c.clientId, c.userId, c.tenantId, c.redirectUri, c.scope, c.codeChallenge, c.codeChallengeMethod, c.nonce, c.authTime, c.amr, c.expiresAt, c.usedAt, c.familyId, c.createdAt, c.sessionId],
         mapAuthCode,
       ),
     getAuthorizationCode: (codeHash) =>

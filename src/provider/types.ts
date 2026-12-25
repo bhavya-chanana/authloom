@@ -34,6 +34,16 @@ export interface ProviderOptions {
   refreshTokenTtlSeconds?: number;
   /** Scopes beyond the OIDC ones that clients may be allowed to request (e.g. "api:read"). */
   extraScopes?: string[];
+  /**
+   * Tie each client refresh token to the session that authorized it, so signing that session out (`signOut`, the sign-out
+   * and logout routes) revokes it, and a code whose session has ended gives no tokens. A session that expires on its own
+   * revokes nothing, and signing out of a newer session does not reach tokens from an earlier one. Default false: OpenID Connect
+   * Back-Channel Logout 1.0 section 2.7 says refresh tokens granted with offline_access normally survive a logout. Applies
+   * to refresh tokens issued while it is on. Needs `ProviderSessionInfo.sessionId` and an adapter that stores
+   * `AuthorizationCode.sessionId` (authloom's own do); without either, sign-ins of clients fail. Deploy this version to
+   * every instance before you turn it on: codes issued by an older one name no session.
+   */
+  revokeOnSignOut?: boolean;
   /** Audience of access tokens issued to clients. Default: config.jwt.audience. */
   accessTokenAudience?: string | string[];
   /** Add custom claims to ID tokens and userinfo (e.g. roles). Return only JSON values. */
@@ -50,6 +60,11 @@ export interface CreateClientInput {
   scopes?: string[];
   /** "none" makes a public client (PKCE only, no secret). Default "client_secret_basic". */
   tokenEndpointAuthMethod?: ClientAuthMethod;
+  /**
+   * Skip the consent screen: only for apps you own. Default false. Changed from true to false, users are asked at their next
+   * sign-in to the app; until then its unredeemed codes and refresh tokens are refused. With `jwt.checkRevocation`,
+   * access tokens it already holds are refused for good.
+   */
   firstParty?: boolean;
   metadata?: Record<string, Json>;
 }
@@ -73,6 +88,11 @@ export interface ProviderSessionInfo {
   /** When the user authenticated (session.createdAt). */
   authTime: Date;
   amr: AuthMethod[];
+  /**
+   * session.id. The framework adapters always set it. `revokeOnSignOut` requires it; with `jwt.checkRevocation`, userinfo
+   * and introspection refuse access tokens of a sign-in without it, unless a refresh token was issued too.
+   */
+  sessionId?: string;
 }
 
 export type AuthorizeResult =
@@ -139,6 +159,7 @@ export interface ProviderTenant {
   endSession(req: EndpointRequest): Promise<{ url: string | null; signOutUserId: string | null }>;
   /** Users can revoke an app's access from your account settings. */
   listConsents(userId: string): Promise<Array<{ clientId: string; clientName: string; scopes: string[]; updatedAt: Date }>>;
+  /** Ends the app's consent and refresh tokens. Codes of this user not redeemed yet (they live a minute) stop working for every app. */
   revokeConsent(userId: string, clientId: string): Promise<void>;
 }
 

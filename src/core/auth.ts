@@ -3,7 +3,7 @@ import { AdapterConflictError } from "../adapter.js";
 import type { AccessTokenClaims, AuthloomTenant, SignUpResult, TokenPair } from "../config.js";
 import { AuthloomError } from "../errors.js";
 import type { AuthMethod, Json, RequestContext, Session, User, VerificationToken, VerificationTokenType } from "../types.js";
-import { addSeconds, claimRefreshToken, DAY, refreshAbsoluteTtl, revokeUserCredentials, sessionAbsoluteTtl, toPublicUser, type AuthloomInternals } from "./context.js";
+import { addSeconds, claimRefreshToken, DAY, hasLiveSession, refreshAbsoluteTtl, refreshTokenStands, revokeUserCredentials, sessionAbsoluteTtl, toPublicUser, type AuthloomInternals } from "./context.js";
 import { normalizeEmail, parseEmail } from "./email.js";
 import { applyAutoJoin, assertSignUpAllowed, assertSsoNotRequired, scrubUnverifiedCredentials, ssoConnectionRequiredFor, verificationRequired } from "./org.js";
 import { checkPasswordPolicy, hashPassword, needsRehash, verifyDummy, verifyPassword } from "./password.js";
@@ -107,11 +107,10 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
     sessionId: string | null;
   }
 
-  async function newRefreshToken(userId: string, f: Family) {
-    const raw = crypto.randomToken();
+  async function storeRefreshToken(userId: string, f: Family, tokenHash: string) {
     const t = now();
     const end = addSeconds(f.authTime ?? f.familyCreatedAt, refreshAbsolute);
-    const row = await adapter.createRefreshToken({
+    return adapter.createRefreshToken({
       id: crypto.generateId(t.getTime()),
       userId,
       tenantId,
@@ -122,25 +121,27 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
       familyCreatedAt: new Date(f.familyCreatedAt),
       sessionId: f.sessionId,
       familyId: f.familyId,
-      tokenHash: crypto.sha256Hex(raw),
+      tokenHash,
       parentId: f.parentId,
       expiresAt: new Date(Math.min(addSeconds(t, refreshTtl).getTime(), end.getTime())),
       usedAt: null,
       revokedAt: null,
       createdAt: t,
     });
-    return { raw, row };
   }
 
   async function pair(userId: string, f: Family, extra?: Record<string, unknown>): Promise<TokenPair> {
     const svc = await internals.jwtService();
-    const access = await svc.sign(userId, extra, { issuer: internals.issuerFor(tenantId)!, tid: tenantId, amr: f.amr });
-    const rt = await newRefreshToken(userId, f);
+    const refreshToken = crypto.randomToken();
+    const refreshTokenHash = crypto.sha256Hex(refreshToken);
+    // The access token always names its refresh token, so turning jwt.checkRevocation on later covers tokens already issued.
+    const access = await svc.sign(userId, extra, { issuer: internals.issuerFor(tenantId)!, tid: tenantId, amr: f.amr, refreshTokenHash });
+    const row = await storeRefreshToken(userId, f, refreshTokenHash);
     return {
       accessToken: access.token,
       expiresIn: access.expiresIn,
-      refreshToken: rt.raw,
-      refreshTokenExpiresAt: rt.row.expiresAt,
+      refreshToken,
+      refreshTokenExpiresAt: row.expiresAt,
       tokenType: "Bearer",
     };
   }
@@ -352,8 +353,7 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
       if (addSeconds(f.authTime ?? f.familyCreatedAt, refreshAbsolute).getTime() <= now().getTime()) throw new AuthloomError("LOGIN_REQUIRED", "Sign in again to get tokens");
       const result = await pair(userId, f, extraClaims);
       // Close the race with a sign-out that ended the session before this family was stored (signOut deletes, then revokes).
-      const live = (s: Session) => s.id === f.sessionId && Math.min(s.expiresAt.getTime(), addSeconds(s.createdAt, sessionAbsolute).getTime()) > now().getTime();
-      if (f.sessionId && !(await adapter.listSessionsByUser(userId)).some(live)) {
+      if (f.sessionId && !(await hasLiveSession(internals, userId, (s) => s.id === f.sessionId))) {
         await adapter.revokeRefreshTokenFamily(f.familyId, now());
         throw new AuthloomError("INVALID_TOKEN", "The session has ended");
       }
@@ -407,7 +407,13 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
     async verifyAccessToken(accessToken, opts): Promise<AccessTokenClaims> {
       const svc = await internals.jwtService();
       const claims = await svc.verify(accessToken, { ...opts, issuer: internals.issuerFor(tenantId)! });
-      if (claims.tid !== tenantId) throw new AuthloomError("INVALID_TOKEN", "Invalid access token");
+      const invalid = () => new AuthloomError("INVALID_TOKEN", "Invalid access token");
+      if (claims.tid !== tenantId) throw invalid();
+      if (opts?.checkRevocation ?? config.jwt?.checkRevocation) {
+        const [stands, user] = await Promise.all([refreshTokenStands(internals, tenantId, claims.sub, claims.al_rt), findUser(claims.sub)]);
+        // The user and SSO checks match validateSession: neither a late-stored row nor newly enforced SSO shows on the row itself.
+        if (!stands || !user || user.disabledAt || (await ssoConnectionRequiredFor(internals, tenantId, user.email, claims.amr))) throw invalid();
+      }
       return claims;
     },
 
