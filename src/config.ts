@@ -136,7 +136,8 @@ export interface Cnsa2Config {
   /**
    * Hashes and encrypted values written before the mode was turned on. "migrate": they still work, and are replaced when
    * they are next written. "refuse": they are rejected, so people sign in again, and API keys and client secrets are issued
-   * again. Passwords work with both. Required: neither is right for everyone.
+   * again. Passwords work with both. Required: neither is right for everyone. Going from "migrate" to "refuse", wait until the
+   * longest session or refresh token from before has ended (docs/onboarding.md, "CNSA 2.0 algorithms").
    */
   existingData: "migrate" | "refuse";
   /** Features to use although they need an algorithm that is not on the list. */

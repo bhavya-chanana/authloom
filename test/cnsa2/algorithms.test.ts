@@ -3,6 +3,7 @@
  * exceptions only SHA-384, SHA-512, AES-256-GCM and ML-DSA-87 may appear, plus Argon2id for passwords.
  */
 import nodeCrypto from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSecretBox } from "../../src/core/secret-box.js";
@@ -159,6 +160,25 @@ describe("algorithms in use", () => {
     const allowed = ["aes-256-gcm", "argon2id", "ml-dsa-87", "sha384", "sha512"];
     expect(seen().filter((a) => !allowed.includes(a))).toEqual([]);
     expect(seen()).toEqual(expect.arrayContaining(["aes-256-gcm", "argon2id", "sha384", ...(mlDsa ? ["ml-dsa-87"] : [])]));
+  });
+
+  // The test above sees only the flows it runs. A file missing here is a new use of SHA-1 or SHA-256: make it follow `cnsa2`
+  // (or an exception), then list it.
+  it("only these source files name SHA-1 or SHA-256", () => {
+    const src = new URL("../../src/", import.meta.url);
+    const files = readdirSync(src, { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".ts"));
+    const named = files.filter((f) => /["'`]sha-?(1|256)["'`]|\bsha256Hex\b/i.test(readFileSync(new URL(f.replaceAll("\\", "/"), src), "utf8")));
+    expect(named.map((f) => f.replaceAll("\\", "/")).sort()).toEqual([
+      "core/crypto.ts",
+      "core/jwt.ts",
+      "core/password.ts",
+      "core/secret-box.ts",
+      "core/totp.ts",
+      "http/core.ts",
+      "http/signed.ts",
+      "provider/tenant.ts",
+      "provider/util.ts",
+    ]);
   });
 
   it("the recorder sees what the default mode uses", async () => {

@@ -10,7 +10,7 @@ import { createSecretBox } from "../../src/core/secret-box.js";
 import { createCore } from "../../src/http/core.js";
 import { signJson, verifyJson } from "../../src/http/signed.js";
 import { createAuthloom, generateKeyPairPem, localKms, pwnedPasswords } from "../../src/index.js";
-import type { AuthloomConfig, Cnsa2Config, Cnsa2Exception, KeyManagementProvider } from "../../src/index.js";
+import type { Authloom, AuthloomConfig, Cnsa2Config, Cnsa2Exception, KeyManagementProvider } from "../../src/index.js";
 import { createOAuth, github } from "../../src/oauth/index.js";
 import { createProvider } from "../../src/provider/index.js";
 import { signKwAfter } from "../../src/provider/util.js";
@@ -229,6 +229,7 @@ describe("encrypted values", () => {
 
   it("localKms needs the option too, and follows it", async () => {
     expect(thrown(() => start(refuse, { kms: localKms(SECRET) })).message).toContain("localKms");
+    expect(thrown(() => start(refuse, { kms: { ...localKms(SECRET) } })).message).toContain("localKms"); // a copy too
     expect(thrown(() => localKms(SECRET, "local", { cnsa2: "on" as never })).code).toBe("CONFIG_ERROR");
     start(refuse, { kms: localKms(SECRET, "local", { cnsa2: "refuse" }) });
     for (const [mode, other] of [[refuse, "migrate"], [migrate, "refuse"]] as const) {
@@ -268,7 +269,7 @@ describe("signed cookies and markers", () => {
     const cnsa2 = mode && { ...mode, exceptions: ["social-login" as const] };
     const auth = createAuthloom({ adapter: memoryAdapter(), secret: SECRET, ...(cnsa2 ? { cnsa2 } : {}) });
     const oauth = createOAuth(auth, { providers: [github({ clientId: "c", clientSecret: "s", redirectUri: "https://app.test/oauth/github/callback" })] });
-    for (const a of [auth, { ...auth }]) {
+    for (const a of [auth, { ...auth }, { ...auth.tenant("default") }, { ...auth, tenant: (id: string) => ({ ...auth.tenant(id) }) }] as Authloom[]) {
       const core = createCore(a, { secret: SECRET, oauth } as Parameters<typeof createCore>[1]);
       const r = await core.handle({ method: "GET", url: "https://app.test/oauth/github", path: "/oauth/github", header: () => null, body: {}, ip: null }, () => undefined);
       const cookie = r!.cookies.find((c) => c.includes("oauth"))!;

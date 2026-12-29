@@ -225,8 +225,8 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
   }
   const secret = options.secret;
   // The state cookies live 10 minutes; with "migrate" one set just before `cnsa2` was turned on is still good.
-  // A copy of `auth` ({ ...auth }) does not carry the internals; its tenants do.
-  const cnsa2 = (findInternals(auth) ?? findInternals(auth?.tenant?.(auth.tenantId)))?.cnsa2?.existingData;
+  // A copy ({ ...auth }) does not carry the internals, but it holds the same `sso` object, which does.
+  const cnsa2 = (findInternals(auth) ?? findInternals(auth?.sso))?.cnsa2?.existingData;
   const stateHashes: SignedHash[] = cnsa2 === "migrate" ? ["SHA-384", "SHA-256"] : cnsa2 ? ["SHA-384"] : ["SHA-256"];
   // Fail closed: Secure unless NODE_ENV says development or test (browsers accept Secure cookies on http://localhost).
   const ck = resolveCookieConfig(options.cookie, !["development", "test"].includes(process.env.NODE_ENV ?? ""));

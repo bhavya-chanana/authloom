@@ -44,7 +44,7 @@ function buildTenant(internals: AuthloomInternals, tenantId: string): AuthloomTe
     apiKeys: guarded(createApiKeys(internals, tenantId), ensure),
     invitations: guarded(createInvitations(internals, tenantId), ensure),
     domains: guarded(createDomains(internals, tenantId), ensure),
-    sso: guarded(createSso(internals, tenantId), ensure),
+    sso: attachInternals(guarded(createSso(internals, tenantId), ensure), internals), // see createCore
   } satisfies AuthloomTenant;
   return attachInternals(api, internals);
 }

@@ -1756,7 +1756,7 @@ keys: [
 
 #### CNSA 2.0 algorithms
 
-`cnsa2` is an opt-in mode in which authloom's own cryptography uses only algorithms on the NSA's CNSA 2.0 list (FAQ v2.1, December 2024), except password hashing, which stays Argon2id. Without the setting nothing changes, and ES256 stays the default.
+`cnsa2` is an opt-in mode in which authloom's own cryptography uses only algorithms on the NSA's CNSA 2.0 list (FAQ v2.1, December 2024), except password hashing, which stays Argon2id. Without the setting nothing changes, and ES256 stays the default. The list names SHA-384 but not HMAC or HKDF: authloom uses both only over SHA-384, as the draft CNSA 2.0 profile for TLS 1.3 does with HKDF.
 
 The mode is about which algorithms authloom calls. It is not a statement that your system meets CNSA 2.0: that also depends on products that have passed official testing, and on everything listed under "What stays outside authloom".
 
@@ -1811,6 +1811,7 @@ authloom exchanges no keys and signs no software, so it uses neither ML-KEM-1024
 - The connection to the database, its login, and its encryption at rest.
 - Your KMS. authloom's data keys are AES-256; how your KMS wraps them is up to it. `localKms` needs its own option: `localKms(secret, keyId, { cnsa2: "migrate" })`, with the same value as `existingData` (another value is a `CONFIG_ERROR`).
 - How the authloom package was signed and delivered, and your own code, hooks and rate limiter.
+- The auth server in `examples/auth-server` and the Docker image built from it. They have no `cnsa2` setting and sign their own cookies with HMAC-SHA-256.
 
 **Existing data.** Passwords work with both settings. There is no database migration.
 
@@ -1827,13 +1828,13 @@ authloom exchanges no keys and signs no software, so it uses neither ML-KEM-1024
   | OAuth provider tokens (`storeTokens`) | At the next social login or refresh |
   | SSO client secrets | When you save the secret again |
 
-- `"refuse"`: they are rejected. People sign in again, and you issue API keys and client secrets again. Recovery codes, TOTP factors, stored OAuth tokens and SSO client secrets from before stop working too, so replace them first or start with `"migrate"`.
+- `"refuse"`: they are rejected. People sign in again, and you issue API keys and client secrets again. Recovery codes, TOTP factors, stored OAuth tokens and SSO client secrets from before stop working too, so replace them first or start with `"migrate"`. Encrypted values whose data key your own KMS wrapped keep working, because nothing in them depends on SHA-256.
 
 **Turn it on in this order:**
 
 1. Deploy this version of authloom on every instance, with the mode still off. It can already read what the mode writes; an older version cannot.
 2. Move to Node.js 24.7+ or Bun 1.5+, and check that every service that verifies your tokens can verify ML-DSA-87.
-3. Check the token size. An access token is about 6.7 KB, because an ML-DSA-87 signature alone is 4,627 bytes. Node.js accepts 16 KB of request headers in total by default, many proxies 8 KB, and a browser cookie holds about 4 KB, so do not put these tokens in cookies.
+3. Check the token size. An access token is about 6.7 KB, because an ML-DSA-87 signature alone is 4,627 bytes. Node.js accepts 16 KB of request headers in total by default, many proxies 8 KB, and a browser cookie holds about 4 KB, so do not put these tokens in cookies. The OIDC provider also puts signed tokens in URLs: about 7 KB on the way to your consent page, and an ID token as `id_token_hint` at logout. nginx refuses a request line over 8 KB by default, so raise `large_client_header_buffers` there.
 4. Turn the mode on with `existingData: "migrate"`. Keep the old signing key until the tokens it signed have run out:
 
    ```ts
@@ -1850,7 +1851,7 @@ authloom exchanges no keys and signs no software, so it uses neither ML-KEM-1024
 
    An old key is allowed only with `"migrate"`, as `verify-only` and with `verifyUntil`. Instances that still run without the mode must already know the new signing key, so add it there first as `verify-only` ([rotation steps](#4-security-checklist-for-production)). Give it an explicit `kid`, as above: the default `kid` is a thumbprint that changes with the mode, and resource servers would not find it in a JWKS from an instance without the mode. OAuth and SSO logins in progress during the deploy may fail once. While instances with and without the mode run side by side, two SCIM updates of the same resource at the same moment can both succeed even though each carries `If-Match`; pause SCIM provisioning during the deploy if that matters to you.
 5. After `verifyUntil`, set `cnsa2: true` in `createResourceServer`. It accepts only ML-DSA-87 at once, so do not set it earlier.
-6. When the old values are replaced, switch to `existingData: "refuse"`.
+6. Switch to `existingData: "refuse"` when the old values are replaced, and at least 30 days after the last instance turned the mode on (longer if you raised a lifetime in `session` or `refreshToken`). By then every session and refresh token from before has ended. If you switch earlier, authloom no longer recognizes an old session or refresh token, although newer refresh tokens that came from it still work: signing out with the old session does not end them, and reuse of the old token is not detected. A password reset and `signOutEverywhere` still end them.
 
 You can turn the mode off again: every instance on this version still reads what the mode wrote. Keep the ML-DSA-87 key as `verify-only` until its tokens have run out.
 

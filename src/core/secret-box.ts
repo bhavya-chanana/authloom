@@ -200,7 +200,8 @@ export function localKms(secret: string, keyId = "local", opts: { cnsa2?: Existi
   const version = cnsa2 ? "3" : "2";
   const aadFor = (id: string) => Buffer.from(`authloom:local-kms:${id}`, "utf8");
   const versionOf = (parts: string[]) => (parts.length === 4 ? parts[0]! : "");
-  const provider: KeyManagementProvider = {
+  const provider: LocalKms = {
+    [LOCAL_KMS]: cnsa2 ?? null,
     keyId,
     async wrapKey(dataKey) {
       const { iv, ct, tag } = seal(keys.get(version)!, Buffer.from(dataKey).toString("base64"), aadFor(keyId));
@@ -221,10 +222,11 @@ export function localKms(secret: string, keyId = "local", opts: { cnsa2?: Existi
     },
     ...(cnsa2 === "migrate" ? { needsRewrap: (wrapped: string) => versionOf(wrapped.split(".")) !== "3" } : {}),
   };
-  localKmsModes.set(provider, cnsa2 ?? null);
   return provider;
 }
 
-const localKmsModes = new WeakMap<KeyManagementProvider, ExistingData | null>();
+/** A property rather than a WeakMap, so that a copy ({ ...kms }) still says what it is. */
+const LOCAL_KMS = Symbol.for("authloom.localKms");
+type LocalKms = KeyManagementProvider & { [LOCAL_KMS]?: ExistingData | null };
 /** The `cnsa2` option a localKms was made with (null: none), so `createAuthloom` can refuse one that differs from its own. Undefined for any other KMS. */
-export const localKmsMode = (kms: KeyManagementProvider): ExistingData | null | undefined => localKmsModes.get(kms);
+export const localKmsMode = (kms: KeyManagementProvider): ExistingData | null | undefined => (kms as LocalKms)[LOCAL_KMS];
