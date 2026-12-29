@@ -1,6 +1,7 @@
 import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes } from "node:crypto";
 import type { KeyManagementProvider } from "../config.js";
 import { AuthloomError } from "../errors.js";
+import type { ExistingData } from "./crypto.js";
 
 export interface SecretBox {
   /** `aad` binds the ciphertext to a context (e.g. the record it belongs to); decrypt must pass the same value. */
@@ -59,6 +60,9 @@ function open(key: Buffer, iv: string, ct: string, tag: string, aad: Buffer | un
  * never the key itself). Values written by 0.8.0 and earlier (`v2.<keyRef>...` and `v1.<iv>...`, keyed by
  * HKDF with an empty salt) still decrypt with any configured secret and report needsReencrypt.
  *
+ * With `cnsa2`: the same with HKDF-SHA384 and HMAC-SHA384, format `v4.<keyRef>...`. v1 to v3 values decrypt only with
+ * "migrate". v4 values decrypt with the mode off too, so it can be turned off again.
+ *
  * With `kms`: envelope encryption. A fresh 256-bit data key per value encrypts it (AES-256-GCM), the KMS wraps
  * the data key. Format `e1.<keyId>.<wrapped>.<iv>.<ciphertext>.<tag>`, every field base64url so dots in
  * ids can't break parsing. v1/v2/v3 values still decrypt when `secret` is also configured.
@@ -69,6 +73,7 @@ export function createSecretBox(
   secret: string | string[] | undefined,
   purpose: SecretBoxPurpose = "totp",
   kms?: KeyManagementProvider,
+  cnsa2: ExistingData | null = null,
 ): SecretBox {
   const { info, needs } = PURPOSES[purpose];
   const list = secret === undefined ? [] : Array.isArray(secret) ? secret : [secret];
@@ -84,14 +89,19 @@ export function createSecretBox(
     throw new AuthloomError("CONFIG_ERROR", "`kms` needs a keyId, wrapKey and unwrapKey");
   }
 
-  const derive = (salt: Buffer): KeyEntry[] =>
+  const derive = (hash: "sha256" | "sha384", salt: Buffer): KeyEntry[] =>
     [...new Set(list)].map((s) => {
-      const key = Buffer.from(hkdfSync("sha256", s, salt, info, 32));
-      return { key, ref: createHmac("sha256", key).update("authloom:keyid").digest().subarray(0, 8).toString("base64url") };
+      const key = Buffer.from(hkdfSync(hash, s, salt, info, 32));
+      return { key, ref: createHmac(hash, key).update("authloom:keyid").digest().subarray(0, 8).toString("base64url") };
     });
-  const keys = derive(KDF_SALT);
-  const legacyKeys = derive(EMPTY_SALT);
-  const current = keys[0];
+  const readSha256 = cnsa2 !== "refuse";
+  const keysByVersion: Record<string, KeyEntry[]> = {
+    v4: derive("sha384", KDF_SALT),
+    v3: readSha256 ? derive("sha256", KDF_SALT) : [],
+    v2: readSha256 ? derive("sha256", EMPTY_SALT) : [],
+  };
+  const version = cnsa2 ? "v4" : "v3";
+  const current = keysByVersion[version]![0];
   const kmsAad = (aad: string | undefined) => Buffer.from(JSON.stringify([purpose, aad ?? null]), "utf8");
   const plainAad = (aad: string | undefined) => (aad === undefined ? undefined : Buffer.from(aad, "utf8"));
 
@@ -107,11 +117,13 @@ export function createSecretBox(
     }
   }
 
+  const needsRewrap = (e1: string[]): boolean => !!e1[1] && !!e1[2] && kms?.needsRewrap?.(fromB64s(e1[2]), fromB64s(e1[1])) === true;
+
   return {
     async encrypt(plain, aad) {
       if (kms) return encryptKms(kms, plain, aad);
       const { iv, ct, tag } = seal(current!.key, plain, plainAad(aad));
-      return ["v3", current!.ref, iv, ct, tag].join(".");
+      return [version, current!.ref, iv, ct, tag].join(".");
     },
 
     async decrypt(token, aad) {
@@ -129,16 +141,16 @@ export function createSecretBox(
             dataKey.fill(0);
           }
         }
-        if (parts[0] === "v3" || parts[0] === "v2") {
+        if (parts[0] === "v4" || parts[0] === "v3" || parts[0] === "v2") {
           const [v, ref, iv, ct, tag, extra] = parts;
-          const entry = (v === "v3" ? keys : legacyKeys).find((k) => k.ref === ref);
+          const entry = keysByVersion[v]!.find((k) => k.ref === ref);
           if (!entry || !iv || ct === undefined || !tag || extra !== undefined) throw fail();
           return open(entry.key, iv, ct, tag, plainAad(aad));
         }
         if (parts[0] === "v1") {
           const [, iv, ct, tag, extra] = parts;
           if (!iv || ct === undefined || !tag || extra !== undefined) throw fail();
-          for (const k of legacyKeys) {
+          for (const k of keysByVersion.v2!) {
             try {
               return open(k.key, iv, ct, tag, plainAad(aad));
             } catch {
@@ -157,9 +169,9 @@ export function createSecretBox(
       const parts = token.split(".");
       if (kms) {
         if (parts[0] !== "e1" || parts.length !== 6) return true;
-        return parts[1] !== b64s(kms.keyId);
+        return parts[1] !== b64s(kms.keyId) || needsRewrap(parts);
       }
-      return !(parts[0] === "v3" && parts.length === 5 && parts[1] === current!.ref);
+      return !(parts[0] === version && parts.length === 5 && parts[1] === current!.ref);
     },
   };
 }
@@ -170,31 +182,49 @@ export function createSecretBox(
  * protection beyond `secret` itself. For a real KMS, implement the same interface over AWS KMS, GCP KMS or
  * Vault Transit. The key id is bound as AAD, so a wrapped key only unwraps under the id it was wrapped with.
  * Wraps are `2.<iv>.<ct>.<tag>` (salted HKDF); 0.8.0 wraps `<iv>.<ct>.<tag>` (unsalted) still unwrap.
+ *
+ * `cnsa2` (needed when `createAuthloom` has `cnsa2`): HKDF-SHA384 and wraps `3.<iv>.<ct>.<tag>`. "migrate" still unwraps the
+ * older ones, "refuse" does not. `3.` wraps unwrap without the option too, so the mode can be turned off again.
  */
-export function localKms(secret: string, keyId = "local"): KeyManagementProvider {
+export function localKms(secret: string, keyId = "local", opts: { cnsa2?: ExistingData } = {}): KeyManagementProvider {
   if (typeof secret !== "string" || secret.length < 32) {
     throw new AuthloomError("CONFIG_ERROR", "localKms requires a secret of at least 32 characters");
   }
   if (typeof keyId !== "string" || !keyId) throw new AuthloomError("CONFIG_ERROR", "localKms keyId must be a non-empty string");
-  const [key, legacyKey] = [KDF_SALT, EMPTY_SALT].map((salt) => Buffer.from(hkdfSync("sha256", secret, salt, "authloom:local-kms:v1", 32))) as [Buffer, Buffer];
+  const { cnsa2 } = opts;
+  if (cnsa2 !== undefined && cnsa2 !== "migrate" && cnsa2 !== "refuse") throw new AuthloomError("CONFIG_ERROR", 'localKms cnsa2 must be "migrate" or "refuse"');
+  const derive = (hash: string, salt: Buffer) => Buffer.from(hkdfSync(hash, secret, salt, "authloom:local-kms:v1", 32));
+  const readSha256 = cnsa2 !== "refuse";
+  /** By wrap version; "" is a 0.8.0 wrap, which has none. */
+  const keys = new Map([["3", derive("sha384", KDF_SALT)], ...(readSha256 ? ([["2", derive("sha256", KDF_SALT)], ["", derive("sha256", EMPTY_SALT)]] as const) : [])]);
+  const version = cnsa2 ? "3" : "2";
   const aadFor = (id: string) => Buffer.from(`authloom:local-kms:${id}`, "utf8");
-  return {
+  const versionOf = (parts: string[]) => (parts.length === 4 ? parts[0]! : "");
+  const provider: KeyManagementProvider = {
     keyId,
     async wrapKey(dataKey) {
-      const { iv, ct, tag } = seal(key, Buffer.from(dataKey).toString("base64"), aadFor(keyId));
-      return ["2", iv, ct, tag].join(".");
+      const { iv, ct, tag } = seal(keys.get(version)!, Buffer.from(dataKey).toString("base64"), aadFor(keyId));
+      return [version, iv, ct, tag].join(".");
     },
     async unwrapKey(wrapped, id) {
       if (id !== keyId) throw fail();
       try {
         const parts = wrapped.split(".");
-        const k = parts.length === 4 && parts[0] === "2" ? key : legacyKey;
-        const [iv, ct, tag, extra] = k === key ? parts.slice(1) : parts;
-        if (!iv || !ct || !tag || extra !== undefined) throw fail();
+        const v = versionOf(parts);
+        const k = keys.get(v);
+        const [iv, ct, tag, extra] = v ? parts.slice(1) : parts;
+        if (!k || !iv || !ct || !tag || extra !== undefined) throw fail();
         return new Uint8Array(Buffer.from(open(k, iv, ct, tag, aadFor(id)), "base64"));
       } catch {
         throw fail();
       }
     },
+    ...(cnsa2 === "migrate" ? { needsRewrap: (wrapped: string) => versionOf(wrapped.split(".")) !== "3" } : {}),
   };
+  localKmsModes.set(provider, cnsa2 ?? null);
+  return provider;
 }
+
+const localKmsModes = new WeakMap<KeyManagementProvider, ExistingData | null>();
+/** The `cnsa2` option a localKms was made with (null: none), so `createAuthloom` can refuse one that differs from its own. Undefined for any other KMS. */
+export const localKmsMode = (kms: KeyManagementProvider): ExistingData | null | undefined => localKmsModes.get(kms);

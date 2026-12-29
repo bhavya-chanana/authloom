@@ -21,13 +21,14 @@ import type {
 
 export const createOAuth: CreateOAuth = (auth: AuthloomTenant, options) => {
   const internals = getInternals(auth);
+  internals.cnsa2?.assertAllowed("social-login");
   const adapter = internals.adapter;
   const tenantId = auth.tenantId;
   const now = internals.now;
   const linking = options.accountLinking ?? "verified-email";
   const storeTokens = options.storeTokens === true;
   // Fail fast on a missing/short secret; distinct HKDF label so TOTP and OAuth ciphertexts aren't interchangeable.
-  const box = storeTokens ? createSecretBox(internals.config.secret, "oauth-tokens", internals.config.kms) : null;
+  const box = storeTokens ? createSecretBox(internals.config.secret, "oauth-tokens", internals.config.kms, internals.cnsa2?.existingData) : null;
   // Discovery, PKCE/state/nonce, code exchange and ID token validation are shared with enterprise SSO.
   const protocol = createOidcProtocol({ fetch: options.fetch, allowInsecureRequests: options.allowInsecureRequests, now });
 

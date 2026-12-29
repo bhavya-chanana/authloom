@@ -147,7 +147,7 @@ export function createSso(internals: AuthloomInternals, tenantId: string): Sso {
 
   let boxMemo: SecretBox | null = null;
   /** Built on first use: needs `secret` or `kms`, which only connections with a client secret require. */
-  const box = (): SecretBox => (boxMemo ??= createSecretBox(config.secret, "sso-client", config.kms));
+  const box = (): SecretBox => (boxMemo ??= createSecretBox(config.secret, "sso-client", config.kms, internals.cnsa2?.existingData));
 
   /** The connection, or null when missing or in another tenant. */
   async function own(id: string): Promise<SsoConnection | null> {
@@ -204,6 +204,7 @@ export function createSso(internals: AuthloomInternals, tenantId: string): Sso {
 
   return {
     async create(input: SsoConnectionInput) {
+      internals.cnsa2?.assertAllowed("sso");
       if (!input || typeof input !== "object") throw bad("SSO connection input is required");
       const issuer = assertIssuer(input.issuer);
       const row = {
@@ -275,6 +276,7 @@ export function createSso(internals: AuthloomInternals, tenantId: string): Sso {
     },
 
     async authorizationUrl(connectionId, opts) {
+      internals.cnsa2?.assertAllowed("sso");
       const c = await forLogin(connectionId);
       const redirectUri = assertRedirectUri(opts?.redirectUri);
       const protocol = await protocolFor(internals);
@@ -285,6 +287,7 @@ export function createSso(internals: AuthloomInternals, tenantId: string): Sso {
     },
 
     async callback(connectionId, input: SsoCallbackInput, ctx: RequestContext = {}): Promise<SsoCallbackResult> {
+      internals.cnsa2?.assertAllowed("sso");
       const c = await forLogin(connectionId);
       const st = input?.state as Partial<SsoAuthorizationState> | undefined;
       if (

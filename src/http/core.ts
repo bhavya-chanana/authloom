@@ -10,6 +10,7 @@ import { AuthloomError, isAuthloomError } from "../errors.js";
 import type { OAuth } from "../oauth/types.js";
 import type { EndpointRequest, EndpointResponse, Provider, ProviderSessionInfo, ProviderTenant } from "../provider/types.js";
 import type { PublicApiKey, PublicUser, Session } from "../types.js";
+import { findInternals } from "../core/accessor.js";
 import { looksLikeApiKey } from "../core/api-keys.js";
 import { permissionMatches } from "../core/rbac.js";
 import { bearerToken, parseCookies, resolveCookieConfig, serializeCookie } from "./cookies.js";
@@ -17,7 +18,7 @@ import type { CookieAttrs, SessionCookieOptions } from "./cookies.js";
 import { checkOrigin } from "./csrf.js";
 import { BEARER_CHALLENGE, HttpError, errorResponse } from "./errors.js";
 import type { ErrorResponse } from "./errors.js";
-import { signJson, verifyJson } from "./signed.js";
+import { signJson, verifyJson, type SignedHash } from "./signed.js";
 
 export interface HttpRequest {
   method: string;
@@ -223,6 +224,10 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
     throw new AuthloomError("CONFIG_ERROR", "authloom: `secret` must be at least 32 characters");
   }
   const secret = options.secret;
+  // The state cookies live 10 minutes; with "migrate" one set just before `cnsa2` was turned on is still good.
+  // A copy of `auth` ({ ...auth }) does not carry the internals; its tenants do.
+  const cnsa2 = (findInternals(auth) ?? findInternals(auth?.tenant?.(auth.tenantId)))?.cnsa2?.existingData;
+  const stateHashes: SignedHash[] = cnsa2 === "migrate" ? ["SHA-384", "SHA-256"] : cnsa2 ? ["SHA-384"] : ["SHA-256"];
   // Fail closed: Secure unless NODE_ENV says development or test (browsers accept Secure cookies on http://localhost).
   const ck = resolveCookieConfig(options.cookie, !["development", "test"].includes(process.env.NODE_ENV ?? ""));
   const allowedOrigins = new Set((options.allowedOrigins ?? []).map((o) => o.replace(/\/$/, "")));
@@ -607,7 +612,7 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
         codeVerifier: r.codeVerifier,
         nonce: r.nonce,
         exp: Date.now() + OAUTH_COOKIE_TTL * 1000,
-      });
+      }, stateHashes[0]);
       c.cookies.push(serializeCookie(flowCookie(OAUTH_COOKIE), value, oauthAttrs(OAUTH_COOKIE_TTL)));
       return redirect(r.url);
     });
@@ -618,7 +623,7 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
         const oauth = oauthFor(c);
         const raw = readFlowCookie(c.req, OAUTH_COOKIE);
         if (!raw) throw new AuthloomError("OAUTH_ERROR", "Missing OAuth state");
-        const data = (await verifyJson(secret, raw)) as Record<string, unknown> | null;
+        const data = (await verifyJson(secret, raw, stateHashes)) as Record<string, unknown> | null;
         if (!isObj(data)) throw new AuthloomError("OAUTH_ERROR", "Bad OAuth state signature");
         if (
           data.provider !== provider ||
@@ -671,7 +676,7 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
         connectionId,
         state: r.state,
         exp: Date.now() + OAUTH_COOKIE_TTL * 1000,
-      });
+      }, stateHashes[0]);
       c.cookies.push(serializeCookie(flowCookie(SSO_COOKIE), value, oauthAttrs(OAUTH_COOKIE_TTL)));
       return redirect(r.url);
     });
@@ -681,7 +686,7 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
       try {
         const raw = readFlowCookie(c.req, SSO_COOKIE);
         if (!raw) throw new AuthloomError("OAUTH_ERROR", "Missing SSO state");
-        const data = (await verifyJson(secret, raw)) as Record<string, unknown> | null;
+        const data = (await verifyJson(secret, raw, stateHashes)) as Record<string, unknown> | null;
         if (!isObj(data)) throw new AuthloomError("OAUTH_ERROR", "Bad SSO state signature");
         // The cookie is bound to the tenant and connection that started the login.
         if (data.tid !== c.auth.tenantId || data.connectionId !== connectionId || !isObj(data.state) || typeof data.exp !== "number" || data.exp < Date.now()) {

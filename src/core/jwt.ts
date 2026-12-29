@@ -3,7 +3,9 @@ import { calculateJwkThumbprint, exportJWK, importPKCS8, jwtVerify, SignJWT, err
 import type { AccessTokenClaims, JwtConfig, JwtSigningKey } from "../config.js";
 import type { AuthMethod } from "../types.js";
 import { AuthloomError } from "../errors.js";
-import { generateId } from "./crypto.js";
+import { generateId, type ExistingData } from "./crypto.js";
+
+const CNSA2_ALG = "ML-DSA-87";
 
 type Alg = NonNullable<JwtConfig["alg"]>;
 type KeyAlg = NonNullable<JwtSigningKey["alg"]>;
@@ -59,7 +61,11 @@ interface SigningEntry {
   verifyUntil?: Date;
 }
 
-export async function createJwtService(cfg: JwtConfig, now: () => Date): Promise<JwtService> {
+/**
+ * `cnsa2`: default key ids are SHA-384 thumbprints, "migrate" also accepts and publishes the SHA-256 ones. That only ML-DSA-87
+ * signs is checked by `resolveCnsa2` when the app starts.
+ */
+export async function createJwtService(cfg: JwtConfig, now: () => Date, cnsa2: ExistingData | null = null): Promise<JwtService> {
   if ((cfg.alg as string) === "RS256") {
     throw new AuthloomError(
       "CONFIG_ERROR",
@@ -87,7 +93,7 @@ export async function createJwtService(cfg: JwtConfig, now: () => Date): Promise
       const priv = createPrivateKey(pem);
       const pub = createPublicKey(priv);
       const jwk = await exportJWK(pub);
-      return { priv, entry: { kid: explicitKid ?? (await calculateJwkThumbprint(jwk)), alg, verifyKey: pub, publicJwk: jwk } as SigningEntry };
+      return { priv, entry: { kid: explicitKid ?? (await calculateJwkThumbprint(jwk, cnsa2 ? "sha384" : "sha256")), alg, verifyKey: pub, publicJwk: jwk } as SigningEntry };
     } catch (e) {
       if (e instanceof AuthloomError) throw e;
       if (alg.startsWith("ML-DSA")) {
@@ -99,6 +105,18 @@ export async function createJwtService(cfg: JwtConfig, now: () => Date): Promise
       }
       throw new AuthloomError("CONFIG_ERROR", `Invalid private key for ${alg}: ${(e as Error).message}`);
     }
+  }
+
+  /**
+   * Turning `cnsa2` on or off changes the default kid of a key (SHA-256 or SHA-384 thumbprint), and tokens signed before carry
+   * the other one. So the other one is a second name of the same key: with "migrate", and with the mode off for the only alg the
+   * mode signs with. "refuse" knows no SHA-256.
+   */
+  const otherKids = new Map<string, SigningEntry>();
+  async function addOtherKid(entry: SigningEntry, explicitKid: string | undefined): Promise<void> {
+    if (explicitKid !== undefined || cnsa2 === "refuse" || (cnsa2 === null && entry.alg !== CNSA2_ALG)) return;
+    const kid = await calculateJwkThumbprint(entry.publicJwk, cnsa2 ? "sha256" : "sha384");
+    otherKids.set(kid, { ...entry, kid });
   }
 
   if (cfg.keys !== undefined) {
@@ -125,6 +143,7 @@ export async function createJwtService(cfg: JwtConfig, now: () => Date): Promise
       if (verifyUntil) entry.verifyUntil = verifyUntil;
       if (verifyKeys.has(entry.kid)) throw new AuthloomError("CONFIG_ERROR", `Duplicate jwt.keys kid "${entry.kid}"`);
       verifyKeys.set(entry.kid, entry);
+      await addOtherKid(entry, k.kid);
       if (status === "active") {
         if (active) throw new AuthloomError("CONFIG_ERROR", "jwt.keys must have exactly one active key, found more than one");
         active = { priv, kid: entry.kid, alg: keyAlg };
@@ -148,6 +167,7 @@ export async function createJwtService(cfg: JwtConfig, now: () => Date): Promise
     fixedVerifyKey = entry.verifyKey;
     kid = entry.kid;
     verifyKeys.set(kid, entry);
+    await addOtherKid(entry, cfg.kid);
   }
 
   const isRetired = (e: SigningEntry) => e.verifyUntil !== undefined && now().getTime() >= e.verifyUntil.getTime();
@@ -155,7 +175,7 @@ export async function createJwtService(cfg: JwtConfig, now: () => Date): Promise
   /** jose key resolver: by header `kid` in rotation mode (unknown or missing kid fails closed), else the one key. */
   const resolveKey = async (header: { kid?: string; alg?: string }): Promise<KeyObject | Uint8Array> => {
     if (!enforceKid) return fixedVerifyKey!;
-    const entry = typeof header.kid === "string" ? verifyKeys.get(header.kid) : undefined;
+    const entry = typeof header.kid === "string" ? (verifyKeys.get(header.kid) ?? otherKids.get(header.kid)) : undefined;
     if (!entry) throw new AuthloomError("INVALID_TOKEN", "Unknown signing key");
     if (header.alg !== entry.alg) throw new AuthloomError("INVALID_TOKEN", "Token alg does not match key");
     if (isRetired(entry)) throw new AuthloomError("INVALID_TOKEN", "Signing key retired");
@@ -239,7 +259,9 @@ export async function createJwtService(cfg: JwtConfig, now: () => Date): Promise
       }
     },
     async getJwks() {
-      return { keys: [...verifyKeys.values()].filter((e) => !isRetired(e)).map((e) => ({ ...e.publicJwk, kid: e.kid, alg: e.alg, use: "sig" })) };
+      // With the mode off the JWKS stays as it was: only "migrate" publishes the second names.
+      const extra = cnsa2 ? [...otherKids.values()].filter((e) => !verifyKeys.has(e.kid)) : [];
+      return { keys: [...verifyKeys.values(), ...extra].filter((e) => !isRetired(e)).map((e) => ({ ...e.publicJwk, kid: e.kid, alg: e.alg, use: "sig" })) };
     },
   };
 }

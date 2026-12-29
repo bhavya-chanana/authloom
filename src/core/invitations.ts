@@ -80,7 +80,7 @@ export function createInvitations(internals: AuthloomInternals, tenantId: string
         // An expired invitation is still open in storage (resend can revive it); close it so the new one may take its place.
         if (status === "expired" && !existing.acceptedAt && !existing.revokedAt) await adapter.revokeInvitation(existing.id, t);
       }
-      const token = crypto.randomToken();
+      const token = crypto.newToken();
       // The adapter allows one open invitation per tenant and email, so of two concurrent creates only one gets here.
       let row: Invitation;
       try {
@@ -90,7 +90,7 @@ export function createInvitations(internals: AuthloomInternals, tenantId: string
         email,
         roles,
         invitedBy,
-        tokenHash: crypto.sha256Hex(token),
+        tokenHash: crypto.hashToken(token),
         expiresAt: addSeconds(t, ttl),
         acceptedAt: null,
         acceptedUserId: null,
@@ -136,9 +136,9 @@ export function createInvitations(internals: AuthloomInternals, tenantId: string
       const ttl = ttlOf(opts?.expiresInSeconds);
       const before = await requireOwn(id);
       if (before.acceptedAt || before.revokedAt) throw bad("Invitation is no longer open");
-      const token = crypto.randomToken();
+      const token = crypto.newToken();
       const t = now();
-      const row = await adapter.rotateInvitation(before.id, crypto.sha256Hex(token), addSeconds(t, ttl));
+      const row = await adapter.rotateInvitation(before.id, crypto.hashToken(token), addSeconds(t, ttl));
       if (!row) throw bad("Invitation is no longer open");
       const pub = toPublicInvitation(row, t);
       await send({ tenantId, invitation: pub, token });
@@ -148,7 +148,7 @@ export function createInvitations(internals: AuthloomInternals, tenantId: string
     async accept(token, input, ctx = {}) {
       await internals.rateLimit("invitation", [ctx.ip ? `invitation:${tenantId}:ip:${ctx.ip}` : null], tenantId);
       if (typeof token !== "string" || !token) throw invalidToken();
-      const hash = crypto.sha256Hex(token);
+      const hash = crypto.hashToken(token);
       // Look first so another tenant's token is not burned by a request that cannot use it, and so a
       // revoked or expired token fails before any password work. Every failure here is the same INVALID_TOKEN.
       const peek = await adapter.getInvitationByTokenHash(hash);

@@ -62,7 +62,7 @@ export async function checkPasswordPolicy(
 
 /** Breached-password check for `password.validate` (HIBP range API; only a 5-char SHA-1 prefix leaves the server). Fails open. */
 export function pwnedPasswords(opts: { timeoutMs?: number; fetch?: typeof fetch } = {}): (password: string) => Promise<string | null> {
-  return async (password) => {
+  const validate = async (password: string) => {
     const sha = createHash("sha1").update(nfkc(password)).digest("hex").toUpperCase(); // lookup key, not a security hash
     try {
       const res = await (opts.fetch ?? fetch)(`https://api.pwnedpasswords.com/range/${sha.slice(0, 5)}`, {
@@ -80,4 +80,10 @@ export function pwnedPasswords(opts: { timeoutMs?: number; fetch?: typeof fetch 
     }
     return null;
   };
+  pwnedValidators.add(validate);
+  return validate;
 }
+
+const pwnedValidators = new WeakSet<object>();
+/** Lets `createAuthloom` refuse `password.validate: pwnedPasswords()` with `cnsa2`. */
+export const isPwnedPasswords = (validate: object): boolean => pwnedValidators.has(validate);

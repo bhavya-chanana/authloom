@@ -28,6 +28,11 @@ export interface ResourceServerOptions {
    * do not declare are dropped, and an empty result is a configuration error.
    */
   algorithms?: string[];
+  /**
+   * Accept only ML-DSA-87, for an issuer that runs with `cnsa2`. Then `algorithms` and the keys in `jwks` may not name another
+   * alg, and other keys behind `jwksUri` are never used. Needs a runtime with ML-DSA (Node.js 24.7+ or Bun 1.5+).
+   */
+  cnsa2?: boolean;
   /** Allowed clock skew in seconds. Default 30, at most 300. */
   clockToleranceSeconds?: number;
   /**
@@ -101,6 +106,7 @@ export class ResourceServerError extends Error {
 }
 
 const ASYMMETRIC_ALGS = ["ES256", "ES384", "ES512", "EdDSA", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"];
+const CNSA2_ALG = "ML-DSA-87";
 const AT_TYPES = new Set(["at+jwt", "application/at+jwt"]);
 
 function normalizeTyp(typ: unknown): string | null {
@@ -159,6 +165,12 @@ export function createResourceServer(options: ResourceServerOptions): ResourceSe
   const pinned = options.algorithms === undefined ? undefined : checkStringList(options.algorithms, "algorithms");
   if (pinned?.some((a) => !ASYMMETRIC_ALGS.includes(a))) throw cfgError("`algorithms` may only list asymmetric algs: " + ASYMMETRIC_ALGS.join(", "));
 
+  if (options.cnsa2 !== undefined && typeof options.cnsa2 !== "boolean") throw cfgError("`cnsa2` must be true or false");
+  if (options.cnsa2) {
+    if (pinned?.some((a) => a !== CNSA2_ALG)) throw cfgError(`with \`cnsa2\`, \`algorithms\` may only list ${CNSA2_ALG}`);
+    if (options.jwks?.keys?.some((k) => k?.alg !== CNSA2_ALG)) throw cfgError(`with \`cnsa2\`, every key in \`jwks\` must have alg ${CNSA2_ALG}`);
+  }
+
   let getKey: ReturnType<typeof createLocalJWKSet> | ReturnType<typeof createRemoteJWKSet>;
   let algorithms: string[];
   if (options.jwks) {
@@ -178,7 +190,7 @@ export function createResourceServer(options: ResourceServerOptions): ResourceSe
     if (url.protocol !== "https:" && !(url.protocol === "http:" && isLoopback(url.hostname))) {
       throw cfgError("`jwksUri` must use https (http is only allowed for localhost)");
     }
-    algorithms = pinned ?? ASYMMETRIC_ALGS;
+    algorithms = options.cnsa2 ? [CNSA2_ALG] : (pinned ?? ASYMMETRIC_ALGS);
     getKey = createRemoteJWKSet(url);
   }
 

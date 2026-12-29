@@ -55,7 +55,7 @@ export function createClientAdmin(internals: AuthloomInternals, tenantId: string
     if (!c) throw new AuthloomError("INVALID_CLIENT", "Client not found");
     return c;
   }
-  const newSecret = () => crypto.randomToken(32);
+  const newSecret = () => crypto.newToken();
 
   return {
     async create(input) {
@@ -77,7 +77,7 @@ export function createClientAdmin(internals: AuthloomInternals, tenantId: string
         tenantId,
         ...normalized,
         metadata: input.metadata ?? {},
-        secretHash: secret ? crypto.sha256Hex(secret) : null,
+        secretHash: secret ? crypto.hashToken(secret) : null,
         firstParty: input.firstParty ?? false,
         createdAt: t,
         updatedAt: t,
@@ -119,7 +119,7 @@ export function createClientAdmin(internals: AuthloomInternals, tenantId: string
       const c = await require_(clientId);
       if (c.tokenEndpointAuthMethod === "none") throw new AuthloomError("INVALID_REQUEST", "Public clients have no secret");
       const secret = newSecret();
-      await adapter.updateClient(clientId, { secretHash: crypto.sha256Hex(secret), updatedAt: internals.now() });
+      await adapter.updateClient(clientId, { secretHash: crypto.hashToken(secret), updatedAt: internals.now() });
       return { clientSecret: secret };
     },
     async delete(clientId) {

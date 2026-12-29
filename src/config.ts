@@ -113,6 +113,34 @@ export interface KeyManagementProvider {
   wrapKey(dataKey: Uint8Array): Promise<string>;
   /** `keyId` is the one stored with the value, which may be an older key than the current `keyId`. */
   unwrapKey(wrapped: string, keyId: string): Promise<Uint8Array>;
+  /** Optional: true when `wrapped` was made the old way, so that the value is wrapped again when it is next written. */
+  needsRewrap?(wrapped: string, keyId: string): boolean;
+}
+
+/** What `cnsa2` refuses unless the app accepts it by name. Each needs an algorithm that is not on the CNSA 2.0 list. */
+export type Cnsa2Exception =
+  /** `webauthn`: the authenticator picks the algorithm. */
+  | "passkeys"
+  /** `createProvider`: OAuth clients send PKCE S256 (SHA-256). */
+  | "pkce"
+  /** `password.validate: pwnedPasswords()`: the breach list is looked up by SHA-1. */
+  | "pwned-passwords"
+  /** `createOAuth`: the login provider picks the algorithms. */
+  | "social-login"
+  /** `sso`: the customer's identity provider picks the algorithms. */
+  | "sso"
+  /** `mfa.enrollTotp` and TOTP codes: authenticator apps use HMAC-SHA-1. */
+  | "totp";
+
+export interface Cnsa2Config {
+  /**
+   * Hashes and encrypted values written before the mode was turned on. "migrate": they still work, and are replaced when
+   * they are next written. "refuse": they are rejected, so people sign in again, and API keys and client secrets are issued
+   * again. Passwords work with both. Required: neither is right for everyone.
+   */
+  existingData: "migrate" | "refuse";
+  /** Features to use although they need an algorithm that is not on the list. */
+  exceptions?: Cnsa2Exception[];
 }
 
 export interface JwtConfig {
@@ -173,6 +201,13 @@ export interface AuthloomConfig {
   secret?: string | string[];
   /** Envelope encryption for stored secrets (see `KeyManagementProvider`, `localKms`). Replaces `secret` for new values. */
   kms?: KeyManagementProvider;
+  /**
+   * Opt-in: authloom's own cryptography uses only algorithms on the NSA's CNSA 2.0 list, except password hashing, which
+   * stays Argon2id. ML-DSA-87 signs tokens (other signing keys are a CONFIG_ERROR) and SHA-384 replaces SHA-256. Features
+   * that need another algorithm are a CONFIG_ERROR unless named in `exceptions`. Read "CNSA 2.0 algorithms" in
+   * docs/onboarding.md first: it says what the mode does not cover.
+   */
+  cnsa2?: Cnsa2Config;
   /** Id of the tenant top-level calls use. Default "default"; created automatically. */
   defaultTenantId?: string;
   /** Required for token mode (issueTokens/refresh/verifyAccessToken) and the OIDC provider. */

@@ -1,7 +1,8 @@
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash } from "node:crypto";
 import type { JWTPayload } from "jose";
 import type { Authloom } from "../config.js";
 import { getInternals, addSeconds, claimRefreshToken, hasLiveSession, refreshAbsoluteTtl, refreshTokenStands, type AuthloomInternals } from "../core/context.js";
+import { timingSafeEqualStr } from "../core/crypto.js";
 import type { JwtService } from "../core/jwt.js";
 import { ssoConnectionRequiredFor } from "../core/org.js";
 import { isAuthloomError, AuthloomError } from "../errors.js";
@@ -42,11 +43,6 @@ const ACR_SFA = "urn:authloom:acr:sfa";
 const acrFor = (amr: AuthMethod[]) => (amr.includes("otp") || amr.includes("hwk") ? ACR_MFA : ACR_SFA);
 
 const sec = (d: Date) => Math.floor(d.getTime() / 1000);
-const equalStr = (a: string, b: string) => {
-  const ha = createHash("sha256").update(a).digest();
-  const hb = createHash("sha256").update(b).digest();
-  return timingSafeEqual(ha, hb);
-};
 
 type ClientAuth = { ok: true; client: OAuthClient } | { ok: false; response: EndpointResponse };
 
@@ -57,6 +53,10 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
   const issuer = internals.issuerFor(tenantId)!;
   // With a rotated secret list the current (first) secret signs short-lived provider state.
   const secret = Array.isArray(config.secret) ? config.secret[0]! : config.secret!;
+  // The marker lives 10 minutes; with "migrate" one signed just before `cnsa2` was turned on is still good.
+  const cnsa2 = internals.cnsa2?.existingData;
+  const afterHashes = cnsa2 === "migrate" ? (["sha384", "sha256"] as const) : cnsa2 ? (["sha384"] as const) : (["sha256"] as const);
+  const signAfter = (clientId: string, ts: number, hash: "sha256" | "sha384" = afterHashes[0]) => signKwAfter(hash, secret, tenantId, clientId, ts);
   const now = () => internals.now();
   const accessAudience = options.accessTokenAudience ?? config.jwt!.audience;
   const accessTtl = options.accessTokenTtlSeconds ?? config.jwt!.accessTokenTtlSeconds ?? 900;
@@ -212,7 +212,7 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
         const valid =
           dot > 0 &&
           Number.isInteger(ts) &&
-          equalStr(raw.slice(dot + 1), signKwAfter(secret, tenantId, client.id, ts)) &&
+          afterHashes.some((h) => timingSafeEqualStr(raw.slice(dot + 1), signAfter(client.id, ts, h))) &&
           nowTs - ts <= AL_AFTER_MAX_AGE &&
           ts <= nowTs + 5;
         if (!valid || sec(session.authTime) < ts || prompts.includes("login")) needLogin = true;
@@ -225,7 +225,7 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
         const rest = prompts.filter((p) => p !== "login");
         if (rest.length) ret.searchParams.set("prompt", rest.join(" "));
         else ret.searchParams.delete("prompt");
-        ret.searchParams.set("al_after", `${nowTs}.${signKwAfter(secret, tenantId, client.id, nowTs)}`);
+        ret.searchParams.set("al_after", `${nowTs}.${signAfter(client.id, nowTs)}`);
       }
       return {
         type: "login",
@@ -260,10 +260,10 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
 
     // ── issue code ──
     if (options.revokeOnSignOut && !s.sessionId) throw new AuthloomError("CONFIG_ERROR", "revokeOnSignOut needs the session's id: pass sessionId in ProviderSessionInfo");
-    const code = crypto.randomToken(32);
+    const code = crypto.newToken();
     const t = now();
     await adapter.createAuthorizationCode({
-      codeHash: crypto.sha256Hex(code),
+      codeHash: crypto.hashToken(code),
       clientId: client.id,
       userId: u.id,
       tenantId,
@@ -389,8 +389,7 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
     }
     const client = await loadClient(id);
     // Always do a comparison so unknown clients and wrong secrets cost the same.
-    const expected = client?.secretHash ?? crypto.sha256Hex("authloom:no-such-client");
-    const secretOk = method === "none" ? true : equalStr(crypto.sha256Hex(presented ?? ""), expected);
+    const secretOk = method === "none" ? true : crypto.matchesHash(presented ?? "", client?.secretHash ?? null);
     if (!client || !secretOk || client.tokenEndpointAuthMethod !== method) {
       const throttled = await throttle([`clientAuth:${tenantId}:client:${id}`]);
       if (throttled) return { ok: false, response: throttled };
@@ -473,11 +472,11 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
     refreshSessionId: string | null;
   }) {
     const wantsRefresh = p.client.grantTypes.includes("refresh_token") && (p.forceRefresh || p.scopes.includes("offline_access")) && (!p.authTime || refreshEnd(p.authTime) > now().getTime());
-    const refresh = wantsRefresh ? crypto.randomToken() : null;
-    const refreshHash = refresh && crypto.sha256Hex(refresh);
+    const refresh = wantsRefresh ? crypto.newToken() : null;
+    const refreshHash = refresh && crypto.hashToken(refresh);
     const consent = p.client.firstParty ? null : await adapter.getConsent(p.user.id, p.client.id);
     const access = await accessToken(p.user.id, p.client, p.scopes, p.amr, {
-      ...(refreshHash ? { al_rt: refreshHash } : p.sessionId ? { al_sid: crypto.sha256Hex(p.sessionId) } : {}),
+      ...(refreshHash ? { al_rt: refreshHash } : p.sessionId ? { al_sid: crypto.hash(p.sessionId) } : {}),
       ...(consent ? { al_con: consent.createdAt.getTime() } : {}),
     });
     const body: Record<string, unknown> = { access_token: access, token_type: "Bearer", expires_in: accessTtl, scope: p.scopes.join(" ") };
@@ -507,8 +506,7 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
   async function codeGrant(client: OAuthClient, p: EndpointRequest["params"]): Promise<EndpointResponse> {
     const invalid = (d: string) => oauthError(400, "invalid_grant", d);
     if (!p.code) return oauthError(400, "invalid_request", "code is required");
-    const hash = crypto.sha256Hex(p.code);
-    const row = await adapter.getAuthorizationCode(hash);
+    const row = await adapter.getAuthorizationCode(crypto.hashToken(p.code));
     if (!row || row.clientId !== client.id || row.tenantId !== tenantId) return invalid("Invalid authorization code");
     const reuse = async (familyId: string | null) => {
       if (familyId) {
@@ -522,7 +520,7 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
     if (!p.redirect_uri || p.redirect_uri !== row.redirectUri) return invalid("redirect_uri mismatch");
     const verifier = p.code_verifier;
     if (!verifier || !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier)) return invalid("Invalid code_verifier");
-    if (!equalStr(createHash("sha256").update(verifier).digest("base64url"), row.codeChallenge)) return invalid("PKCE verification failed");
+    if (!timingSafeEqualStr(createHash("sha256").update(verifier).digest("base64url"), row.codeChallenge)) return invalid("PKCE verification failed");
     const user = await loadUser(row.userId);
     if (!user) return invalid("User is no longer valid");
     if (await ssoBlocked(user, row.amr)) return invalid("Single sign-on is required");
@@ -534,10 +532,10 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
       user, client, scopes: parseScope(row.scope), refreshScope: row.scope, amr: row.amr, authTime: row.authTime, nonce: row.nonce, familyId, parentId: null, familyCreatedAt: null, forceRefresh: false,
       sessionId, refreshSessionId: options.revokeOnSignOut ? sessionId : null,
     });
-    const marked = await adapter.markAuthorizationCodeUsed(hash, now(), familyId);
+    const marked = await adapter.markAuthorizationCodeUsed(row.codeHash, now(), familyId);
     if (!marked) {
       await adapter.revokeRefreshTokenFamily(familyId, now());
-      const again = await adapter.getAuthorizationCode(hash);
+      const again = await adapter.getAuthorizationCode(row.codeHash);
       return reuse(again?.familyId ?? null);
     }
     const undo = async (d: string) => {
@@ -555,7 +553,7 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
   async function refreshGrant(client: OAuthClient, p: EndpointRequest["params"]): Promise<EndpointResponse> {
     const invalid = (d: string) => oauthError(400, "invalid_grant", d);
     if (!p.refresh_token) return oauthError(400, "invalid_request", "refresh_token is required");
-    const row = await adapter.getRefreshTokenByHash(crypto.sha256Hex(p.refresh_token));
+    const row = await adapter.getRefreshTokenByHash(crypto.hashToken(p.refresh_token));
     if (!row || row.tenantId !== tenantId || row.clientId !== client.id) return invalid("Invalid refresh token");
     if (row.revokedAt) return invalid("Refresh token revoked");
     if (row.expiresAt.getTime() <= now().getTime()) return invalid("Refresh token expired");
@@ -631,7 +629,8 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
     if (await ssoBlocked(user, Array.isArray(p.amr) ? (p.amr as AuthMethod[]) : [])) return false;
     if (!(await hasConsent(user.id, client, scopes, { al_con: p.al_con }))) return false;
     if (p.al_rt !== undefined) return refreshTokenStands(internals, tenantId, user.id, p.al_rt);
-    return typeof p.al_sid === "string" && hasLiveSession(internals, user.id, (s) => crypto.sha256Hex(s.id) === p.al_sid);
+    const sid = p.al_sid;
+    return typeof sid === "string" && hasLiveSession(internals, user.id, (s) => crypto.matchesHash(s.id, sid));
   }
 
   async function verifyAccess(tokenStr: string): Promise<{ payload: JWTPayload; client: OAuthClient; user: User | null; scopes: string[] } | null> {
@@ -678,7 +677,7 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
     if (!tokenStr) return oauthError(400, "invalid_request", "token is required");
     // Access tokens are self-contained JWTs and cannot be revoked individually; RFC 7009 still says 200.
     // token_type_hint is only a hint (RFC 7009 §2.1): always look the token up as a refresh token.
-    const row = await adapter.getRefreshTokenByHash(crypto.sha256Hex(tokenStr));
+    const row = await adapter.getRefreshTokenByHash(crypto.hashToken(tokenStr));
     if (row && row.tenantId === tenantId && row.clientId === a.client.id) await adapter.revokeRefreshTokenFamily(row.familyId, now());
     return jsonResponse(200, null);
   }
@@ -710,7 +709,7 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
         token_type: "Bearer",
       });
     }
-    const row = await adapter.getRefreshTokenByHash(crypto.sha256Hex(tokenStr));
+    const row = await adapter.getRefreshTokenByHash(crypto.hashToken(tokenStr));
     if (!row || row.tenantId !== tenantId || row.clientId !== a.client.id || row.usedAt || row.revokedAt || row.expiresAt.getTime() <= now().getTime()) return inactive;
     const owner = await loadUser(row.userId);
     if (!owner || (await ssoBlocked(owner, row.amr)) || !(await hasConsent(owner.id, a.client, parseScope(row.scope)))) return inactive;

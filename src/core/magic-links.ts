@@ -39,14 +39,14 @@ export function createMagicLinks(internals: AuthloomInternals, tenantId: string)
         return;
       }
       await adapter.deleteVerificationTokens(tenantId, identifier, "magic_link");
-      const token = crypto.randomToken();
+      const token = crypto.newToken();
       const t = now();
       await adapter.createVerificationToken({
         id: crypto.generateId(t.getTime()),
         tenantId,
         identifier,
         type: "magic_link",
-        tokenHash: crypto.sha256Hex(token),
+        tokenHash: crypto.hashToken(token),
         data,
         expiresAt: addSeconds(t, ttl),
         createdAt: t,
@@ -56,7 +56,7 @@ export function createMagicLinks(internals: AuthloomInternals, tenantId: string)
 
     async verify(token, ctx = {}) {
       if (typeof token !== "string" || !token) throw new AuthloomError("INVALID_TOKEN", "Invalid token");
-      const hash = crypto.sha256Hex(token);
+      const hash = crypto.hashToken(token);
       // Look first so a token of another tenant is not burned by a request that cannot use it.
       const peek = await adapter.getVerificationToken(hash, "magic_link");
       if (!peek || peek.tenantId !== tenantId) throw new AuthloomError("INVALID_TOKEN", "Invalid token");

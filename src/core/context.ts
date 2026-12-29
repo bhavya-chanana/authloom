@@ -19,7 +19,8 @@ import type {
 import { AuthloomError } from "../errors.js";
 import type { AuthMethod, PublicUser, RefreshToken, RequestContext, Session, User } from "../types.js";
 import { defaultTenantSettings } from "../settings.js";
-import { generateId, randomToken, sha256Hex } from "./crypto.js";
+import { resolveCnsa2, type Cnsa2 } from "./cnsa2.js";
+import { createTokenHasher, generateId, randomToken, type TokenHasher } from "./crypto.js";
 import { assertSsoNotRequired, verificationRequired } from "./org.js";
 import { createJwtService, type JwtService } from "./jwt.js";
 import { DEFAULT_LIMITS, ipBucketKey, memoryRateLimiter } from "./rate-limit.js";
@@ -77,7 +78,7 @@ export async function hasLiveSession(internals: AuthloomInternals, userId: strin
  * fine: every revocation covers the whole family, used rows included. No claim or no row means no.
  */
 export async function refreshTokenStands(internals: AuthloomInternals, tenantId: string, userId: string, tokenHash: unknown): Promise<boolean> {
-  if (typeof tokenHash !== "string" || !tokenHash) return false;
+  if (typeof tokenHash !== "string" || !tokenHash || !internals.crypto.acceptsHash(tokenHash)) return false;
   const row = await internals.adapter.getRefreshTokenByHash(tokenHash);
   return !!row && !row.revokedAt && row.userId === userId && row.tenantId === tenantId;
 }
@@ -114,8 +115,9 @@ export interface AuthloomInternals {
   crypto: {
     generateId: (nowMs?: number) => string;
     randomToken: (bytes?: number) => string;
-    sha256Hex: (s: string) => string;
-  };
+  } & TokenHasher;
+  /** Null when `config.cnsa2` is not set. */
+  readonly cnsa2: Cnsa2 | null;
   /** Verifies the tenant exists (creating the default tenant on first use). Throws TENANT_NOT_FOUND. Positive results are cached. */
   ensureTenant(tenantId: string): Promise<void>;
   /** Drops the cached "exists" answer, e.g. after deleting a tenant. */
@@ -147,13 +149,15 @@ export function createInternals(config: AuthloomConfig): AuthloomInternals {
     // An empty or zero value, say from the environment, must not read as off.
     throw new AuthloomError("CONFIG_ERROR", "jwt.checkRevocation must be true or false");
   }
+  const cnsa2 = resolveCnsa2(config);
+  const hasher = createTokenHasher(cnsa2?.existingData ?? null);
   const firstSessionTtl = Math.min(sessionTtl, sessionAbsoluteTtl(config));
   const pendingTtl = config.mfa?.pendingTtlSeconds ?? 300;
 
   // JWT: lazy so createAuthloom stays synchronous and misconfiguration surfaces on use.
   let jwtPromise: Promise<JwtService> | null = null;
   if (config.jwt) {
-    jwtPromise = createJwtService(config.jwt, now);
+    jwtPromise = createJwtService(config.jwt, now, cnsa2?.existingData ?? null);
     jwtPromise.catch(() => undefined);
   }
 
@@ -259,7 +263,8 @@ export function createInternals(config: AuthloomConfig): AuthloomInternals {
       return tenantId === defaultTenantId ? base : `${base.replace(/\/+$/, "")}/t/${tenantId}`;
     },
 
-    crypto: { generateId, randomToken, sha256Hex },
+    crypto: { generateId, randomToken, ...hasher },
+    cnsa2,
 
     async ensureTenant(tenantId) {
       if (verified.has(tenantId)) return;
@@ -290,13 +295,13 @@ export function createInternals(config: AuthloomConfig): AuthloomInternals {
 
     async createSessionFor(tenantId, user, amr, ctx = {}) {
       await assertSsoNotRequired(self, tenantId, user.email, amr);
-      const sessionToken = randomToken();
+      const sessionToken = hasher.newToken();
       const t = now();
       const session = await adapter.createSession({
         id: generateId(t.getTime()),
         userId: user.id,
         tenantId,
-        tokenHash: sha256Hex(sessionToken),
+        tokenHash: hasher.hashToken(sessionToken),
         amr: [...amr],
         expiresAt: addSeconds(t, firstSessionTtl),
         lastUsedAt: t,
@@ -315,7 +320,7 @@ export function createInternals(config: AuthloomConfig): AuthloomInternals {
       if (!user.emailVerifiedAt && (await verificationRequired(self, tenantId))) throw new AuthloomError("EMAIL_NOT_VERIFIED", "Email not verified");
       await assertSsoNotRequired(self, tenantId, user.email, amr); // before the MFA gate: no challenge for a blocked user
       if (user.mfaEnabled && !amr.includes("hwk")) {
-        const mfaToken = randomToken();
+        const mfaToken = hasher.newToken();
         const t = now();
         const expiresAt = addSeconds(t, pendingTtl);
         // One live challenge per user: older tokens would each bring a fresh guess budget.
@@ -325,13 +330,13 @@ export function createInternals(config: AuthloomConfig): AuthloomInternals {
           tenantId,
           identifier: user.id,
           type: "mfa_pending",
-          tokenHash: sha256Hex(mfaToken),
+          tokenHash: hasher.hashToken(mfaToken),
           data: { amr: [...amr] },
           expiresAt,
           createdAt: t,
         });
-        const methods: MfaChallenge["methods"] = ["totp", "recovery_code"];
-        if ((await adapter.listPasskeysByUser(user.id)).length > 0) methods.push("passkey");
+        const methods: MfaChallenge["methods"] = !cnsa2 || cnsa2.allows("totp") ? ["totp", "recovery_code"] : ["recovery_code"];
+        if ((!cnsa2 || cnsa2.allows("passkeys")) && (await adapter.listPasskeysByUser(user.id)).length > 0) methods.push("passkey");
         await self.emit({ type: "user.mfa_challenged", tenantId, userId: user.id });
         return { mfaRequired: true, mfaToken, userId: user.id, methods, expiresAt };
       }
@@ -349,18 +354,4 @@ export function createInternals(config: AuthloomConfig): AuthloomInternals {
   return self;
 }
 
-// ── internal accessor (used by sibling entry points such as authloom/oauth) ──
-const INTERNALS = Symbol.for("authloom.internals");
-
-/** Attaches the internals as a non-enumerable symbol property. */
-export function attachInternals<T extends object>(api: T, internals: AuthloomInternals): T {
-  Object.defineProperty(api, INTERNALS, { value: internals, enumerable: false, configurable: false, writable: false });
-  return api;
-}
-
-/** Internal access for modules that need the adapter (OAuth). Throws CONFIG_ERROR for objects not made by createAuthloom. */
-export function getInternals(api: object): AuthloomInternals {
-  const i = (api as Record<symbol, unknown> | null)?.[INTERNALS];
-  if (!i) throw new AuthloomError("CONFIG_ERROR", "Expected an instance created by createAuthloom()");
-  return i as AuthloomInternals;
-}
+export { attachInternals, getInternals } from "./accessor.js";

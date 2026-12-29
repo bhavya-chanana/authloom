@@ -12,6 +12,7 @@ export type * from "./types.js";
  */
 export function createProvider(auth: Authloom, options: ProviderOptions): Provider {
   const internals = getInternals(auth);
+  internals.cnsa2?.assertAllowed("pkce");
   const jwt = internals.config.jwt;
   if (!jwt) throw new AuthloomError("CONFIG_ERROR", "The OIDC provider requires the `jwt` config option");
   if (jwt.alg === "HS256") throw new AuthloomError("CONFIG_ERROR", "The OIDC provider requires an asymmetric jwt.alg (ES256, EdDSA or ML-DSA-44/65/87)");

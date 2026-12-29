@@ -2,6 +2,19 @@
 
 authloom is pre-release: a minor version (0.8 to 0.9) may contain breaking changes. Read every section between your version and the new one before you upgrade.
 
+## Unreleased
+
+### Added
+
+- **CNSA 2.0 algorithms (opt-in).** `cnsa2: { existingData: "migrate" | "refuse", exceptions?: [...] }` limits authloom's own cryptography to algorithms on the NSA's CNSA 2.0 list, except password hashing, which stays Argon2id. ML-DSA-87 signs tokens (Node.js 24.7+ or Bun 1.5+), and SHA-384 replaces SHA-256 for stored tokens, HMAC and HKDF. Passkeys, TOTP codes, social login, enterprise SSO, the OIDC provider (PKCE) and `pwnedPasswords()` are refused unless you name them in `exceptions`. Deploy this version on every instance before you turn the mode on. Read [CNSA 2.0 algorithms](docs/onboarding.md#cnsa-20-algorithms) for what it covers, what it does not, and the rollout.
+- `createResourceServer({ cnsa2: true })` accepts only ML-DSA-87 tokens.
+- `localKms(secret, keyId, { cnsa2 })`, and an optional `needsRewrap` on `KeyManagementProvider`.
+
+### Changed
+
+- Nothing changes in stored data or tokens unless you set `cnsa2`, and there is no database migration. This version also reads what the mode writes, so you can turn it off again. Older versions cannot read it.
+- For every app, hashes that are never stored (constant-time comparison and in-memory rate-limit keys) now use SHA-384.
+
 ## 0.9.0
 
 This release fixes findings from the December 2026 security review. Upgrade if you run 0.8.0, and follow the steps below: without step 3, users with an authenticator app cannot sign in with it.
