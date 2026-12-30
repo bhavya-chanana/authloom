@@ -10,23 +10,6 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: public.ecr.aws/docker/library/postgres:16
-        env:
-          POSTGRES_USER: authloom
-          POSTGRES_PASSWORD: authloom
-          POSTGRES_DB: authloom_test
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd "pg_isready -U authloom"
-          --health-interval 5s --health-timeout 5s --health-retries 10
-      mongo:
-        image: public.ecr.aws/docker/library/mongo:7
-        ports: ["27017:27017"]
-        options: >-
-          --health-cmd "mongosh --quiet --eval 'db.runCommand({ ping: 1 }).ok'"
-          --health-interval 5s --health-timeout 5s --health-retries 10
     strategy:
       matrix:
         node: [20, 22, 24]
@@ -42,29 +25,13 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck
+      - run: .github/start-databases.sh
       - run: npm test
       - run: npm run build
 
   # The same suite on the Bun runtime (Postgres, MongoDB and bun:sqlite adapters included).
   bun:
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: public.ecr.aws/docker/library/postgres:16
-        env:
-          POSTGRES_USER: authloom
-          POSTGRES_PASSWORD: authloom
-          POSTGRES_DB: authloom_test
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd "pg_isready -U authloom"
-          --health-interval 5s --health-timeout 5s --health-retries 10
-      mongo:
-        image: public.ecr.aws/docker/library/mongo:7
-        ports: ["27017:27017"]
-        options: >-
-          --health-cmd "mongosh --quiet --eval 'db.runCommand({ ping: 1 }).ok'"
-          --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       DATABASE_URL: postgres://authloom:authloom@localhost:5432/authloom_test
       MONGODB_URL: mongodb://localhost:27017
@@ -78,6 +45,7 @@ jobs:
         with:
           bun-version: 1.5.0
       - run: npm ci
+      - run: .github/start-databases.sh
       - run: npm run test:bun
 
   # Starts the apps in examples/ and drives their whole flows over HTTP (examples/e2e). They use the built package, so build first.
