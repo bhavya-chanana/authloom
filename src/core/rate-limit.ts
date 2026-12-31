@@ -39,7 +39,7 @@ class SharedCounters {
     this.ends = new Uint32Array(slots);
   }
   slot(seed: Buffer, key: string): number {
-    return createHmac("sha256", seed).update(key).digest().readUInt32BE(0) % this.slots;
+    return createHmac("sha384", seed).update(key).digest().readUInt32BE(0) % this.slots;
   }
   /** End (in ms) of the window running in slot `i`, or null when there is none. */
   end(i: number, t: number): number | null {
@@ -123,7 +123,7 @@ export function createMemoryRateLimiter({ now, maxKeys, slots = OVERFLOW_SLOTS, 
   const refusal = (until: number, t: number) => ({ allowed: false, retryAfterSeconds: Math.max(1, Math.ceil((until - t) / 1000)) });
   /** The name `key` is counted under. A seeded hash, so no caller can pick text that is another key's name; UTF-16 keeps all keys apart. */
   const nameOf = (key: string) =>
-    key.length > MAX_KEY_LENGTH ? `#${createHmac("sha256", seed).update(Buffer.from(key, "utf16le")).digest("hex")}` : key;
+    key.length > MAX_KEY_LENGTH ? `#${createHmac("sha384", seed).update(Buffer.from(key, "utf16le")).digest("hex")}` : key;
   /** Frees what has expired, at most every 10 s (or at once when the clock was set back). Both calls do it, so both see the same room. */
   const sweep = (t: number): void => {
     if (t < nextSweep && t >= nextSweep - SWEEP_MS) return;

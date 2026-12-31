@@ -39,14 +39,14 @@ export function createPasskeys(internals: AuthloomInternals, tenantId: string): 
   }
 
   async function storeChallenge(identifier: string, purpose: Purpose, challenge: string): Promise<string> {
-    const challengeId = crypto.randomToken();
+    const challengeId = crypto.newToken();
     const t = now();
     await adapter.createVerificationToken({
       id: crypto.generateId(t.getTime()),
       tenantId,
       identifier,
       type: "webauthn_challenge",
-      tokenHash: crypto.sha256Hex(challengeId),
+      tokenHash: crypto.hashToken(challengeId),
       data: { challenge, purpose },
       expiresAt: addSeconds(t, CHALLENGE_TTL),
       createdAt: t,
@@ -57,7 +57,7 @@ export function createPasskeys(internals: AuthloomInternals, tenantId: string): 
   /** Single-use: looks first so a foreign-tenant or wrong-purpose token is not burned, then consumes. */
   async function takeChallenge(challengeId: unknown, purpose: Purpose): Promise<{ row: VerificationToken; challenge: string }> {
     if (typeof challengeId !== "string" || !challengeId) throw invalidToken();
-    const hash = crypto.sha256Hex(challengeId);
+    const hash = crypto.hashToken(challengeId);
     const peek = await adapter.getVerificationToken(hash, "webauthn_challenge");
     if (!peek || peek.tenantId !== tenantId || peek.data?.purpose !== purpose) throw invalidToken();
     const row = await adapter.consumeVerificationToken(hash, "webauthn_challenge");

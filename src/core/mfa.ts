@@ -11,7 +11,7 @@ const RECOVERY_COUNT = 10;
 
 const normalizeRecovery = (c: string) => c.toLowerCase().replace(/[\s-]/g, "");
 const newRecoveryCode = () => {
-  // 24 chars of a 31-symbol alphabet = 118.9 bits: >= 112, so a plain SHA-256 is enough (SP 800-63B-4 3.1.2.1).
+  // 24 chars of a 31-symbol alphabet = 118.9 bits: >= 112, so a plain hash is enough (SP 800-63B-4 3.1.2.1).
   const part = () => Array.from({ length: 6 }, () => ALPHABET[randomInt(ALPHABET.length)]).join("");
   return `${part()}-${part()}-${part()}-${part()}`;
 };
@@ -36,10 +36,11 @@ const yieldToEventLoop = () => new Promise<void>((resolve) => setImmediate(resol
 export function createBindTotpSecrets(internals: AuthloomInternals): Authloom["bindTotpSecrets"] {
   const { adapter, config } = internals;
   return async (opts = {}) => {
-    const box = createSecretBox(config.secret, "totp", config.kms);
+    internals.cnsa2?.assertAllowed("totp");
+    const box = createSecretBox(config.secret, "totp", config.kms, internals.cnsa2?.existingData);
     // Only a hash of each secret is kept, under a key that lives as long as this run.
     const runKey = randomBytes(32);
-    const hashOf = (plain: string) => createHmac("sha256", runKey).update(plain).digest("base64url");
+    const hashOf = (plain: string) => createHmac("sha384", runKey).update(plain).digest("base64url");
     const dryRun = opts.dryRun ?? config.mfa?.unboundSecrets !== "accept";
     const result: BindTotpSecretsResult = { dryRun, checked: 0, bound: [], duplicates: [], unreadable: [], skipped: [] };
     const byHash = new Map<string, Array<{ ref: TotpFactorRef; bound: boolean }>>();
@@ -126,7 +127,7 @@ export function createMfa(internals: AuthloomInternals, tenantId: string): Mfa {
     }
   }
   let box: SecretBox | null = null;
-  const getBox = () => (box ??= createSecretBox(internals.config.secret, "totp", internals.config.kms));
+  const getBox = () => (box ??= createSecretBox(internals.config.secret, "totp", internals.config.kms, internals.cnsa2?.existingData));
   const aadOf = (userId: string, factorId: string) => totpAad(tenantId, userId, factorId);
   /**
    * Decrypts a factor secret. `stale`: it should be rewritten (old key, or written unbound by 0.8.0). Null: unbound and
@@ -155,7 +156,7 @@ export function createMfa(internals: AuthloomInternals, tenantId: string): Mfa {
     const rows: RecoveryCode[] = [...plain].map((c) => ({
       id: internals.crypto.generateId(t.getTime()),
       userId,
-      codeHash: internals.crypto.sha256Hex(normalizeRecovery(c)),
+      codeHash: internals.crypto.hash(normalizeRecovery(c)),
       usedAt: null,
       createdAt: t,
     }));
@@ -170,6 +171,8 @@ export function createMfa(internals: AuthloomInternals, tenantId: string): Mfa {
    * one is a wrong code and counts: otherwise an unreadable factor would allow unlimited guesses at the other.
    */
   async function matchTotp(userId: string, code: string, now: Date): Promise<MfaFactor | null> {
+    // Thrown before any code is checked, so nothing is counted against the user. MFA stays on: a recovery code gets them in.
+    internals.cnsa2?.assertAllowed("totp");
     const factors = (await adapter.listMfaFactors(userId)).filter((f) => f.confirmedAt && f.type === "totp");
     const unreadable: unknown[] = [];
     let checked = false;
@@ -205,6 +208,7 @@ export function createMfa(internals: AuthloomInternals, tenantId: string): Mfa {
 
   return {
     async enrollTotp(userId, opts = {}): Promise<TotpEnrollment> {
+      internals.cnsa2?.assertAllowed("totp");
       const user = await getUser(userId);
       // A pre-registrant must not be able to plant a second factor on an address they never proved.
       if (!user.emailVerifiedAt) throw new AuthloomError("EMAIL_NOT_VERIFIED", "Email not verified");
@@ -231,6 +235,7 @@ export function createMfa(internals: AuthloomInternals, tenantId: string): Mfa {
     },
 
     async confirmTotp(userId, factorId, code, opts) {
+      internals.cnsa2?.assertAllowed("totp");
       await getUser(userId);
       const f = await adapter.getMfaFactor(factorId);
       if (!f || f.userId !== userId || f.confirmedAt) throw new AuthloomError("INVALID_REQUEST", "Factor cannot be confirmed");
@@ -275,7 +280,7 @@ export function createMfa(internals: AuthloomInternals, tenantId: string): Mfa {
     },
 
     async verifySignIn(mfaToken, proof, ctx: RequestContext = {}): Promise<SessionResult> {
-      const tokenHash = internals.crypto.sha256Hex(String(mfaToken ?? ""));
+      const tokenHash = internals.crypto.hashToken(String(mfaToken ?? ""));
       // Per-IP first: an IP over its limit must not keep creating per-token counters.
       await internals.rateLimit("mfa", [ctx.ip ? `${tenantId}:mfa:ip:${ctx.ip}` : null, `${tenantId}:mfa:${tokenHash}`], tenantId);
       const now = internals.now();
@@ -289,8 +294,9 @@ export function createMfa(internals: AuthloomInternals, tenantId: string): Mfa {
       await internals.rateLimitPeek("mfaFailure", [failKey(user.id)], tenantId);
 
       if ("recoveryCode" in proof) {
-        const hash = internals.crypto.sha256Hex(normalizeRecovery(String(proof.recoveryCode ?? "")));
-        if (!(await adapter.useRecoveryCode(user.id, hash, now))) {
+        let used = false;
+        for (const h of internals.crypto.hashes(normalizeRecovery(String(proof.recoveryCode ?? "")))) used ||= !!(await adapter.useRecoveryCode(user.id, h, now));
+        if (!used) {
           await countFailure(user.id);
           throw new AuthloomError("INVALID_MFA_CODE", "Invalid code");
         }

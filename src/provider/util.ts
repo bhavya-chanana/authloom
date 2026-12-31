@@ -81,8 +81,8 @@ export function withParams(uri: string, params: Record<string, string | undefine
   return u.toString();
 }
 
-/** HMAC derived from config.secret, used to sign the `al_after` re-authentication marker. */
-export function signKwAfter(secret: string, tenantId: string, clientId: string, ts: number): string {
-  const key = createHmac("sha256", "authloom/provider/al_after/v1").update(secret).digest();
-  return createHmac("sha256", key).update(`${tenantId}|${clientId}|${ts}`).digest("base64url");
+/** HMAC derived from config.secret, used to sign the `al_after` re-authentication marker. SHA-384 with `cnsa2`. */
+export function signKwAfter(hash: "sha256" | "sha384", secret: string, tenantId: string, clientId: string, ts: number): string {
+  const key = createHmac(hash, "authloom/provider/al_after/v1").update(secret).digest();
+  return createHmac(hash, key).update(`${tenantId}|${clientId}|${ts}`).digest("base64url");
 }

@@ -58,14 +58,14 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
   // ── verification tokens ──
   async function createVerification(userId: string, type: VerificationTokenType, ttl: number): Promise<string> {
     await adapter.deleteVerificationTokens(tenantId, userId, type);
-    const token = crypto.randomToken();
+    const token = crypto.newToken();
     const t = now();
     await adapter.createVerificationToken({
       id: crypto.generateId(t.getTime()),
       tenantId,
       identifier: userId,
       type,
-      tokenHash: crypto.sha256Hex(token),
+      tokenHash: crypto.hashToken(token),
       data: null,
       expiresAt: addSeconds(t, ttl),
       createdAt: t,
@@ -76,14 +76,14 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
   /** Reads a token without consuming it (null when unknown or of another tenant). */
   async function peekVerification(token: string, type: VerificationTokenType): Promise<VerificationToken | null> {
     if (typeof token !== "string" || !token) return null;
-    const peek = await adapter.getVerificationToken(crypto.sha256Hex(token), type);
+    const peek = await adapter.getVerificationToken(crypto.hashToken(token), type);
     return peek && peek.tenantId === tenantId ? peek : null;
   }
 
   async function consumeVerification(token: string, type: VerificationTokenType): Promise<VerificationToken> {
     // Look first so a token of another tenant is not burned by a request that cannot use it.
     if (!(await peekVerification(token, type))) throw new AuthloomError("INVALID_TOKEN", "Invalid token");
-    const hash = crypto.sha256Hex(token);
+    const hash = crypto.hashToken(token);
     const row = await adapter.consumeVerificationToken(hash, type);
     if (!row || row.tenantId !== tenantId) throw new AuthloomError("INVALID_TOKEN", "Invalid token");
     if (row.expiresAt.getTime() <= now().getTime()) throw new AuthloomError("TOKEN_EXPIRED", "Token expired");
@@ -132,8 +132,8 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
 
   async function pair(userId: string, f: Family, extra?: Record<string, unknown>): Promise<TokenPair> {
     const svc = await internals.jwtService();
-    const refreshToken = crypto.randomToken();
-    const refreshTokenHash = crypto.sha256Hex(refreshToken);
+    const refreshToken = crypto.newToken();
+    const refreshTokenHash = crypto.hashToken(refreshToken);
     // The access token always names its refresh token, so jwt.checkRevocation can be turned off and on again without refusing tokens issued in between.
     const access = await svc.sign(userId, extra, { issuer: internals.issuerFor(tenantId)!, tid: tenantId, amr: f.amr, refreshTokenHash });
     const row = await storeRefreshToken(userId, f, refreshTokenHash);
@@ -289,7 +289,7 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
 
     async validateSession(sessionToken) {
       if (typeof sessionToken !== "string" || !sessionToken) return null;
-      const session = await adapter.getSessionByTokenHash(crypto.sha256Hex(sessionToken));
+      const session = await adapter.getSessionByTokenHash(crypto.hashToken(sessionToken));
       if (!session || session.tenantId !== tenantId) return null;
       const t = now();
       const end = addSeconds(session.createdAt, sessionAbsolute).getTime();
@@ -322,7 +322,7 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
 
     async signOut(sessionToken) {
       if (typeof sessionToken !== "string" || !sessionToken) return;
-      const session = await adapter.getSessionByTokenHash(crypto.sha256Hex(sessionToken));
+      const session = await adapter.getSessionByTokenHash(crypto.hashToken(sessionToken));
       if (!session || session.tenantId !== tenantId) return;
       await adapter.deleteSession(session.id);
       await adapter.revokeRefreshTokensByUser(session.userId, now(), { sessionId: session.id });
@@ -363,7 +363,7 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
     async refresh(refreshToken) {
       await internals.jwtService();
       if (typeof refreshToken !== "string" || !refreshToken) throw new AuthloomError("INVALID_TOKEN", "Invalid refresh token");
-      const row = await adapter.getRefreshTokenByHash(crypto.sha256Hex(refreshToken));
+      const row = await adapter.getRefreshTokenByHash(crypto.hashToken(refreshToken));
       // Other tenants' tokens and OAuth-client tokens (phase 4) are not ours to rotate or revoke.
       if (!row || row.tenantId !== tenantId || row.clientId !== null) throw new AuthloomError("INVALID_TOKEN", "Invalid refresh token");
       if (row.revokedAt) throw new AuthloomError("INVALID_TOKEN", "Refresh token revoked");
@@ -400,7 +400,7 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
 
     async revokeRefreshToken(refreshToken) {
       if (typeof refreshToken !== "string" || !refreshToken) return;
-      const row = await adapter.getRefreshTokenByHash(crypto.sha256Hex(refreshToken));
+      const row = await adapter.getRefreshTokenByHash(crypto.hashToken(refreshToken));
       if (row && row.tenantId === tenantId) await adapter.revokeRefreshTokenFamily(row.familyId, now());
     },
 

@@ -61,7 +61,7 @@ export async function underVersion<T>(
     tenantId,
     identifier: `scim:${kind}:${id}`,
     type: "scim_version",
-    tokenHash: internals.crypto.sha256Hex(`scim-version\0${tenantId}\0${kind}\0${id}\0${etag}`),
+    tokenHash: internals.crypto.hash(`scim-version\0${tenantId}\0${kind}\0${id}\0${etag}`),
     data: null,
     expiresAt: new Date(t.getTime() + CLAIM_TTL_SECONDS * 1000),
     createdAt: t,

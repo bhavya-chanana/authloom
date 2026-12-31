@@ -469,7 +469,7 @@ The HTTP API is the same as the Express one, mounted under `basePath` (`/api/aut
 
 You can use either or both.
 
-**Sessions (cookies).** The browser holds an opaque token; only its SHA-256 hash is stored. Right for server-rendered apps and SPAs on the same site. Sessions slide: 30 days by default, extended when more than a day old, but never past `session.absoluteTtlSeconds` after sign-in (default 30 days). They are individually revocable (`signOut`, `signOutEverywhere`); `signOut` also revokes the refresh tokens minted from that session via `/token`. Confirming or removing an MFA factor, or removing a passkey, ends the user's other sessions and all their refresh tokens (`keepSessionId` option keeps one session; the HTTP routes keep the caller's, direct callers must pass it or the current session ends too). All of these, a password change or reset, disabling and signing out everywhere also cancel what is still pending: authorization codes, MFA challenges, magic links and password-reset links.
+**Sessions (cookies).** The browser holds an opaque token; only its SHA-256 hash is stored (SHA-384 with [`cnsa2`](#cnsa-20-algorithms)). Right for server-rendered apps and SPAs on the same site. Sessions slide: 30 days by default, extended when more than a day old, but never past `session.absoluteTtlSeconds` after sign-in (default 30 days). They are individually revocable (`signOut`, `signOutEverywhere`); `signOut` also revokes the refresh tokens minted from that session via `/token`. Confirming or removing an MFA factor, or removing a passkey, ends the user's other sessions and all their refresh tokens (`keepSessionId` option keeps one session; the HTTP routes keep the caller's, direct callers must pass it or the current session ends too). All of these, a password change or reset, disabling and signing out everywhere also cancel what is still pending: authorization codes, MFA challenges, magic links and password-reset links.
 
 **JWT access tokens plus refresh tokens.** Right for mobile apps, third-party API clients, and services that verify tokens without calling you. Access tokens last 15 minutes by default and are verified by signature (JWKS). Refresh tokens last 30 days, rotate on every use (the family ends at `refreshToken.absoluteTtlSeconds`, default 30 days), and reuse of a used token revokes the whole family (`TOKEN_REUSED`). After sign-out, disable or reset, authloom refuses the access tokens too, unless you turn off `jwt.checkRevocation` ([1.2](#12-create-the-authloom-instance)); services that verify them on their own (`authloom/resource`) accept them until they expire. Refresh is refused for disabled users. Sign-out ends only tokens tied to that session: `POST /token` ties them, `issueTokens` does when you pass `sessionId`.
 
@@ -770,7 +770,7 @@ On Next.js: `authHttp.withAuth(handler, { permission: "posts:write", scope: (req
 
 ### 1.12 API keys and protecting your API
 
-**API keys** are machine credentials: `alk_<publicId>_<secret>`, per tenant, owned by a user or by nobody (service keys), with scopes and an optional expiry. The key is shown once; only a SHA-256 hash of the secret is stored.
+**API keys** are machine credentials: `alk_<publicId>_<secret>`, per tenant, owned by a user or by nobody (service keys), with scopes and an optional expiry. The key is shown once; only a SHA-256 hash of the secret is stored (SHA-384 with [`cnsa2`](#cnsa-20-algorithms)).
 
 ```ts
 // file: routes/api-keys.ts
@@ -1752,7 +1752,108 @@ keys: [
 
 **RS256 is verify-only.** `jwt.alg: "RS256"` is refused. To move off an RSA key, keep it as `{ privateKeyPem, alg: "RS256", status: "verify-only" }` next to a new active ES256 or ML-DSA key, and remove it after the longest token lifetime. Upstream IdPs that sign with RS256 (Google, Microsoft) are still verified.
 
-The rest of authloom's crypto is already fine against quantum attacks: AES-256-GCM, HMAC-SHA256, SHA-256 token hashes and argon2id. Post-quantum key exchange (hybrid X25519MLKEM768) belongs to TLS: set it up on your load balancer or runtime. authloom has no ML-KEM setting.
+**The rest of authloom's crypto** has no known practical quantum attack: AES-256-GCM, HMAC-SHA256, SHA-256 token hashes and argon2id. Post-quantum key exchange (hybrid X25519MLKEM768) belongs to TLS: set it up on your load balancer or runtime. authloom has no ML-KEM setting. If you must use the algorithms on the NSA's CNSA 2.0 list, see the next section.
+
+#### CNSA 2.0 algorithms
+
+`cnsa2` is an opt-in mode in which authloom's own cryptography uses only algorithms on the NSA's CNSA 2.0 list (FAQ v2.1, December 2024), except password hashing, which stays Argon2id. Without the setting nothing changes, and ES256 stays the default. The list names SHA-384 but not HMAC or HKDF: authloom uses both only over SHA-384, as the draft CNSA 2.0 profile for TLS 1.3 does with HKDF.
+
+The mode is about which algorithms authloom calls. It is not a statement that your system meets CNSA 2.0: that also depends on products that have passed official testing, and on everything listed under "What stays outside authloom".
+
+```ts
+import { createAuthloom, generateKeyPairPem } from "authloom";
+
+// Mint once and store it as a secret: generateKeyPairPem("ML-DSA-87").privateKeyPem
+createAuthloom({
+  adapter,
+  secret: process.env.AUTHLOOM_SECRET!,
+  cnsa2: {
+    existingData: "migrate", // or "refuse"; required
+    exceptions: ["totp"], // only what you use and accept
+  },
+  mfa: { issuer: "Acme" }, // refused at start without the "totp" exception
+  jwt: { issuer, audience, alg: "ML-DSA-87", privateKeyPem: process.env.AUTHLOOM_PRIVATE_KEY! },
+});
+```
+
+**What the mode covers** (everything authloom computes itself, except password hashing, which stays Argon2id):
+
+| Use | Default | With `cnsa2` |
+| --- | --- | --- |
+| Signing access tokens, ID tokens and other JWTs | ES256 | ML-DSA-87 only; any other signing key is a `CONFIG_ERROR` |
+| Session, refresh, reset, verification, magic-link and invitation tokens, authorization codes, API key and client secrets | 32 random bytes, stored as SHA-256 | 48 random bytes, stored as SHA-384 |
+| Recovery codes, `al_sid`, default `kid` | SHA-256 | SHA-384 |
+| Signed cookies and markers | HMAC-SHA-256 | HMAC-SHA-384 |
+| Encrypted TOTP secrets, OAuth tokens and SSO client secrets | AES-256-GCM, keys from HKDF-SHA-256 | AES-256-GCM, keys from HKDF-SHA-384 |
+| Passwords | Argon2id | **Argon2id, which is not on the list** |
+
+authloom exchanges no keys and signs no software, so it uses neither ML-KEM-1024 nor LMS/XMSS.
+
+**What cannot meet the list.** An outside standard or another company picks the algorithm. authloom refuses these with a `CONFIG_ERROR` unless you name them in `exceptions`:
+
+| Exception | Feature | Why |
+| --- | --- | --- |
+| `passkeys` | `webauthn` | The authenticator picks the signature algorithm, usually ES256 |
+| `totp` | Authenticator app codes | HMAC-SHA-1 |
+| `social-login` | `createOAuth` | The login provider picks the algorithms, and PKCE uses SHA-256 |
+| `sso` | Enterprise SSO | The customer's identity provider picks the algorithms, and PKCE uses SHA-256 |
+| `pkce` | `createProvider` (the OIDC provider) | PKCE S256 is SHA-256, so the provider always needs this exception |
+| `pwned-passwords` | `pwnedPasswords()` | The breach list is looked up by SHA-1 |
+
+`webauthn`, `mfa`, `sso` and `password.validate: pwnedPasswords()` are refused when `createAuthloom` runs, `createOAuth` and `createProvider` when you call them. TOTP and SSO also work without a config entry; then the call that uses them is refused. authloom cannot see inside your own functions: if your `validate` or a hook calls `pwnedPasswords()` or another algorithm, the mode does not notice.
+
+**MFA without the `totp` exception fails closed.** A user who already has an authenticator app still gets the MFA challenge. Their code is refused with `CONFIG_ERROR` and does not count as a failed code, recovery codes work, and MFA is never skipped. Name the exception if people use authenticator apps.
+
+**What stays outside authloom.** You have to look after these yourself:
+
+- TLS, including its key exchange, on your load balancer, runtime and mail or webhook calls.
+- Node's (or Bun's) own crypto library, which runs the algorithms.
+- The connection to the database, its login, and its encryption at rest.
+- Your KMS. authloom's data keys are AES-256; how your KMS wraps them is up to it. `localKms` needs its own option: `localKms(secret, keyId, { cnsa2: "migrate" })`, with the same value as `existingData` (another value is a `CONFIG_ERROR`).
+- How the authloom package was signed and delivered, and your own code, hooks and rate limiter.
+- The auth server in `examples/auth-server` and the Docker image built from it. They have no `cnsa2` setting and sign their own cookies with HMAC-SHA-256.
+
+**Existing data.** Passwords work with both settings. There is no database migration.
+
+- `"migrate"`: SHA-256 hashes and encrypted values from before keep working. authloom does not rewrite an old hash when it is used. It is replaced when the token or secret is issued again:
+
+  | Stored value | Moves to SHA-384 or the new encryption |
+  | --- | --- |
+  | Sessions, links and codes | They run out; new ones use SHA-384 |
+  | Refresh tokens | At the next refresh |
+  | API keys | When you create a new key and revoke the old one |
+  | OAuth client secrets | When you rotate the secret |
+  | Recovery codes | When the user generates new ones |
+  | TOTP secrets | At the user's next correct code |
+  | OAuth provider tokens (`storeTokens`) | At the next social login or refresh |
+  | SSO client secrets | When you save the secret again |
+
+- `"refuse"`: they are rejected. People sign in again, and you issue API keys and client secrets again. Recovery codes, TOTP factors, stored OAuth tokens and SSO client secrets from before stop working too, so replace them first or start with `"migrate"`. Encrypted values whose data key your own KMS wrapped keep working, because nothing in them depends on SHA-256.
+
+**Turn it on in this order:**
+
+1. Deploy this version of authloom on every instance, with the mode still off. It can already read what the mode writes; an older version cannot.
+2. Move to Node.js 24.7+ or Bun 1.5+, and check that every service that verifies your tokens can verify ML-DSA-87.
+3. Check the token size. An access token is about 6.7 KB, because an ML-DSA-87 signature alone is 4,627 bytes. Node.js accepts 16 KB of request headers in total by default, many proxies 8 KB, and a browser cookie holds about 4 KB, so do not put these tokens in cookies. The OIDC provider also puts signed tokens in URLs: about 7 KB on the way to your consent page, and an ID token as `id_token_hint` at logout. nginx refuses a request line over 8 KB by default, so raise `large_client_header_buffers` there.
+4. Turn the mode on with `existingData: "migrate"`. Keep the old signing key until the tokens it signed have run out:
+
+   ```ts
+   cnsa2: { existingData: "migrate" },
+   jwt: {
+     issuer,
+     audience,
+     keys: [
+       { privateKeyPem: pem("AUTHLOOM_KEY_PQ"), kid: "pq-2027", alg: "ML-DSA-87", status: "active" },
+       { privateKeyPem: pem("AUTHLOOM_KEY_2026"), alg: "ES256", status: "verify-only", verifyUntil: "2027-01-15T00:00:00Z" },
+     ],
+   },
+   ```
+
+   An old key is allowed only with `"migrate"`, as `verify-only` and with `verifyUntil`. Instances that still run without the mode must already know the new signing key, so add it there first as `verify-only` ([rotation steps](#4-security-checklist-for-production)). Give it an explicit `kid`, as above: the default `kid` is a thumbprint that changes with the mode, and resource servers would not find it in a JWKS from an instance without the mode. OAuth and SSO logins in progress during the deploy may fail once. While instances with and without the mode run side by side, two SCIM updates of the same resource at the same moment can both succeed even though each carries `If-Match`; pause SCIM provisioning during the deploy if that matters to you.
+5. After `verifyUntil`, set `cnsa2: true` in `createResourceServer`. It accepts only ML-DSA-87 at once, so do not set it earlier.
+6. Switch to `existingData: "refuse"` when the old values are replaced, and at least 30 days after the last instance turned the mode on (longer if you raised a lifetime in `session` or `refreshToken`). By then every session and refresh token from before has ended. If you switch earlier, authloom no longer recognizes an old session or refresh token, although newer refresh tokens that came from it still work: signing out with the old session does not end them, and reuse of the old token is not detected. A password reset and `signOutEverywhere` still end them.
+
+You can turn the mode off again: every instance on this version still reads what the mode wrote. Keep the ML-DSA-87 key as `verify-only` until its tokens have run out.
 
 **KMS (envelope encryption).** Pass `kms` instead of `secret` to encrypt each stored value with its own 256-bit data key that your KMS wraps. `localKms(secret, keyId)` is the reference implementation (no protection beyond the secret itself). Plug in AWS KMS, GCP KMS or Vault Transit through the same interface. Use a symmetric (AES-256) KMS key for `wrapKey`/`unwrapKey`, not RSA: an RSA-wrapped data key is exposed to harvest-now-decrypt-later. The key id is stored with each value and passed back to `unwrapKey`, so you rotate the KMS key by changing `keyId`; old values keep unwrapping.
 
@@ -1867,7 +1968,7 @@ Use it with `createAuthloom({ ..., rateLimit: { limiter: redisRateLimiter(redis)
 **Data at rest**
 
 - [ ] **Encrypted** (AES-256-GCM, under `secret` or `kms`): TOTP secrets, OAuth provider access and refresh tokens (only when `storeTokens` is on), SSO client secrets.
-- [ ] **Hashed** (only the hash is stored): passwords (argon2id), session tokens, refresh tokens, email-verification, reset, magic-link and invitation tokens, recovery codes, API key secrets, OAuth client secrets, authorization codes (all SHA-256 apart from passwords).
+- [ ] **Hashed** (only the hash is stored): passwords (argon2id), session tokens, refresh tokens, email-verification, reset, magic-link and invitation tokens, recovery codes, API key secrets, OAuth client secrets, authorization codes (all SHA-256 apart from passwords; SHA-384 with [`cnsa2`](#cnsa-20-algorithms)).
 - [ ] **Plain**: emails, names, user metadata and `externalId`, role and permission names, passkey public keys, tenant settings, IP and user agent on sessions. Use database-level encryption at rest and TLS to the database, and treat the database and its backups as personal data. authloom does not encrypt your own tables.
 - [ ] The JWT private key and `AUTHLOOM_SECRET` are not stored by authloom at all: they live in your environment.
 

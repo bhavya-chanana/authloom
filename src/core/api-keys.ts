@@ -4,16 +4,14 @@ import type { ApiKeys } from "../config.js";
 import { AuthloomError } from "../errors.js";
 import type { ApiKey, PublicApiKey } from "../types.js";
 import type { AuthloomInternals } from "./context.js";
-import { timingSafeEqualStr } from "./crypto.js";
 import { permissionMatches } from "./rbac.js";
 
 export const API_KEY_PREFIX = "alk_";
 const BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 const PUBLIC_ID_LENGTH = 12;
-/** 32 random bytes, base64url without padding. */
-const SECRET_LENGTH = 43;
 // publicId is base62 so the first "_" after it is an unambiguous separator (the secret may contain "_" and "-").
-const KEY_RE = new RegExp(`^alk_([0-9A-Za-z]{${PUBLIC_ID_LENGTH}})_([0-9A-Za-z_-]{${SECRET_LENGTH}})$`);
+// The secret is 32 random bytes, 48 with `cnsa2`, base64url without padding.
+const KEY_RE = new RegExp(`^alk_([0-9A-Za-z]{${PUBLIC_ID_LENGTH}})_([0-9A-Za-z_-]{43}|[0-9A-Za-z_-]{64})$`);
 /** lastUsedAt is written at most once per key per this many ms. */
 export const LAST_USED_THROTTLE_MS = 60_000;
 const MAX_NAME = 200;
@@ -35,9 +33,6 @@ function randomPublicId(): string {
   for (let i = 0; i < PUBLIC_ID_LENGTH; i++) out += BASE62[randomInt(BASE62.length)];
   return out;
 }
-
-// Compared against when the publicId is unknown so unknown and wrong-secret keys take the same path.
-const DUMMY_HASH = "0".repeat(64);
 
 type FailReason = "malformed" | "unknown" | "bad_secret" | "wrong_tenant" | "revoked" | "expired" | "owner_missing" | "owner_disabled";
 
@@ -73,7 +68,7 @@ export function createApiKeys(internals: AuthloomInternals, tenantId: string): A
         // A pre-registrant could otherwise keep a key on an address they never proved.
         if (!u.emailVerifiedAt) throw new AuthloomError("EMAIL_NOT_VERIFIED", "Email not verified");
       }
-      const secret = crypto.randomToken(32);
+      const secret = crypto.newToken();
       for (let attempt = 0; ; attempt++) {
         const publicId = randomPublicId();
         try {
@@ -83,7 +78,7 @@ export function createApiKeys(internals: AuthloomInternals, tenantId: string): A
             userId: input.userId ?? null,
             name: input.name.trim(),
             publicId,
-            secretHash: crypto.sha256Hex(secret),
+            secretHash: crypto.hashToken(secret),
             scopes: [...new Set(scopes)],
             expiresAt: input.expiresAt ? new Date(input.expiresAt) : null,
             lastUsedAt: null,
@@ -145,7 +140,7 @@ export function createApiKeys(internals: AuthloomInternals, tenantId: string): A
 
       const row = await adapter.getApiKeyByPublicId(publicId);
       // Always run the constant-time comparison, even for unknown keys.
-      const match = timingSafeEqualStr(crypto.sha256Hex(secret), row ? row.secretHash : DUMMY_HASH);
+      const match = crypto.matchesHash(secret, row ? row.secretHash : null);
       if (!row) return fail("unknown", publicId);
       if (!match) return fail("bad_secret", publicId);
       if (row.tenantId !== tenantId) return fail("wrong_tenant", publicId);

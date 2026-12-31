@@ -194,7 +194,7 @@ await auth.passkeys.finishRegistration(userId, challengeId, browserResponse);
 
 ## API keys
 
-Machine-to-machine credentials, per tenant, owned by a user or by nobody (a service key). The key (`alk_<publicId>_<secret>`) is returned once by `create`; only a SHA-256 hash of the secret is stored. Keys carry scopes and an optional expiry, are revocable, and track `lastUsedAt` (written at most once a minute).
+Machine-to-machine credentials, per tenant, owned by a user or by nobody (a service key). The key (`alk_<publicId>_<secret>`) is returned once by `create`; only a SHA-256 hash of the secret is stored (SHA-384 with `cnsa2`). Keys carry scopes and an optional expiry, are revocable, and track `lastUsedAt` (written at most once a minute).
 
 ```ts
 const { apiKey, key } = await auth.apiKeys.create({ name: "ci", userId: user.id, scopes: ["posts:read"], expiresAt });
@@ -296,6 +296,7 @@ const rs = createResourceServer({
   audience: "api",
   jwksUri: "https://auth.example.com/.well-known/jwks.json", // or jwks: { keys } for a static key set
   // algorithms: ["ML-DSA-65"], // optional: pin accepted algs (e.g. post-quantum only)
+  // cnsa2: true, // optional: accept only ML-DSA-87, for an issuer that runs with `cnsa2`
 });
 
 // Express
@@ -329,6 +330,19 @@ jwt: {
 ```
 
 A retired verify-only key can carry `verifyUntil` (a Date or ISO string): after it the key is no longer trusted or published. ES256 is the default; for ML-DSA set `jwt.alg: "ML-DSA-65"` (Node.js 24.7+) and see the migration guide in `docs/onboarding.md`.
+
+**CNSA 2.0 algorithms (opt-in).** With `cnsa2`, authloom's own cryptography uses only algorithms on the NSA's CNSA 2.0 list, except password hashing, which stays Argon2id: ML-DSA-87 signatures, SHA-384 hashes, HMAC and HKDF, and AES-256-GCM. It is off by default, and nothing changes for apps that do not set it.
+
+```ts
+createAuthloom({
+  adapter,
+  secret: process.env.AUTHLOOM_SECRET!,
+  cnsa2: { existingData: "migrate" }, // or "refuse"; required, there is no default
+  jwt: { issuer, audience, alg: "ML-DSA-87", privateKeyPem: process.env.AUTHLOOM_PRIVATE_KEY! }, // Node.js 24.7+ or Bun 1.5+
+});
+```
+
+Passkeys, TOTP codes, social login, enterprise SSO, the OIDC provider (PKCE S256) and `pwnedPasswords()` need algorithms that are not on the list. authloom refuses each of them with a `CONFIG_ERROR` unless you name it in `cnsa2.exceptions`. TLS, Node's own crypto library and the database connection stay outside authloom. Read [CNSA 2.0 algorithms](docs/onboarding.md#cnsa-20-algorithms) before you turn it on: it covers the rollout order, existing data and token size.
 
 Rotate in four steps: (1) add the new key as `verify-only` and deploy, so the JWKS publishes it; (2) wait for JWKS caches to refresh (resource servers cache the key set); (3) make the new key `active` and the old one `verify-only`; (4) after the longest token lifetime has passed, remove the old key. `kid` defaults to the key's JWK thumbprint, so you don't need to name keys. The single `privateKeyPem` config keeps working.
 

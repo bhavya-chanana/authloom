@@ -79,7 +79,7 @@ export interface Session {
   id: string;
   userId: string;
   tenantId: string;
-  /** SHA-256 hex of the opaque session token. The raw token is never stored. */
+  /** SHA-256 hex (SHA-384 with `cnsa2`) of the opaque session token. The raw token is never stored. */
   tokenHash: string;
   /** How the user authenticated for this session, e.g. ["pwd", "otp"]. */
   amr: AuthMethod[];
@@ -111,7 +111,7 @@ export interface RefreshToken {
   sessionId: string | null;
   /** All tokens produced by rotating one original token share a family. */
   familyId: string;
-  /** SHA-256 hex of the raw refresh token. */
+  /** SHA-256 hex (SHA-384 with `cnsa2`) of the raw refresh token. */
   tokenHash: string;
   parentId: string | null;
   expiresAt: Date;
@@ -135,7 +135,7 @@ export interface VerificationToken {
   /** Usually a user id. For magic-link sign-up of a new email: the normalized email. For anonymous WebAuthn challenges: "anonymous". */
   identifier: string;
   type: VerificationTokenType;
-  /** SHA-256 hex of the raw token. */
+  /** SHA-256 hex (SHA-384 with `cnsa2`) of the raw token. */
   tokenHash: string;
   /** Extra state the flow needs (e.g. WebAuthn challenge, pending amr). */
   data: Record<string, Json> | null;
@@ -177,7 +177,7 @@ export interface MfaFactor {
 export interface RecoveryCode {
   id: string;
   userId: string;
-  /** SHA-256 hex of the normalized code. */
+  /** SHA-256 hex (SHA-384 with `cnsa2`) of the normalized code. */
   codeHash: string;
   usedAt: Date | null;
   createdAt: Date;
@@ -208,7 +208,7 @@ export interface OAuthClient {
   id: string;
   tenantId: string;
   name: string;
-  /** SHA-256 hex of the client secret; null for public clients. */
+  /** SHA-256 hex (SHA-384 with `cnsa2`) of the client secret; null for public clients. */
   secretHash: string | null;
   redirectUris: string[];
   postLogoutRedirectUris: string[];
@@ -224,7 +224,7 @@ export interface OAuthClient {
 }
 
 export interface AuthorizationCode {
-  /** SHA-256 hex of the code. */
+  /** SHA-256 hex (SHA-384 with `cnsa2`) of the code. */
   codeHash: string;
   clientId: string;
   userId: string;
@@ -262,7 +262,7 @@ export interface ApiKey {
   name: string;
   /** 12 random base62 chars, globally unique. Part of the key string; safe to log and display. */
   publicId: string;
-  /** SHA-256 hex of the secret part. The secret itself is never stored. */
+  /** SHA-256 hex (SHA-384 with `cnsa2`) of the secret part. The secret itself is never stored. */
   secretHash: string;
   scopes: string[];
   expiresAt: Date | null;
@@ -286,7 +286,7 @@ export interface Invitation {
   roles: string[];
   /** The user who sent it. Null for system invitations or once that user is deleted. */
   invitedBy: string | null;
-  /** SHA-256 hex of the raw token. The token itself is never stored. */
+  /** SHA-256 hex (SHA-384 with `cnsa2`) of the raw token. The token itself is never stored. */
   tokenHash: string;
   expiresAt: Date;
   acceptedAt: Date | null;
