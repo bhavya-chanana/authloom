@@ -23,6 +23,7 @@ describe("auth-server config", () => {
     // Keys are given, so nothing is generated (ML-DSA key generation needs Node 24.7+).
     const keys = { DATABASE: "memory", AUTHLOOM_SECRET: "x".repeat(40), AUTHLOOM_PRIVATE_KEY: "pem" };
     expect(loadConfig(keys).jwtAlg).toBe("ES256");
+    expect(loadConfig({ ...keys, JWT_ALG: "ES384" }).jwtAlg).toBe("ES384");
     expect(loadConfig({ ...keys, JWT_ALG: "ML-DSA-65" }).jwtAlg).toBe("ML-DSA-65");
     expect(() => loadConfig({ ...keys, JWT_ALG: "none" })).toThrow(/JWT_ALG/);
   });

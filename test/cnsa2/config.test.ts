@@ -81,6 +81,7 @@ describe("signing keys", () => {
   it.each([
     ["the ES256 default", { privateKeyPem: es256 }],
     ["ES256", { alg: "ES256", privateKeyPem: es256 }],
+    ["ES384", { alg: "ES384", privateKeyPem: generateKeyPairPem("ES384").privateKeyPem }],
     ["EdDSA", { alg: "EdDSA", privateKeyPem: generateKeyPairPem("EdDSA").privateKeyPem }],
     ["HS256", { alg: "HS256", secret: SECRET }],
     ["an ES256 key called ML-DSA-87", { alg: "ML-DSA-87", privateKeyPem: es256 }],
@@ -97,6 +98,11 @@ describe("signing keys", () => {
       expect(thrown(() => start(refuse, jwt({ status: "verify-only", verifyUntil }))).code).toBe("CONFIG_ERROR");
       expect(thrown(() => start(migrate, jwt({ status: "verify-only" }))).code).toBe("CONFIG_ERROR");
       expect(thrown(() => start(migrate, jwt({}))).code).toBe("CONFIG_ERROR");
+      // ES384 is no exception: P-384 is not on the CNSA 2.0 list
+      const es384 = (extra: object) => ({ jwt: { issuer: ISS, audience: "api", keys: [{ privateKeyPem: pem87, alg: "ML-DSA-87" as const }, { privateKeyPem: generateKeyPairPem("ES384").privateKeyPem, alg: "ES384" as const, ...extra }] } });
+      start(migrate, es384({ status: "verify-only", verifyUntil }));
+      expect(thrown(() => start(refuse, es384({ status: "verify-only", verifyUntil }))).code).toBe("CONFIG_ERROR");
+      expect(thrown(() => start(migrate, es384({ status: "verify-only" }))).code).toBe("CONFIG_ERROR");
       const pem65 = generateKeyPairPem("ML-DSA-65").privateKeyPem;
       expect(thrown(() => start(migrate, { jwt: { ...jwt87, privateKeyPem: pem65 } })).code).toBe("CONFIG_ERROR");
       expect(thrown(() => start(migrate, { jwt: { issuer: ISS, audience: "api", keys: [{ privateKeyPem: pem65, alg: "ML-DSA-65", status: "verify-only" }] } })).code).toBe("CONFIG_ERROR");

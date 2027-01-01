@@ -1,4 +1,4 @@
-import { generateKeyPairSync } from "node:crypto";
+import { createPrivateKey, generateKeyPairSync } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { decodeProtectedHeader } from "jose";
 import { createJwtService, generateKeyPairPem } from "../../src/core/jwt.js";
@@ -19,7 +19,7 @@ const mlSupported = (() => {
   }
 })();
 
-describe.each(["ES256", "EdDSA"] as const)("jwt %s", (alg) => {
+describe.each(["ES256", "ES384", "EdDSA"] as const)("jwt %s", (alg) => {
   const { privateKeyPem } = generateKeyPairPem(alg);
   it("signs, verifies and exposes JWKS", async () => {
     const c = clock();
@@ -109,6 +109,30 @@ describe("jwt misc", () => {
     await expect(createJwtService({ ...base, alg: "ES256", privateKeyPem: rsa }, () => new Date())).rejects.toMatchObject({
       code: "CONFIG_ERROR",
     });
+  });
+});
+
+describe("jwt ES384", () => {
+  it("signs with P-384 and publishes the public key only", async () => {
+    const svc = await createJwtService({ ...base, alg: "ES384", privateKeyPem: generateKeyPairPem("ES384").privateKeyPem }, clock().now);
+    const { token } = await svc.sign("u");
+    expect(svc.alg).toBe("ES384");
+    expect(Buffer.from(token.split(".")[2]!, "base64url")).toHaveLength(96); // two 48-byte numbers (RFC 7518 3.4)
+    const { keys } = await svc.getJwks();
+    expect(keys[0]).toMatchObject({ kty: "EC", crv: "P-384", alg: "ES384", use: "sig" });
+    expect(keys[0]).not.toHaveProperty("d");
+  });
+  it("is opt-in: ES256 stays the default", async () => {
+    const { privateKeyPem } = generateKeyPairPem();
+    expect(createPrivateKey(privateKeyPem).asymmetricKeyDetails?.namedCurve).toBe("prime256v1");
+    expect((await createJwtService({ ...base, privateKeyPem }, clock().now)).alg).toBe("ES256");
+  });
+  it.each([
+    ["ES384", "ES256"],
+    ["ES256", "ES384"],
+    ["ES384", "EdDSA"],
+  ] as const)("jwt.alg %s refuses an %s key", async (alg, keyAlg) => {
+    await expect(createJwtService({ ...base, alg, privateKeyPem: generateKeyPairPem(keyAlg).privateKeyPem }, () => new Date())).rejects.toMatchObject({ code: "CONFIG_ERROR" });
   });
 });
 
