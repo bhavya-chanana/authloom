@@ -156,6 +156,53 @@ describe("jwt.keys with per-key alg", () => {
     await expect(s.verify(forged)).rejects.toMatchObject({ code: "INVALID_TOKEN" });
   });
 
+  it("rotates from ES256 to ES384 and back, and retires the old key", async () => {
+    const c = clock();
+    const es384 = generateKeyPairPem("ES384").privateKeyPem;
+    const before = await svc([{ privateKeyPem: es }], c);
+    const old = (await before.sign("u1")).token;
+
+    // 1. publish the ES384 key; ES256 still signs
+    const s1 = await svc([{ privateKeyPem: es }, { privateKeyPem: es384, alg: "ES384", status: "verify-only" }], c);
+    expect(s1.alg).toBe("ES256");
+    expect((await s1.getJwks()).keys.map((k) => k.alg)).toEqual(["ES256", "ES384"]);
+
+    // 2. ES384 signs; ES256 verifies until its date
+    const verifyUntil = new Date(c.now().getTime() + 3600_000);
+    const s2 = await svc([{ privateKeyPem: es, alg: "ES256", status: "verify-only", verifyUntil }, { privateKeyPem: es384, alg: "ES384" }], c);
+    const fresh = (await s2.sign("u2")).token;
+    expect(decodeProtectedHeader(fresh).alg).toBe("ES384");
+    expect((await s2.verify(old)).sub).toBe("u1");
+    expect((await s2.verify(fresh)).sub).toBe("u2");
+    expect((await s1.verify(fresh)).sub).toBe("u2"); // an instance still on step 1 accepts it
+    expect(await code(before.verify(fresh))).toBe("INVALID_TOKEN"); // one that never learned the key does not
+
+    // 3. rolling back is the same rotation the other way round
+    const back = await svc([{ privateKeyPem: es }, { privateKeyPem: es384, alg: "ES384", status: "verify-only" }], c);
+    expect((await back.verify(fresh)).sub).toBe("u2");
+
+    c.advance(3600);
+    expect(await code(s2.verify(old))).toBe("INVALID_TOKEN");
+    expect((await s2.getJwks()).keys.map((k) => k.alg)).toEqual(["ES384"]);
+  });
+
+  it("keeps ES256 and ES384 keys apart", async () => {
+    const c = clock();
+    const es384 = generateKeyPairPem("ES384").privateKeyPem;
+    const s = await svc([{ privateKeyPem: es, kid: "k256", status: "verify-only" }, { privateKeyPem: es384, kid: "k384", alg: "ES384" }], c);
+    const iat = Math.floor(c.now().getTime() / 1000);
+    const forge = (alg: string, kid: string, pem: string) =>
+      new SignJWT({}).setProtectedHeader({ alg, kid, typ: "JWT" }).setIssuer(base.issuer).setAudience("api").setSubject("u").setJti("j")
+        .setIssuedAt(iat).setExpirationTime(iat + 60).sign(createPrivateKey(pem));
+    expect(await code(s.verify(await forge("ES384", "k384", es384)))).toBe("ok"); // the forge helper itself is sound
+    // each key under the other one's kid
+    expect(await code(s.verify(await forge("ES256", "k384", es)))).toBe("INVALID_TOKEN");
+    expect(await code(s.verify(await forge("ES384", "k256", es384)))).toBe("INVALID_TOKEN");
+    // a key listed with the wrong alg does not load
+    expect(await code(svc([{ privateKeyPem: es384 }], c))).toBe("CONFIG_ERROR");
+    expect(await code(svc([{ privateKeyPem: es, alg: "ES384" }], c))).toBe("CONFIG_ERROR");
+  });
+
   it.skipIf(!mlSupported)("rotates from ES256 to ML-DSA-65 across algs", async () => {
     const c = clock();
     const ml = generateKeyPairPem("ML-DSA-65").privateKeyPem;

@@ -408,8 +408,9 @@ export function createProviderTenant(auth: Authloom, options: ProviderOptions, t
     return token;
   }
 
+  /** OIDC Core 3.1.3.6: the hash of the ID token's own alg (Ed25519 signs with SHA-512). */
   function atHash(token: string, alg: string): string {
-    const h = createHash(alg === "EdDSA" ? "sha512" : "sha256").update(token).digest();
+    const h = createHash(alg === "EdDSA" ? "sha512" : alg === "ES384" ? "sha384" : "sha256").update(token).digest();
     return h.subarray(0, h.length / 2).toString("base64url");
   }
 

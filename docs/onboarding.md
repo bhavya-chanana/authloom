@@ -858,7 +858,7 @@ A complete, tested version of all three lives in `examples/auth-server` (provide
 
 ### 2.1 Provider setup
 
-Copy `lib/env.ts` and `lib/adapter.ts` from section 1 (or use your own adapter). The provider needs `jwt` with an **asymmetric** algorithm (ES256 default, EdDSA or ML-DSA-44/65/87; HS256 is refused) and `secret` of at least 32 characters.
+Copy `lib/env.ts` and `lib/adapter.ts` from section 1 (or use your own adapter). The provider needs `jwt` with an **asymmetric** algorithm (ES256 default, ES384, EdDSA or ML-DSA-44/65/87; HS256 is refused) and `secret` of at least 32 characters.
 
 ```ts
 // file: auth-server/provider.ts
@@ -1714,6 +1714,30 @@ void generateKeyPairPem;
 
 `kid` defaults to the key's JWK thumbprint, so you do not need to name keys. The single `privateKeyPem` config keeps working. When `jwt.keys` is set, exactly one key must be active. Each key may set its own `alg` (default `jwt.alg`), so you can rotate across algorithms; see below.
 
+**ES384 (P-384 and SHA-384).** ES256 is the default and fits most apps, new ones included. Set `jwt.alg: "ES384"` when a policy or a customer asks for P-384 signatures, or wants a larger margin than P-256, and something that verifies your tokens cannot handle ML-DSA yet:
+
+```ts
+import { createAuthloom, generateKeyPairPem } from "authloom";
+
+// Mint once and store it as a secret: generateKeyPairPem("ES384").privateKeyPem
+createAuthloom({ adapter, jwt: { issuer, audience, alg: "ES384", privateKeyPem: process.env.AUTHLOOM_PRIVATE_KEY! } });
+```
+
+- It needs no newer runtime than authloom itself, and an access token is only 42 characters longer than with ES256 (an ID token about 55).
+- It costs more CPU. On one Node.js 24 machine, signing a token took about 0.7 ms instead of 0.1 ms, and verifying one about 0.6 ms instead of 0.1 ms.
+- It does **not** protect against a quantum computer, and it is not on the NSA's CNSA 2.0 list: `cnsa2` refuses an ES384 signing key. That list replaces P-384, and the NSA expects new deployments of US national security systems to use CNSA 2.0 from January 1, 2027. If that is your reason, plan for ML-DSA-87.
+- The key must be a P-384 key. An ES256 key under `alg: "ES384"`, or the other way round, is a `CONFIG_ERROR`.
+
+To move a running app from ES256 to ES384 without signing anyone out:
+
+1. Deploy a version of authloom that can sign with ES384 on every instance. Older versions refuse the key in `jwt.keys`.
+2. Check every relying party and resource server. Change anything that pins ES256 so that it accepts both for now: `algorithms: ["ES256"]` in `createResourceServer`, or an OIDC client's expected ID token alg. A resource server with a static `jwks` needs the new public key added too.
+3. Follow the four rotation steps above: add the new key as `{ privateKeyPem, alg: "ES384", status: "verify-only" }`, wait for the JWKS caches, then make it `active` and the ES256 key `verify-only`, with `verifyUntil` set to the end of the deploy plus the longest token lifetime (access and ID tokens). Give the ES256 entry its `alg` if you also change `jwt.alg`.
+4. If other apps sign in through this one as their OIDC provider, [restart them](#restart-relying-parties) as soon as the ES384 key is active on every instance.
+5. After `verifyUntil`, remove the ES256 key, and take ES256 out of every list you widened in step 2.
+
+<a id="restart-relying-parties"></a>**Restart relying parties when the alg changes.** Discovery advertises only the active key's alg, and OIDC clients remember it. An app that uses `createOAuth` reads discovery once per process, so after the switch every sign-in through your provider fails there with `OAUTH_ERROR` until you restart it. Restarting it before the switch does not help, and going back to the old alg needs another restart. Enterprise SSO connections read discovery again within an hour. Other OIDC clients have their own caches. People who are already signed in to those apps stay signed in. Rotating to a key of the same alg needs no restart. After an old key is gone, an ID token it signed no longer works as `id_token_hint` at logout: the user is asked to confirm, and is sent back to the app only if it also sends `client_id`.
+
 **Post-quantum signing (ML-DSA).** `jwt.alg` accepts `ML-DSA-44`, `ML-DSA-65` and `ML-DSA-87` (FIPS 204). Choose it when tokens or ID tokens must stay unforgeable against a future quantum computer, for example long-lived tokens or signatures that others archive. ES256 stays the default because ML-DSA has these costs:
 
 - Node.js 24.7 or later; older runtimes get `CONFIG_ERROR: ML-DSA requires Node.js 24.7 or later`; Bun 1.5+ also works. It does not run on Edge runtimes, so verify those tokens on Node.
@@ -1738,7 +1762,7 @@ createResourceServer({ issuer, audience, jwksUri, algorithms: ["ML-DSA-65"] });
 **Migrate from ES256 to ML-DSA without signing anyone out.** Use `jwt.keys` and `verifyUntil`:
 
 1. Check that every relying party and resource server can verify ML-DSA, and that your runtime is Node.js 24.7 or later.
-2. Add an ML-DSA key as `active` and move the ES256 key to `verify-only` with `verifyUntil` set to now plus the longest token lifetime (access and ID tokens, plus JWKS cache time), then deploy. New tokens are ML-DSA; tokens already issued still verify.
+2. Add an ML-DSA key as `active` and move the ES256 key to `verify-only` with `verifyUntil` set to now plus the longest token lifetime (access and ID tokens, plus JWKS cache time), then deploy. New tokens are ML-DSA; tokens already issued still verify. [Restart relying parties](#restart-relying-parties) once every instance runs with the new key.
 3. After `verifyUntil` the ES256 key is no longer trusted and is dropped from the JWKS. Remove it from the config at the next deploy, then pin resource servers with `algorithms: ["ML-DSA-65"]`.
 
 ```ts
@@ -1849,9 +1873,9 @@ authloom exchanges no keys and signs no software, so it uses neither ML-KEM-1024
    },
    ```
 
-   An old key is allowed only with `"migrate"`, as `verify-only` and with `verifyUntil`. Instances that still run without the mode must already know the new signing key, so add it there first as `verify-only` ([rotation steps](#4-security-checklist-for-production)). Give it an explicit `kid`, as above: the default `kid` is a thumbprint that changes with the mode, and resource servers would not find it in a JWKS from an instance without the mode. OAuth and SSO logins in progress during the deploy may fail once. While instances with and without the mode run side by side, two SCIM updates of the same resource at the same moment can both succeed even though each carries `If-Match`; pause SCIM provisioning during the deploy if that matters to you.
+   An old key is allowed only with `"migrate"`, as `verify-only` and with `verifyUntil`. Instances that still run without the mode must already know the new signing key, so add it there first as `verify-only` ([rotation steps](#4-security-checklist-for-production)). Give it an explicit `kid`, as above: the default `kid` is a thumbprint that changes with the mode, and resource servers would not find it in a JWKS from an instance without the mode. OAuth and SSO logins in progress during the deploy may fail once. If the provider signed with another alg before, [restart relying parties](#restart-relying-parties) afterwards. While instances with and without the mode run side by side, two SCIM updates of the same resource at the same moment can both succeed even though each carries `If-Match`; pause SCIM provisioning during the deploy if that matters to you.
 5. After `verifyUntil`, set `cnsa2: true` in `createResourceServer`. It accepts only ML-DSA-87 at once, so do not set it earlier.
-6. Switch to `existingData: "refuse"` when the old values are replaced, and at least 30 days after the last instance turned the mode on (longer if you raised a lifetime in `session` or `refreshToken`). By then every session and refresh token from before has ended. If you switch earlier, authloom no longer recognizes an old session or refresh token, although newer refresh tokens that came from it still work: signing out with the old session does not end them, and reuse of the old token is not detected. A password reset and `signOutEverywhere` still end them.
+6. Switch to `existingData: "refuse"` when the old values are replaced, and at least 30 days after the last instance turned the mode on (longer if you raised a lifetime in `session` or `refreshToken`, or `refreshTokenTtlSeconds` in `createProvider`). By then every session and refresh token from before has ended. If you switch earlier, authloom no longer recognizes an old session or refresh token, although newer refresh tokens that came from it still work: signing out with the old session does not end them, and reuse of the old token is not detected. A password reset and `signOutEverywhere` still end them.
 
 You can turn the mode off again: every instance on this version still reads what the mode wrote. Keep the ML-DSA-87 key as `verify-only` until its tokens have run out.
 

@@ -95,7 +95,7 @@ export interface JwtSigningKey {
    * Algorithm of this key. Defaults to `jwt.alg` (ES256). RS256 is verify-only (legacy tokens); the active
    * key's alg signs, so keys of different algs can be rotated into each other.
    */
-  alg?: "ES256" | "EdDSA" | "ML-DSA-44" | "ML-DSA-65" | "ML-DSA-87" | "RS256";
+  alg?: "ES256" | "ES384" | "EdDSA" | "ML-DSA-44" | "ML-DSA-65" | "ML-DSA-87" | "RS256";
   /**
    * Verify-only keys: stop trusting and publishing this key after this time (Date or ISO string). Set it to the
    * rotation time plus the longest token lifetime (ID and access tokens). Not allowed on the active key.
@@ -150,10 +150,10 @@ export interface JwtConfig {
   /** Default audience (`aud`) for first-party access tokens. */
   audience: string | string[];
   /**
-   * ES256 (default) | EdDSA | ML-DSA-44 | ML-DSA-65 | ML-DSA-87 | HS256. OIDC provider mode requires an
+   * ES256 (default) | ES384 | EdDSA | ML-DSA-44 | ML-DSA-65 | ML-DSA-87 | HS256. OIDC provider mode requires an
    * asymmetric alg. ML-DSA (post-quantum) needs Node.js 24.7+. RS256 is verify-only: see `JwtSigningKey.alg`.
    */
-  alg?: "ES256" | "EdDSA" | "ML-DSA-44" | "ML-DSA-65" | "ML-DSA-87" | "HS256";
+  alg?: "ES256" | "ES384" | "EdDSA" | "ML-DSA-44" | "ML-DSA-65" | "ML-DSA-87" | "HS256";
   /** PKCS#8 PEM private key for asymmetric algs. */
   privateKeyPem?: string;
   /** Shared secret (>= 32 bytes) for HS256. */

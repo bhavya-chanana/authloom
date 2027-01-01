@@ -8,11 +8,12 @@ authloom is pre-release: a minor version (0.8 to 0.9) may contain breaking chang
 
 - **CNSA 2.0 algorithms (opt-in).** `cnsa2: { existingData: "migrate" | "refuse", exceptions?: [...] }` limits authloom's own cryptography to algorithms on the NSA's CNSA 2.0 list, except password hashing, which stays Argon2id. ML-DSA-87 signs tokens (Node.js 24.7+ or Bun 1.5+), and SHA-384 replaces SHA-256 for stored tokens, HMAC and HKDF. Passkeys, TOTP codes, social login, enterprise SSO, the OIDC provider (PKCE) and `pwnedPasswords()` are refused unless you name them in `exceptions`. Deploy this version on every instance before you turn the mode on. Read [CNSA 2.0 algorithms](docs/onboarding.md#cnsa-20-algorithms) for what it covers, what it does not, and the rollout.
 - `createResourceServer({ cnsa2: true })` accepts only ML-DSA-87 tokens.
+- **ES384 signing (opt-in).** `jwt.alg` and `jwt.keys[].alg` accept `"ES384"`, `generateKeyPairPem("ES384")` makes the key, and the auth server takes `JWT_ALG=ES384`. ES256 stays the default. Key rotation works between ES256 and ES384 both ways: deploy this version on every instance first, because older versions refuse an ES384 key in `jwt.keys`. Apps that sign in through your OIDC provider need a restart after the switch. ES384 is not post-quantum and not on the CNSA 2.0 list. See [when to choose it](docs/onboarding.md#4-security-checklist-for-production).
 - `localKms(secret, keyId, { cnsa2 })`, and an optional `needsRewrap` on `KeyManagementProvider`.
 
 ### Changed
 
-- Nothing changes in stored data or tokens unless you set `cnsa2`, and there is no database migration. This version also reads what the mode writes, so you can turn it off again. Older versions cannot read it.
+- Nothing changes in stored data or tokens unless you set `cnsa2` or choose ES384, and there is no database migration. This version also reads what the `cnsa2` mode writes, so you can turn it off again. Older versions cannot read it.
 - For every app, hashes that are never stored (constant-time comparison and in-memory rate-limit keys) now use SHA-384.
 
 ## 0.9.0

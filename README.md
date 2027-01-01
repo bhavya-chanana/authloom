@@ -329,7 +329,7 @@ jwt: {
 }
 ```
 
-A retired verify-only key can carry `verifyUntil` (a Date or ISO string): after it the key is no longer trusted or published. ES256 is the default; for ML-DSA set `jwt.alg: "ML-DSA-65"` (Node.js 24.7+) and see the migration guide in `docs/onboarding.md`.
+A retired verify-only key can carry `verifyUntil` (a Date or ISO string): after it the key is no longer trusted or published. ES256 is the default; `jwt.alg: "ES384"` signs with P-384 instead. For post-quantum ML-DSA set `jwt.alg: "ML-DSA-65"` (Node.js 24.7+) and see the migration guide in `docs/onboarding.md`.
 
 **CNSA 2.0 algorithms (opt-in).** With `cnsa2`, authloom's own cryptography uses only algorithms on the NSA's CNSA 2.0 list, except password hashing, which stays Argon2id: ML-DSA-87 signatures, SHA-384 hashes, HMAC and HKDF, and AES-256-GCM. It is off by default, and nothing changes for apps that do not set it.
 

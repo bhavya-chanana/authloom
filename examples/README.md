@@ -66,7 +66,7 @@ Auth server (`examples/auth-server`):
 | `REDIS_URL` | unset | `redis://` or `rediss://`. Shared rate limiter for several instances; without it the limiter is in memory. |
 | `AUTHLOOM_SECRET` | generated in `data/` | Required when `NODE_ENV=production`. |
 | `AUTHLOOM_PRIVATE_KEY` | generated in `data/` | PEM signing key; required in production. |
-| `JWT_ALG` | `ES256` | Signing algorithm: `ES256` or `ML-DSA-44`/`65`/`87` (post-quantum; needs Node.js 24.7+, which the image has). `AUTHLOOM_PRIVATE_KEY` must be a key of that algorithm; the generated dev key follows it. |
+| `JWT_ALG` | `ES256` | Signing algorithm: `ES256`, `ES384` or `ML-DSA-44`/`65`/`87` (post-quantum; needs Node.js 24.7+, which the image has). `AUTHLOOM_PRIVATE_KEY` must be a key of that algorithm. The generated dev key follows it only when it is first made: delete `data/dev-signing-key.pem` after a change. The server has one key, so changing it ends the access tokens already issued (your APIs may accept them until they fetch the keys again, up to about 10 minutes). Refresh tokens keep working. Apps that sign in through it need a restart. |
 | `MFA_UNBOUND_SECRETS` | `reject` | `accept` or `reject` (anything else fails startup): what to do with TOTP secrets that 0.8.0 stored unbound. A database that ran 0.8.0 needs `accept` from the upgrade until the steps [below](#binding-totp-secrets-from-080) are done. |
 | `AUDIENCE` | `sample-api` | Audience of access tokens. |
 | `COMPANY_NAME` | `Acme Accounts` | Shown on the pages. |

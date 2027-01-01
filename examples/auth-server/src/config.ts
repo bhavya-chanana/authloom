@@ -52,7 +52,7 @@ export interface Config {
   devDnsFile: string | null;
 }
 
-const JWT_ALGS = ["ES256", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"] as const;
+const JWT_ALGS = ["ES256", "ES384", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"] as const;
 type JwtAlg = (typeof JWT_ALGS)[number];
 
 /** The seed creates accounts with fixed passwords: refuse production and any Postgres unless SEED_DEMO=1. */

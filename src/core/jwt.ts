@@ -9,7 +9,7 @@ const CNSA2_ALG = "ML-DSA-87";
 
 type Alg = NonNullable<JwtConfig["alg"]>;
 type KeyAlg = NonNullable<JwtSigningKey["alg"]>;
-const KEY_ALGS: readonly string[] = ["ES256", "EdDSA", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "RS256"];
+const KEY_ALGS: readonly string[] = ["ES256", "ES384", "EdDSA", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "RS256"];
 
 export interface JwtService {
   /** `opts.issuer` overrides the configured issuer (per-tenant issuers); `tid`, `amr` and `refreshTokenHash` (as `al_rt`) become claims. */
@@ -41,11 +41,11 @@ export interface JwtService {
 // al_rt, al_sid and al_con say which refresh token, session and consent back a token (jwt.checkRevocation), so callers never set them.
 const RESERVED = new Set(["iss", "aud", "sub", "iat", "exp", "jti", "nbf", "tid", "amr", "azp", "nonce", "at_hash", "client_id", "al_rt", "al_sid", "al_con"]);
 
-export function generateKeyPairPem(alg: "ES256" | "EdDSA" | "ML-DSA-44" | "ML-DSA-65" | "ML-DSA-87" = "ES256"): { privateKeyPem: string; publicKeyPem: string } {
+export function generateKeyPairPem(alg: "ES256" | "ES384" | "EdDSA" | "ML-DSA-44" | "ML-DSA-65" | "ML-DSA-87" = "ES256"): { privateKeyPem: string; publicKeyPem: string } {
   const opts = { privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } } as const;
   const r = (
-    alg === "ES256"
-      ? generateKeyPairSync("ec", { namedCurve: "P-256", ...opts })
+    alg === "ES256" || alg === "ES384"
+      ? generateKeyPairSync("ec", { namedCurve: alg === "ES256" ? "P-256" : "P-384", ...opts })
       : alg === "EdDSA"
         ? generateKeyPairSync("ed25519", opts)
         : generateKeyPairSync(alg.toLowerCase() as "x448", opts) // cast: @types/node predates ml-dsa
@@ -120,7 +120,7 @@ export async function createJwtService(cfg: JwtConfig, now: () => Date, cnsa2: E
   }
 
   if (cfg.keys !== undefined) {
-    if (alg === "HS256") throw new AuthloomError("CONFIG_ERROR", "jwt.keys requires an asymmetric alg (ES256, EdDSA or ML-DSA)");
+    if (alg === "HS256") throw new AuthloomError("CONFIG_ERROR", "jwt.keys requires an asymmetric alg (ES256, ES384, EdDSA or ML-DSA)");
     if (cfg.privateKeyPem || cfg.kid || cfg.secret) {
       throw new AuthloomError("CONFIG_ERROR", "Use either jwt.keys or jwt.privateKeyPem/kid/secret, not both");
     }
