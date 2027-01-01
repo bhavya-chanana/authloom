@@ -104,9 +104,9 @@ export interface DatabaseAdapter {
   revokeRefreshTokenFamily(familyId: string, revokedAt: Date): Promise<void>;
   /**
    * Revoke every not-yet-revoked token of a user, used ones included; with clientId / sessionId, only that client's / session's
-   * tokens. Concurrent refreshes: see `revokeRefreshTokenFamily`.
+   * tokens; with exceptFamilyId, all of those but that family's. Concurrent refreshes: see `revokeRefreshTokenFamily`.
    */
-  revokeRefreshTokensByUser(userId: string, revokedAt: Date, opts?: { clientId?: string; sessionId?: string }): Promise<void>;
+  revokeRefreshTokensByUser(userId: string, revokedAt: Date, opts?: { clientId?: string; sessionId?: string; exceptFamilyId?: string }): Promise<void>;
 
   // ── verification tokens ─────────────────────────────────
   createVerificationToken(token: VerificationToken): Promise<VerificationToken>;

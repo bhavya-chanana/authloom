@@ -172,6 +172,16 @@ describe("auth routes", () => {
     const ch = await s.kw.handler(req("/password/change", { cookie: c2, body: { currentPassword: "brand new password", newPassword: "yet another one" } }));
     expect(ch.status).toBe(204);
   });
+  it.each([["with its refresh token keeps the app signed in", true, 200], ["without it signs the app out", false, 401]])("email verification from an app %s", async (_n, send, status) => {
+    const { cookie } = await signUp(s.kw);
+    const app = await j(await s.kw.handler(req("/token", { method: "POST", cookie })));
+    const other = await j(await s.kw.handler(req("/token", { method: "POST", cookie })));
+    const v = await s.kw.handler(req("/email/verify", { body: { token: s.mails[0]!.token, ...(send ? { refreshToken: app.refreshToken } : {}) } }));
+    expect([v.status, Object.keys(await j(v))]).toEqual([200, ["user"]]);
+    expect((await s.kw.handler(req("/token/refresh", { body: { refreshToken: app.refreshToken } }))).status).toBe(status);
+    expect((await s.kw.handler(req("/token/refresh", { body: { refreshToken: other.refreshToken } }))).status).toBe(401);
+    expect((await s.kw.handler(req("/session", { cookie }))).status).toBe(401);
+  });
   it("rate limiting maps to 429 + Retry-After", async () => {
     const t = setup({}, { rateLimit: { limiter: { consume: () => Promise.resolve({ allowed: false, retryAfterSeconds: 4.2 }) } } });
     const r = await t.kw.handler(req("/sign-in", { body: { email: "a@b.co", password: PW } }));

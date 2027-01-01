@@ -187,6 +187,24 @@ describe("auth routes", () => {
     expect((await request(s.app).post("/auth/email/verify").send({ token })).status).toBe(200);
     expect((await request(s.app).get("/auth/session").set("Cookie", cookie)).status).toBe(401);
   });
+  it.each([["with its refresh token keeps the app signed in", true, 200], ["without it signs the app out", false, 401]])("email verification from an app %s", async (_n, send, status) => {
+    const { cookie } = await signedUp(s.app);
+    const app = (await request(s.app).post("/auth/token").set("Cookie", cookie)).body;
+    const other = (await request(s.app).post("/auth/token").set("Cookie", cookie)).body;
+    const token = s.mails.filter((m) => m.kind === "verify").at(-1)!.token;
+    const v = await request(s.app).post("/auth/email/verify").send({ token, ...(send ? { refreshToken: app.refreshToken } : {}) });
+    expect([v.status, Object.keys(v.body)]).toEqual([200, ["user"]]);
+    expect((await request(s.app).get("/me").set("Authorization", `Bearer ${app.accessToken}`)).status).toBe(status);
+    expect((await request(s.app).post("/auth/token/refresh").send({ refreshToken: app.refreshToken })).status).toBe(status);
+    expect((await request(s.app).post("/auth/token/refresh").send({ refreshToken: other.refreshToken })).status).toBe(401);
+    expect((await request(s.app).get("/auth/session").set("Cookie", cookie)).status).toBe(401);
+  });
+  it("email verification ignores a refreshToken that is not a string", async () => {
+    await signedUp(s.app);
+    const token = s.mails.filter((m) => m.kind === "verify").at(-1)!.token;
+    const v = await request(s.app).post("/auth/email/verify").send({ token, refreshToken: { $ne: null } });
+    expect([v.status, Object.keys(v.body)]).toEqual([200, ["user"]]);
+  });
   it("password reset and change", async () => {
     const { cookie } = await signedUp(s.app);
     s.mails.length = 0;

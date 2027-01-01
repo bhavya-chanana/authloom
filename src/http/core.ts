@@ -501,7 +501,9 @@ export function createCore(auth: Authloom, options: CoreOptions): Core {
     // Same browser that is signed in: keep that session (verifyEmail ignores it unless it is this user's).
     const id = await authenticate(c.req, c.urlTenant ?? c.tenantId, false, c.cookies);
     const keep = id?.session?.id;
-    return json(200, { user: await c.auth.verifyEmail(str(c, "token"), keep ? { keepSessionId: keep } : {}) });
+    // An app has no cookie: it sends its refresh token instead, which verifyEmail ignores unless it is this user's live one.
+    const rt = optStr(c, "refreshToken");
+    return json(200, { user: await c.auth.verifyEmail(str(c, "token"), { ...(keep ? { keepSessionId: keep } : {}), ...(rt ? { keepRefreshToken: rt } : {}) }) });
   });
 
   post("/password/reset-request", async (c) => {

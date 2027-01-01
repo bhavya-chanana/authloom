@@ -300,7 +300,11 @@ export function sqliteAdapter(opts: SqliteAdapterOptions): DatabaseAdapter {
       }
       if (o?.sessionId !== undefined) {
         params.push(o.sessionId);
-        filter += "AND session_id = ?";
+        filter += "AND session_id = ? ";
+      }
+      if (o?.exceptFamilyId !== undefined) {
+        params.push(o.exceptFamilyId);
+        filter += "AND family_id <> ?";
       }
       write(`UPDATE ${T("refresh_tokens")} SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL ${filter}`, params);
     },

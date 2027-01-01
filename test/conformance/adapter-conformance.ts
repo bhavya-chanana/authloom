@@ -702,6 +702,32 @@ export function runAdapterConformance(
         const revoked = async (x: RefreshToken): Promise<boolean> => (await a.getRefreshTokenByHash(x.tokenHash))!.revokedAt !== null;
         expect([await revoked(mine), await revoked(otherSession), await revoked(noSession), await revoked(othersUser)]).toEqual([true, false, false, false]);
       });
+      it("revokeRefreshTokensByUser with exceptFamilyId spares that family, alone and combined with clientId and sessionId", async () => {
+        const c = await client();
+        const sid = id();
+        const run = async (opts: { clientId?: string; sessionId?: string }): Promise<boolean[]> => {
+          const u = await user();
+          const other = await user();
+          const keep = id();
+          const both = { clientId: c.id, sessionId: sid };
+          const rows = [
+            mkRefresh(u, { familyId: keep, ...both }),
+            mkRefresh(u, { familyId: keep, usedAt: at(1), ...both }),
+            mkRefresh(u, both),
+            mkRefresh(u, { clientId: c.id }),
+            mkRefresh(u, { sessionId: sid }),
+            mkRefresh(u),
+            mkRefresh(other, both),
+          ];
+          for (const r of rows) await a.createRefreshToken(r);
+          await a.revokeRefreshTokensByUser(u.id, at(5), { ...opts, exceptFamilyId: keep });
+          return Promise.all(rows.map(async (r) => (await a.getRefreshTokenByHash(r.tokenHash))!.revokedAt !== null));
+        };
+        expect(await run({})).toEqual([false, false, true, true, true, true, false]);
+        expect(await run({ clientId: c.id })).toEqual([false, false, true, true, false, false, false]);
+        expect(await run({ sessionId: sid })).toEqual([false, false, true, false, true, false, false]);
+        expect(await run({ clientId: c.id, sessionId: sid })).toEqual([false, false, true, false, false, false, false]);
+      });
       it("no refresh token outlives a revocation that ran while tokens were being rotated", async () => {
         const u = await user();
         for (let round = 0; round < 2; round++) {

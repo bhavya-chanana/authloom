@@ -2,7 +2,7 @@
 import { AdapterConflictError } from "../adapter.js";
 import type { AccessTokenClaims, AuthloomTenant, SignUpResult, TokenPair } from "../config.js";
 import { AuthloomError } from "../errors.js";
-import type { AuthMethod, Json, RequestContext, Session, User, VerificationToken, VerificationTokenType } from "../types.js";
+import type { AuthMethod, Json, RefreshToken, RequestContext, Session, User, VerificationToken, VerificationTokenType } from "../types.js";
 import { addSeconds, claimRefreshToken, DAY, hasLiveSession, refreshAbsoluteTtl, refreshTokenStands, revokeUserCredentials, sessionAbsoluteTtl, toPublicUser, type AuthloomInternals } from "./context.js";
 import { normalizeEmail, parseEmail } from "./email.js";
 import { applyAutoJoin, assertSignUpAllowed, assertSsoNotRequired, scrubUnverifiedCredentials, ssoConnectionRequiredFor, verificationRequired } from "./org.js";
@@ -95,7 +95,8 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
     await hooks.sendVerificationEmail!({ tenantId, user: toPublicUser(user), token });
   }
 
-  const revokeAllCredentials = (userId: string, exceptSessionId?: string) => revokeUserCredentials(internals, tenantId, userId, exceptSessionId);
+  const revokeAllCredentials = (userId: string, exceptSessionId?: string, exceptFamilyId?: string) =>
+    revokeUserCredentials(internals, tenantId, userId, exceptSessionId, exceptFamilyId);
 
   // ── refresh tokens ──
   interface Family {
@@ -105,6 +106,20 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
     authTime: Date | null;
     familyCreatedAt: Date;
     sessionId: string | null;
+  }
+
+  /** Past its sliding or absolute end? A 0.8.0 row has no familyCreatedAt: its own createdAt starts the family, so it cannot be rotated forever. */
+  const refreshExpired = (row: RefreshToken): boolean => {
+    const t = now().getTime();
+    return row.expiresAt.getTime() <= t || addSeconds(row.authTime ?? row.familyCreatedAt ?? row.createdAt, refreshAbsolute).getTime() <= t;
+  };
+
+  /** The family of a refresh token when it is this user's, first-party and still good for its first use; otherwise undefined. */
+  async function liveFamilyId(refreshToken: unknown, userId: string): Promise<string | undefined> {
+    if (typeof refreshToken !== "string" || !refreshToken) return undefined;
+    const row = await adapter.getRefreshTokenByHash(crypto.hashToken(refreshToken));
+    if (!row || row.userId !== userId || row.tenantId !== tenantId || row.clientId !== null) return undefined;
+    return row.usedAt || row.revokedAt || refreshExpired(row) ? undefined : row.familyId;
   }
 
   async function storeRefreshToken(userId: string, f: Family, tokenHash: string) {
@@ -367,12 +382,7 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
       // Other tenants' tokens and OAuth-client tokens (phase 4) are not ours to rotate or revoke.
       if (!row || row.tenantId !== tenantId || row.clientId !== null) throw new AuthloomError("INVALID_TOKEN", "Invalid refresh token");
       if (row.revokedAt) throw new AuthloomError("INVALID_TOKEN", "Refresh token revoked");
-      if (row.expiresAt.getTime() <= now().getTime()) throw new AuthloomError("TOKEN_EXPIRED", "Refresh token expired");
-      // A 0.8.0 row has no familyCreatedAt: its own createdAt starts the family, so it cannot be rotated forever.
-      const familyCreatedAt = row.familyCreatedAt ?? row.createdAt;
-      if (addSeconds(row.authTime ?? familyCreatedAt, refreshAbsolute).getTime() <= now().getTime()) {
-        throw new AuthloomError("TOKEN_EXPIRED", "Refresh token expired");
-      }
+      if (refreshExpired(row)) throw new AuthloomError("TOKEN_EXPIRED", "Refresh token expired");
       const reuse = async (): Promise<never> => {
         await adapter.revokeRefreshTokenFamily(row.familyId, now());
         await emit({ type: "token.reuse_detected", tenantId, userId: row.userId, familyId: row.familyId });
@@ -387,7 +397,7 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
         await adapter.revokeRefreshTokenFamily(row.familyId, now());
         throw new AuthloomError("SSO_REQUIRED", "Single sign-on is required for this email address", { connectionId });
       }
-      const result = await pair(row.userId, { familyId: row.familyId, parentId: row.id, amr: row.amr, authTime: row.authTime, familyCreatedAt, sessionId: row.sessionId });
+      const result = await pair(row.userId, { familyId: row.familyId, parentId: row.id, amr: row.amr, authTime: row.authTime, familyCreatedAt: row.familyCreatedAt ?? row.createdAt, sessionId: row.sessionId });
       // Close the rotation race: if a concurrent reuse revoked the family while we were
       // issuing the child, the child must not survive.
       const after = await adapter.getRefreshTokenByHash(row.tokenHash);
@@ -440,13 +450,16 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
       const row = await consumeVerification(token, "email_verification");
       const user = await findUser(row.identifier);
       if (!user) throw new AuthloomError("INVALID_TOKEN", "Invalid token");
+      // Read before the address counts as verified: a failed read then can't leave it verified with nothing ended.
+      const keepFamilyId = user.emailVerifiedAt ? undefined : await liveFamilyId(opts?.keepRefreshToken, user.id);
       const t = now();
       const updated = user.emailVerifiedAt ? user : ((await adapter.updateUser(user.id, { emailVerifiedAt: t, updatedAt: t })) ?? user);
       await emit({ type: "user.email_verified", tenantId, userId: user.id });
       if (!user.emailVerifiedAt) {
         // Whatever signed in before the inbox was proven (a pre-registrant's session or tokens) ends here, except the
-        // session that opened the link: whoever proved the inbox holds it. Only this user's sessions are ever matched.
-        await revokeAllCredentials(user.id, opts?.keepSessionId);
+        // session and the refresh token that came with the link: whoever proved the inbox holds them. Only this user's are
+        // ever matched, and a refresh token that keeps nothing is ignored without saying so.
+        await revokeAllCredentials(user.id, opts?.keepSessionId, keepFamilyId);
         await applyAutoJoin(internals, tenantId, updated);
       }
       return toPublicUser(updated);
