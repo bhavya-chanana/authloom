@@ -561,9 +561,10 @@ Whatever the setting, a user whose email is not verified cannot register a passk
 
 **Mobile apps.** Make the link in the email open your app (Universal Links on iOS, App Links on Android), and have the app itself call `POST /email/verify` with the token from the link and the refresh token it has stored. If the link opens in the phone's browser instead, the address is verified but the app is signed out.
 
-- Send the newest refresh token, and let a refresh that is under way finish first: a token that was already used keeps nothing. Neither does one that is revoked, expired, another user's or an OAuth client's (from `/oauth2/token`). The answer does not say so; the app finds out at its next refresh.
+- Send the newest refresh token, and let a refresh that is under way finish first: a token that was already used keeps nothing. Neither does one that is revoked, expired, another user's or an OAuth client's (from `/oauth2/token`). The answer does not say so; the app finds out at its next API call or refresh (`INVALID_TOKEN`).
 - Take the refresh token from the app's own storage, never from the link.
 - The refresh token is not used up: keep it and go on refreshing as before.
+- To sign the app out later, call `POST /token/revoke` with its refresh token. Tokens that came from a session through `POST /token` outlive that session here, so `POST /sign-out` no longer ends them, unless the app sent its session cookie to `/email/verify` too.
 
 Completing a password reset on an unverified account first removes everything its registrant set up (second factors, passkeys, linked identities, API keys, sessions), as magic links do.
 

@@ -48,7 +48,7 @@ export async function revokeUserCredentials(internals: AuthloomInternals, tenant
   await adapter.invalidateAuthorizationCodesByUser(userId, internals.now());
   for (const type of ["mfa_pending", "magic_link", "password_reset"] as const) await adapter.deleteVerificationTokens(tenantId, userId, type);
   await adapter.deleteSessionsByUser(userId, exceptSessionId);
-  await adapter.revokeRefreshTokensByUser(userId, internals.now(), exceptFamilyId === undefined ? {} : { exceptFamilyId });
+  await adapter.revokeRefreshTokensByUser(userId, internals.now(), exceptFamilyId === undefined ? undefined : { exceptFamilyId });
 }
 
 /**

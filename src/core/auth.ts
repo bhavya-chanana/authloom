@@ -109,8 +109,10 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
   }
 
   /** Past its sliding or absolute end? A 0.8.0 row has no familyCreatedAt: its own createdAt starts the family, so it cannot be rotated forever. */
-  const refreshExpired = (row: RefreshToken): boolean =>
-    Math.min(row.expiresAt.getTime(), addSeconds(row.authTime ?? row.familyCreatedAt ?? row.createdAt, refreshAbsolute).getTime()) <= now().getTime();
+  const refreshExpired = (row: RefreshToken): boolean => {
+    const t = now().getTime();
+    return row.expiresAt.getTime() <= t || addSeconds(row.authTime ?? row.familyCreatedAt ?? row.createdAt, refreshAbsolute).getTime() <= t;
+  };
 
   /** The family of a refresh token when it is this user's, first-party and still good for its first use; otherwise undefined. */
   async function liveFamilyId(refreshToken: unknown, userId: string): Promise<string | undefined> {
@@ -448,6 +450,8 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
       const row = await consumeVerification(token, "email_verification");
       const user = await findUser(row.identifier);
       if (!user) throw new AuthloomError("INVALID_TOKEN", "Invalid token");
+      // Read before the address counts as verified: a failed read then can't leave it verified with nothing ended.
+      const keepFamilyId = user.emailVerifiedAt ? undefined : await liveFamilyId(opts?.keepRefreshToken, user.id);
       const t = now();
       const updated = user.emailVerifiedAt ? user : ((await adapter.updateUser(user.id, { emailVerifiedAt: t, updatedAt: t })) ?? user);
       await emit({ type: "user.email_verified", tenantId, userId: user.id });
@@ -455,7 +459,7 @@ export function createAuth(internals: AuthloomInternals, tenantId: string): Auth
         // Whatever signed in before the inbox was proven (a pre-registrant's session or tokens) ends here, except the
         // session and the refresh token that came with the link: whoever proved the inbox holds them. Only this user's are
         // ever matched, and a refresh token that keeps nothing is ignored without saying so.
-        await revokeAllCredentials(user.id, opts?.keepSessionId, await liveFamilyId(opts?.keepRefreshToken, user.id));
+        await revokeAllCredentials(user.id, opts?.keepSessionId, keepFamilyId);
         await applyAutoJoin(internals, tenantId, updated);
       }
       return toPublicUser(updated);
