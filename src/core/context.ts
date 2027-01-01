@@ -41,14 +41,14 @@ export const sessionAbsoluteTtl = (c: AuthloomConfig): number => c.session?.abso
  */
 export const refreshAbsoluteTtl = (c: AuthloomConfig, ttl: number): number => c.refreshToken?.absoluteTtlSeconds ?? Math.max(30 * DAY, ttl, sessionAbsoluteTtl(c));
 
-/** Ends a user's sessions (except one), refresh tokens and everything pending that could make a new one: codes, MFA challenges, magic and reset links. */
-export async function revokeUserCredentials(internals: AuthloomInternals, tenantId: string, userId: string, exceptSessionId?: string): Promise<void> {
+/** Ends a user's sessions (except one), refresh tokens (except one family) and everything pending that could make a new one: codes, MFA challenges, magic and reset links. */
+export async function revokeUserCredentials(internals: AuthloomInternals, tenantId: string, userId: string, exceptSessionId?: string, exceptFamilyId?: string): Promise<void> {
   const { adapter } = internals;
   // Codes first: a code redeemed just before this already stored its refresh token, which is revoked below.
   await adapter.invalidateAuthorizationCodesByUser(userId, internals.now());
   for (const type of ["mfa_pending", "magic_link", "password_reset"] as const) await adapter.deleteVerificationTokens(tenantId, userId, type);
   await adapter.deleteSessionsByUser(userId, exceptSessionId);
-  await adapter.revokeRefreshTokensByUser(userId, internals.now());
+  await adapter.revokeRefreshTokensByUser(userId, internals.now(), exceptFamilyId === undefined ? {} : { exceptFamilyId });
 }
 
 /**

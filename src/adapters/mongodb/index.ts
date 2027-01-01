@@ -415,6 +415,7 @@ export function mongodbAdapter(opts: MongodbAdapterOptions): DatabaseAdapter {
       const filter: Filter<Doc> = { userId };
       if (o?.clientId !== undefined) filter.clientId = o.clientId;
       if (o?.sessionId !== undefined) filter.sessionId = o.sessionId;
+      if (o?.exceptFamilyId !== undefined) filter.familyId = { $ne: o.exceptFamilyId };
       await revokeRefreshTokens(filter, revokedAt);
     },
 

@@ -69,6 +69,7 @@ const url = process.env.DATABASE_URL;
     ["signOut, with a reuse interval", 60, (x) => x.auth.signOut(x.sessionToken)],
     ["signOutEverywhere", 0, (x) => x.auth.signOutEverywhere(x.userId)],
     ["disableUser", 0, (x) => x.auth.disableUser(x.userId)],
+    ["a revocation that spares another family", 0, (x) => adapter.revokeRefreshTokensByUser(x.userId, new Date(), { exceptFamilyId: "another" })],
     ["reuse detection", 0, (x) => x.refresh(x.parent)],
   ];
 

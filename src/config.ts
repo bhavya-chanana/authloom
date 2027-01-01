@@ -686,9 +686,11 @@ export interface AuthloomTenant {
   requestEmailVerificationByEmail(email: string, ctx?: RequestContext): Promise<void>;
   /**
    * Marks the email verified. The first verification ends the user's sessions and refresh tokens, except
-   * `keepSessionId` (the session of the browser or app that opened the link, when it is this user's).
+   * `keepSessionId` (the session of the browser or app that opened the link, when it is this user's) and the family of
+   * `keepRefreshToken` (the current refresh token of an app that opened the link). A refresh token that is unknown, used,
+   * revoked, expired, an OAuth client's or another user's keeps nothing: the email is still verified, and nothing says so.
    */
-  verifyEmail(token: string, opts?: { keepSessionId?: string }): Promise<PublicUser>;
+  verifyEmail(token: string, opts?: { keepSessionId?: string; keepRefreshToken?: string }): Promise<PublicUser>;
   /** Always resolves (no user enumeration), even for unknown emails. */
   requestPasswordReset(email: string, ctx?: RequestContext): Promise<void>;
   /** Resets the password, revokes all sessions and refresh tokens. */

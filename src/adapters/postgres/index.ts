@@ -264,6 +264,10 @@ export function postgresAdapter(opts: PostgresAdapterOptions): DatabaseAdapter {
         params.push(opts.sessionId);
         where += ` AND session_id = $${params.length}`;
       }
+      if (opts?.exceptFamilyId !== undefined) {
+        params.push(opts.exceptFamilyId);
+        where += ` AND family_id <> $${params.length}`;
+      }
       await revokeRefreshTokens(where, params);
     },
 

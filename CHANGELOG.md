@@ -10,6 +10,8 @@ authloom is pre-release: a minor version (0.8 to 0.9) may contain breaking chang
 - `createResourceServer({ cnsa2: true })` accepts only ML-DSA-87 tokens.
 - **ES384 signing (opt-in).** `jwt.alg` and `jwt.keys[].alg` accept `"ES384"`, `generateKeyPairPem("ES384")` makes the key, and the auth server takes `JWT_ALG=ES384`. ES256 stays the default. Key rotation works between ES256 and ES384 both ways: deploy this version on every instance first, because older versions refuse an ES384 key in `jwt.keys`. Apps that sign in through your OIDC provider need a restart after the switch. ES384 is not post-quantum and not on the CNSA 2.0 list. See [when to choose it](docs/onboarding.md#4-security-checklist-for-production).
 - `localKms(secret, keyId, { cnsa2 })`, and an optional `needsRewrap` on `KeyManagementProvider`.
+- **Mobile apps can stay signed in when the user verifies their email.** Send the app's refresh token with the link's token: `POST /email/verify` with `{ token, refreshToken }`, or `auth.verifyEmail(token, { keepRefreshToken })`. Every other refresh token and session still ends, and without it nothing changes. See [Email verification](docs/onboarding.md#16-email-verification-and-password-reset).
+- Your own database adapter must support `exceptFamilyId` in `revokeRefreshTokensByUser`. Without it, those apps are still signed out.
 
 ### Changed
 

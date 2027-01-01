@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { code, PW, setup, signUpOk } from "./helpers.js";
+import { sha256Hex } from "../../src/core/crypto.js";
+import type { RefreshToken } from "../../src/index.js";
+import { code, DAY, PW, setup, signUpOk } from "./helpers.js";
 import { SoftAuthenticator, userHandleFor } from "./webauthn-fixtures.js";
 
 const RP = { rpId: "example.com", rpName: "Example", origins: ["https://app.example.com"] };
@@ -55,6 +57,98 @@ describe("verifyEmail keeps the session that opened the link", () => {
     await s.auth.verifyEmail(s.mails.find((m) => m.kind === "verify" && m.email === "a@b.co")!.token, { keepSessionId: theirs!.session.id });
     expect(await s.auth.validateSession(sessionToken)).toBeNull();
     expect(await s.auth.validateSession(stranger)).not.toBeNull();
+  });
+});
+
+describe("verifyEmail keeps the app whose refresh token came with the link", () => {
+  async function signedUp(over: Parameters<typeof setup>[0] = {}) {
+    const s = setup(over);
+    const { user, session, sessionToken } = await signUpOk(s.auth.signUp({ email: "a@b.co", password: PW }));
+    return { s, user, session, sessionToken, link: s.mails.find((m) => m.kind === "verify")!.token };
+  }
+
+  it("keeps that family and its access tokens, and ends every other family and session", async () => {
+    const { s, user, sessionToken, link } = await signedUp();
+    const first = await s.auth.issueTokens(user.id);
+    const app = await s.auth.refresh(first.refreshToken); // the app's current token is usually not the first of its family
+    const other = await s.auth.issueTokens(user.id);
+    await s.auth.verifyEmail(link, { keepRefreshToken: app.refreshToken });
+    expect(await code(s.auth.verifyAccessToken(app.accessToken))).toBe("ok");
+    expect(await code(s.auth.verifyAccessToken(other.accessToken))).toBe("INVALID_TOKEN");
+    expect(await code(s.auth.refresh(other.refreshToken))).toBe("INVALID_TOKEN");
+    expect(await s.auth.validateSession(sessionToken)).toBeNull();
+    const child = await s.auth.refresh(app.refreshToken);
+    const grandchild = await s.auth.refresh(child.refreshToken);
+    expect(await code(s.auth.verifyAccessToken(grandchild.accessToken))).toBe("ok");
+    expect(await code(s.auth.refresh(app.refreshToken))).toBe("TOKEN_REUSED"); // reuse detection still covers the kept family
+    expect(await code(s.auth.refresh(grandchild.refreshToken))).toBe("INVALID_TOKEN");
+  });
+
+  it("keeps a session and a refresh token together", async () => {
+    const { s, user, session, sessionToken, link } = await signedUp();
+    const app = await s.auth.issueTokens(user.id);
+    const ofSession = await s.auth.issueTokens(user.id, undefined, { sessionId: session.id });
+    const otherSession = await s.auth.createSession(user.id);
+    await s.auth.verifyEmail(link, { keepSessionId: session.id, keepRefreshToken: app.refreshToken });
+    expect(await s.auth.validateSession(sessionToken)).not.toBeNull();
+    expect(await code(s.auth.refresh(app.refreshToken))).toBe("ok");
+    expect(await s.auth.validateSession(otherSession.sessionToken)).toBeNull();
+    expect(await code(s.auth.refresh(ofSession.refreshToken))).toBe("INVALID_TOKEN");
+  });
+
+  it.each([["without the owner's own token", false], ["with the owner's own token", true]])("a pre-registrant's refresh token is dead %s", async (_n, withToken) => {
+    const { s, user, sessionToken, link } = await signedUp(); // somebody else registered the address
+    const theirs = await s.auth.issueTokens(user.id);
+    const owners = await s.auth.issueTokens(user.id);
+    await s.auth.verifyEmail(link, withToken ? { keepRefreshToken: owners.refreshToken } : {});
+    expect(await code(s.auth.refresh(theirs.refreshToken))).toBe("INVALID_TOKEN");
+    expect(await code(s.auth.verifyAccessToken(theirs.accessToken))).toBe("INVALID_TOKEN");
+    expect(await s.auth.validateSession(sessionToken)).toBeNull();
+    expect(await code(s.auth.refresh(owners.refreshToken))).toBe(withToken ? "ok" : "INVALID_TOKEN");
+  });
+
+  const t0 = Date.UTC(2026, 0, 1);
+  const before = (days: number) => new Date(t0 - days * DAY);
+  // One field of an otherwise good row at a time, so each check is tested alone. The first case proves the row itself is good.
+  const rows: [string, Partial<RefreshToken>, boolean][] = [
+    ["a live first-party token", {}, true],
+    ["another user's", { userId: "someone-else" }, false],
+    ["another tenant's", { tenantId: "acme" }, false],
+    ["an OAuth client's", { clientId: "client-1" }, false],
+    ["revoked", { revokedAt: before(1) }, false],
+    ["already used", { usedAt: before(1) }, false],
+    ["past its sliding end", { expiresAt: new Date(t0) }, false],
+    ["past its absolute end, counted from the sign-in", { authTime: before(30) }, false],
+    ["past its absolute end, counted from the family", { familyCreatedAt: before(30) }, false],
+    ["past its absolute end, a 0.8.0 row", { familyCreatedAt: null, createdAt: before(30) }, false],
+  ];
+  it.each(rows)("%s", async (_n, patch, kept) => {
+    const { s, user, link } = await signedUp();
+    const mine = await s.auth.issueTokens(user.id);
+    const good = (await s.adapter.getRefreshTokenByHash(sha256Hex(mine.refreshToken)))!;
+    await s.adapter.createRefreshToken({ ...good, id: "r", familyId: "fam", tokenHash: sha256Hex("presented"), ...patch });
+    // A live sibling of this user in the same family shows whether the family was kept.
+    await s.adapter.createRefreshToken({ ...good, id: "sibling", familyId: "fam", tokenHash: sha256Hex("sibling") });
+    const verified = await s.auth.verifyEmail(link, { keepRefreshToken: "presented" });
+    expect(verified).toEqual(await s.auth.getUser(user.id)); // the plain answer: nothing about the token
+    expect(verified.emailVerifiedAt).not.toBeNull();
+    expect(await code(s.auth.refresh("sibling"))).toBe(kept ? "ok" : "INVALID_TOKEN");
+    expect(await code(s.auth.refresh(mine.refreshToken))).toBe("INVALID_TOKEN");
+  });
+
+  it.each([["unknown", "nope"], ["empty", ""], ["a number", 7], ["an object", { $ne: null }], ["null", null]])("%s: verifies and keeps nothing", async (_n, keepRefreshToken) => {
+    const { s, user, link } = await signedUp();
+    const mine = await s.auth.issueTokens(user.id);
+    expect((await s.auth.verifyEmail(link, { keepRefreshToken: keepRefreshToken as string })).emailVerifiedAt).not.toBeNull();
+    expect(await code(s.auth.refresh(mine.refreshToken))).toBe("INVALID_TOKEN");
+  });
+
+  it("a rotated token keeps nothing, also inside the reuse interval", async () => {
+    const { s, user, link } = await signedUp({ refreshToken: { reuseIntervalSeconds: 60 } });
+    const old = await s.auth.issueTokens(user.id);
+    const current = await s.auth.refresh(old.refreshToken);
+    await s.auth.verifyEmail(link, { keepRefreshToken: old.refreshToken });
+    expect(await code(s.auth.refresh(current.refreshToken))).toBe("INVALID_TOKEN");
   });
 });
 
