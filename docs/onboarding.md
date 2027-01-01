@@ -1724,7 +1724,7 @@ createAuthloom({ adapter, jwt: { issuer, audience, alg: "ES384", privateKeyPem: 
 ```
 
 - It needs no newer runtime than authloom itself, and an access token is only 42 characters longer than with ES256 (an ID token about 55).
-- It costs more CPU. On one Node.js 24 machine, signing took about 0.6 ms instead of 0.02 ms, and verifying about 0.5 ms instead of 0.07 ms.
+- It costs more CPU. On one Node.js 24 machine, signing a token took about 0.7 ms instead of 0.1 ms, and verifying one about 0.6 ms instead of 0.1 ms.
 - It does **not** protect against a quantum computer, and it is not on the NSA's CNSA 2.0 list: `cnsa2` refuses an ES384 signing key. That list replaces P-384, and the NSA expects new deployments of US national security systems to use CNSA 2.0 from January 1, 2027. If that is your reason, plan for ML-DSA-87.
 - The key must be a P-384 key. An ES256 key under `alg: "ES384"`, or the other way round, is a `CONFIG_ERROR`.
 
@@ -1732,11 +1732,11 @@ To move a running app from ES256 to ES384 without signing anyone out:
 
 1. Deploy a version of authloom that can sign with ES384 on every instance. Older versions refuse the key in `jwt.keys`.
 2. Check every relying party and resource server. Change anything that pins ES256 so that it accepts both for now: `algorithms: ["ES256"]` in `createResourceServer`, or an OIDC client's expected ID token alg. A resource server with a static `jwks` needs the new public key added too.
-3. Follow the four rotation steps above: add the new key as `{ privateKeyPem, alg: "ES384", status: "verify-only" }`, wait for the JWKS caches, then make it `active` and the ES256 key `verify-only`, with `verifyUntil` set to now plus the longest token lifetime (access and ID tokens). Give the ES256 entry its `alg` if you also change `jwt.alg`.
+3. Follow the four rotation steps above: add the new key as `{ privateKeyPem, alg: "ES384", status: "verify-only" }`, wait for the JWKS caches, then make it `active` and the ES256 key `verify-only`, with `verifyUntil` set to the end of the deploy plus the longest token lifetime (access and ID tokens). Give the ES256 entry its `alg` if you also change `jwt.alg`.
 4. If other apps sign in through this one as their OIDC provider, [restart them](#restart-relying-parties) as soon as the ES384 key is active on every instance.
 5. After `verifyUntil`, remove the ES256 key, and take ES256 out of every list you widened in step 2.
 
-<a id="restart-relying-parties"></a>**Restart relying parties when the alg changes.** Discovery advertises only the active key's alg, and OIDC clients remember it. An app that uses `createOAuth` reads discovery once per process, so after the switch every sign-in through your provider fails there with `OAUTH_ERROR` until you restart it. Restarting it before the switch does not help, and going back to the old alg needs another restart. Enterprise SSO connections read discovery again within an hour. Other OIDC clients have their own caches. People who are already signed in to those apps stay signed in. Rotating to a key of the same alg needs no restart.
+<a id="restart-relying-parties"></a>**Restart relying parties when the alg changes.** Discovery advertises only the active key's alg, and OIDC clients remember it. An app that uses `createOAuth` reads discovery once per process, so after the switch every sign-in through your provider fails there with `OAUTH_ERROR` until you restart it. Restarting it before the switch does not help, and going back to the old alg needs another restart. Enterprise SSO connections read discovery again within an hour. Other OIDC clients have their own caches. People who are already signed in to those apps stay signed in. Rotating to a key of the same alg needs no restart. After an old key is gone, an ID token it signed no longer works as `id_token_hint` at logout: the user is asked to confirm, and is sent back to the app only if it also sends `client_id`.
 
 **Post-quantum signing (ML-DSA).** `jwt.alg` accepts `ML-DSA-44`, `ML-DSA-65` and `ML-DSA-87` (FIPS 204). Choose it when tokens or ID tokens must stay unforgeable against a future quantum computer, for example long-lived tokens or signatures that others archive. ES256 stays the default because ML-DSA has these costs:
 
